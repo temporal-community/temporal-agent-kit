@@ -84,4 +84,20 @@ describe("DataTable", () => {
     assert.equal(body.match(/aria-current/g)?.length, 1);
     assert.doesNotMatch(draw(), /aria-current|trow selected/, "nothing selected without a key");
   });
+
+  it("opens a row's details under it, only where the row can open", () => {
+    const details = text((row) => `${row.name} details`);
+    const body = draw({ details, expandable: (row) => row.key === "a", expanded: (row) => row.key === "a" });
+    assert.match(body, /<button[^>]*class="row-button disclosure[^"]*"[^>]*aria-expanded="true"[^>]*aria-controls="([^"]+)"[^>]*><span>Alpha<\/span>/);
+    const controls = body.match(/aria-controls="([^"]+)"/)[1];
+    assert.match(body, new RegExp(`<tr class="trow open[^"]*"[\\s\\S]*?Alpha[\\s\\S]*?</tr>\\s*<tr class="details-row[^"]*" id="${controls}">\\s*<td colspan="3"[^>]*>\\s*<span>Alpha details</span>`), "under its own row, across every column");
+    assert.equal(body.match(/details-row/g)?.length, 1, "only the open row");
+    assert.match(body, /<button[^>]*class="row-button[^"]*"(?![^>]*aria-expanded)[^>]*><span>Beta<\/span>/, "a row that can't open is not a disclosure");
+    assert.doesNotMatch(body, /class="row-button disclosure[^"]*"[^>]*><span>Beta/);
+
+    const closed = draw({ details, expanded: () => false });
+    assert.equal(closed.match(/aria-expanded="false"/g)?.length, 2, "every row opens without `expandable`");
+    assert.doesNotMatch(closed, /details-row|aria-controls/);
+    assert.doesNotMatch(draw(), /disclosure|aria-expanded/, "no details, no disclosure");
+  });
 });

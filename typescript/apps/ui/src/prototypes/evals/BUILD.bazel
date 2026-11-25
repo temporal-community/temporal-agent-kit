@@ -1,0 +1,136 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Dev-only prototype of the eval panes, mounted by `?mock=evals`. One target per file.
+
+js_library(
+    name = "Breakable",
+    srcs = ["Breakable.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "Harness",
+    srcs = ["Harness.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":NewRunForm",
+        ":RunsPane",
+        ":ScoresPane",
+        ":SuitesPane",
+        ":evalRuns.svelte",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/panes:PaneRail",
+        "//typescript/apps/ui/src/lib/panes:registry",
+        "//typescript/apps/ui/src/lib/state:paneStack.svelte",
+    ],
+)
+
+js_library(
+    name = "NewRunForm",
+    srcs = ["NewRunForm.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/components/primitives:Select",
+    ],
+)
+
+js_library(
+    name = "RunsPane",
+    srcs = ["RunsPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":OutcomeGlyph",
+        ":VerdictChip",
+        ":evalRuns.svelte",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
+        "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/state:keptColumns",
+        "//typescript/apps/ui/src/lib/state:sessionHistory",
+    ],
+)
+
+js_library(
+    name = "ScoresPane",
+    srcs = ["ScoresPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":Breakable",
+        ":OutcomeGlyph",
+        ":VerdictChip",
+        ":evalRuns.svelte",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
+        "//typescript/apps/ui/src/lib/components/primitives:Reading",
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/state:keptColumns",
+        "//typescript/apps/ui/src/lib/state:replayLog",
+        "//typescript/apps/ui/src/lib/state:sessionHistory",
+    ],
+)
+
+js_library(
+    name = "SuitesPane",
+    srcs = ["SuitesPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":Breakable",
+        ":evalRuns.svelte",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
+        "//typescript/apps/ui/src/lib/state:keptColumns",
+        "//typescript/apps/ui/src/lib/state:replayLog",
+    ],
+)
+
+js_library(
+    name = "evalFixtures",
+    srcs = ["evalFixtures.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "evalRuns.svelte",
+    srcs = ["evalRuns.svelte.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":evalFixtures",
+    ],
+)
+
+js_library(
+    name = "OutcomeGlyph",
+    srcs = ["OutcomeGlyph.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":RingRollup",
+        ":evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+    ],
+)
+
+js_library(
+    name = "RingRollup",
+    srcs = ["RingRollup.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "VerdictChip",
+    srcs = ["VerdictChip.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+    ],
+)

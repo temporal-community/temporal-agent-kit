@@ -11,7 +11,10 @@ export type PaneKind =
   | "bay"
   | "setup"
   | "releases"
-  | "capabilities";
+  | "capabilities"
+  | "evalSuites"
+  | "evalRuns"
+  | "evalScores";
 
 export interface PaneMeta {
   /** Uppercase eyebrow shown in the pane header and on the collapsed spine. */
@@ -199,7 +202,12 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     flexible: true,
     titleNames: "kind",
     home: true
-  }
+  },
+  /* Prototype: the eval panes, on the desk `?mock=evals` mounts. */
+  evalSuites: { kindLabel: "Eval suites", accent: "--accent", defaultSize: 360, minSize: 280, content: "viewport", titleNames: "kind", home: true },
+  /* Wide enough, inside its insets, for every column, the suite included; narrower windows drop the suite first. */
+  evalRuns: { kindLabel: "Eval runs", accent: "--accent", defaultSize: 600, minSize: 320, narrowSize: 440, content: "viewport", titleNames: "kind", home: true },
+  evalScores: { kindLabel: "Eval results", accent: "--accent", defaultSize: 420, minSize: 340, content: "document", titleNames: "subject", home: true }
 };
 
 /**

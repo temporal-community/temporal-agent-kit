@@ -113,6 +113,7 @@ js_library(
         "//typescript/apps/ui/src/lib/mock:scaleScenarios",
         "//typescript/apps/ui/src/lib/mock:skillSyncScenario",
         "//typescript/apps/ui/src/lib/state:agentRunStorage",
+        "//typescript/apps/ui/src/prototypes/evals:Harness",
     ],
 )
 

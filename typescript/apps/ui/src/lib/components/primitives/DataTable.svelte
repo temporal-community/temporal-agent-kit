@@ -517,6 +517,18 @@
     flex: none;
   }
 
+  /* A row the keyboard is on shows its cells whole: what a cell cuts short is otherwise only in
+     the row's title, which needs a pointer, and a tip can't escape a cell that clips. */
+  .trow:has(.row-button:focus-visible) > :is(td, th),
+  .trow:has(.row-button:focus-visible) > :is(td, th) :global(*) {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-line-clamp: unset;
+    line-clamp: none;
+    mask-image: none;
+  }
+
   /* An open row's details read as part of it: one rule under the pair, not between them, and the
      details start on the row's text, the width of the whole row. */
   .trow.open > :is(td, th) {

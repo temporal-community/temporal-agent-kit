@@ -3,6 +3,7 @@
 // until a reader sorts, with the columns in the order the caller's atom holds.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createAtom } from "@tanstack/svelte-store";
 import { createRawSnippet } from "svelte";
 import { render } from "svelte/server";
@@ -83,6 +84,14 @@ describe("DataTable", () => {
     assert.match(body, /<tr class="trow selected[^"]*"[^>]*>\s*<th scope="row"[^>]*>\s*<button[^>]*aria-current="true"[^>]*><span>Alpha<\/span>/);
     assert.equal(body.match(/aria-current/g)?.length, 1);
     assert.doesNotMatch(draw(), /aria-current|trow selected/, "nothing selected without a key");
+  });
+
+  it("shows a row's cells whole while the keyboard is on it", async () => {
+    const css = await readFile(new URL("./DataTable.svelte", import.meta.url), "utf8");
+    const rule = css.match(/\.trow:has\(\.row-button:focus-visible\) > :is\(td, th\),[^{]*\{([^}]*)\}/)?.[1] ?? "";
+    for (const unclipped of ["overflow: visible", "white-space: normal", "overflow-wrap: anywhere", "mask-image: none"]) {
+      assert.match(rule, new RegExp(unclipped), `a focused row's cells: ${unclipped}`);
+    }
   });
 
   it("opens a row's details under it, only where the row can open", () => {

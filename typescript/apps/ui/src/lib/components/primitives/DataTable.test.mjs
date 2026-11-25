@@ -71,4 +71,17 @@ describe("DataTable", () => {
   it("names the caller's class on the table's wrapper", () => {
     assert.match(draw({ class: "bay-cols" }), /<div class="data-table bay-cols[^"]*">/);
   });
+
+  it("fits its rows when asked, and fills its column otherwise", () => {
+    assert.match(draw({ fit: true }), /<div class="data-table fit[^"]*">/);
+    assert.doesNotMatch(draw(), /<div class="data-table fit/);
+  });
+
+  it("marks the selected row, and only that one, as current", () => {
+    const body = draw({ selected: "a" });
+    assert.equal(body.match(/<tr class="trow selected/g)?.length, 1);
+    assert.match(body, /<tr class="trow selected[^"]*"[^>]*>\s*<th scope="row"[^>]*>\s*<button[^>]*aria-current="true"[^>]*><span>Alpha<\/span>/);
+    assert.equal(body.match(/aria-current/g)?.length, 1);
+    assert.doesNotMatch(draw(), /aria-current|trow selected/, "nothing selected without a key");
+  });
 });

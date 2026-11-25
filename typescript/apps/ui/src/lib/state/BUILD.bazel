@@ -200,6 +200,16 @@ js_library(
 )
 
 js_library(
+    name = "keptColumns",
+    srcs = ["keptColumns.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@tanstack/svelte-store",
+        "//typescript/apps/ui:node_modules/@tanstack/svelte-table",
+    ],
+)
+
+js_library(
     name = "logTree",
     srcs = ["logTree.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],

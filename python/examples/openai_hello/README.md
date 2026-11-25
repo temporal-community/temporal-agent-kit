@@ -31,6 +31,7 @@ streaming activity, to the live turn stream the web UI consumes.
 The `OpenAIHelloEvals` suite lists the evaluators, and the worker registers the suite
 alongside the agent Workflow.
 The two judge Activities call the OpenAI Responses API directly for structured results.
+The context and brevity checks determine the suite verdict. The other evaluators return supporting data.
 
 | Evaluator | Execution | Result |
 | --- | --- | --- |
@@ -59,6 +60,7 @@ result = await client.execute_workflow(
 )
 print(result.results["count_failed_tools"])
 print(result.results["request_type"])
+print(result.verdict)
 ```
 
 Use the turn number returned when the request was accepted. See the

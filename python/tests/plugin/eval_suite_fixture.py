@@ -1,8 +1,8 @@
 """An eval suite imported by the Workflow sandbox during integration tests."""
 
 from temporal_agent_kit import agent
-from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.agent_protocol import MessageHandlerEnd, ToolErrorEvent
+from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult, PassFail
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError
 
@@ -28,6 +28,15 @@ async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult:
     assert workflow.unsafe.in_sandbox()
     reply = evaluation.turn_events.source_events.reply_text
     return EvaluatorResult(status="completed", value=len(reply or ""))
+
+
+@agent.evaluator_defn(value_type=PassFail)
+async def check_reply_on_tool_success(evaluation: EvaluatorInput) -> EvaluatorResult:
+    if evaluation.turn_events.of_type(ToolErrorEvent).all:
+        raise RuntimeError("Cannot check a reply after a tool error.")
+    if not evaluation.turn_events.source_events.reply_text:
+        return EvaluatorResult(status="skipped", reasoning="No reply.")
+    return EvaluatorResult(status="completed", value=PassFail.PASS)
 
 
 @agent.evaluator_defn()
@@ -78,6 +87,7 @@ class ScriptedAgentEvals:
     evaluators = (
         clear_reply_text,
         inline_reply_length,
+        check_reply_on_tool_success,
         count_failed_tools,
         reply_is_brief,
         total_input_tokens,

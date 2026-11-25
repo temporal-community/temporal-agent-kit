@@ -48,6 +48,7 @@ with workflow.unsafe.imports_passed_through():
         EvalSuiteResult,
         EvaluatorInput,
         EvaluatorResult,
+        PassFail,
     )
     from temporal_agent_kit.evals.trajectory_activities import (
         CAPTURE_TRAJECTORY_ACTIVITY,
@@ -113,6 +114,16 @@ def test_evaluator_result_rejects_invalid_values_and_ranges(result, message):
 def test_evaluator_result_accepts_numeric_values_within_inclusive_range(value):
     result = EvaluatorResult(status="completed", value=value, value_range=(0, 1))
     assert result.value == value
+
+
+def test_evaluator_result_json_distinguishes_verdicts_from_string_values():
+    check = EvaluatorResult(status="completed", value=PassFail.PASS)
+    category = EvaluatorResult(status="completed", value="pass")
+
+    assert EvaluatorResult.model_validate_json(check.model_dump_json()).value is PassFail.PASS
+    decoded_category = EvaluatorResult.model_validate_json(category.model_dump_json())
+    assert type(decoded_category.value) is str
+    assert decoded_category.value == "pass"
 
 
 def test_suite_validates_evaluators_at_definition_time():
@@ -249,7 +260,7 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     assert later_turn.turn_events.source_events.all == second
     assert (await run_activity(hello_evals.full_context_understanding, first_turn)).status == "skipped"
     assert (await run_activity(hello_evals.request_type, first_turn)).value == "greeting"
-    assert (await run_activity(hello_evals.full_context_understanding, later_turn)).value == 1
+    assert (await run_activity(hello_evals.full_context_understanding, later_turn)).value is PassFail.PASS
     assert (await run_activity(hello_evals.request_type, later_turn)).value == "weather_request"
     assert (await run_activity(total_input_tokens, later_turn)).status == "skipped"
     assert formats == ["_RequestClassification", "_ContextJudgment", "_RequestClassification"]
@@ -382,7 +393,7 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
 
     assert attempts == {1, 2, 3}
     assert result.results["inline_reply_length"].value == len("Parent reply.")
-    assert result.results["reply_is_brief"].value == 1
+    assert result.results["reply_is_brief"].value is PassFail.PASS
     assert result.results["count_failed_tools"] == EvaluatorResult(
         status="error",
         error_kind="reported",
@@ -443,24 +454,35 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
             assert handle.result_run_id is not None
             source = AgentClient(client, handle.id)
             source_text = "A captured source reply. " * 200
+            failing_tool = ToolCall(id="failing-tool", name="fail", args={"message": "failed"})
             script = Script(
                 steps=[
                     ModelStep(
                         id="model-call-1",
                         reply=[source_text],
-                        tool_calls=[
-                            ToolCall(id="failing-tool", name="fail", args={"message": "failed"})
-                        ],
+                        tool_calls=[failing_tool],
                         usage=TokenUsage(input_tokens=19),
                     ),
                 ],
             )
             failed = await source.submit_message("run_enqueue", script.model_dump(mode="json"))
             clean = await source.submit_message("run_enqueue", {"steps": []})
+            short_reply = ModelStep(id="model-call-2", reply=["A short reply."])
+            brief = await source.submit_message(
+                "run_enqueue", Script(steps=[short_reply]).model_dump(mode="json")
+            )
+            failing_again = failing_tool.model_copy(update={"id": "failing-tool-again"})
+            reply_after_error = ModelStep(
+                id="model-call-3", reply=short_reply.reply, tool_calls=[failing_again]
+            )
+            tool_error = await source.submit_message(
+                "run_enqueue",
+                Script(steps=[reply_after_error]).model_dump(mode="json"),
+            )
             async with asyncio.timeout(5):
                 while True:
                     status = await source.get_status()
-                    if status.current_turn == clean.turn_number and not status.turn_active:
+                    if status.current_turn == tool_error.turn_number and not status.turn_active:
                         break
                     await asyncio.sleep(0.01)
             first_turn = AgentTurn(
@@ -477,6 +499,18 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
             )
             failed_result = await failed_eval.result()
             clean_result = await clean_eval.result()
+            passed_result = await client.execute_workflow(
+                ScriptedAgentEvals.run,
+                first_turn.model_copy(update={"turn_number": brief.turn_number}),
+                id="eval-pass",
+                task_queue="evals",
+            )
+            incomplete_result = await client.execute_workflow(
+                ScriptedAgentEvals.run,
+                first_turn.model_copy(update={"turn_number": tool_error.turn_number}),
+                id="eval-incomplete",
+                task_queue="evals",
+            )
             history = await clean_eval.fetch_history()
         await Replayer(
             workflows=[ScriptedAgentEvals], data_converter=client.data_converter
@@ -486,7 +520,17 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert failed_result.schema_version == 1
     assert failed_result.source == first_turn
     assert clean_result.source.turn_number == clean.turn_number
+    assert failed_result.verdict == "fail"
+    assert clean_result.verdict == "unscored"
+    assert passed_result.verdict == "pass"
+    assert incomplete_result.verdict == "incomplete"
+    assert passed_result.results["reply_is_brief"].value is PassFail.PASS
+    assert passed_result.results["check_reply_on_tool_success"].value is PassFail.PASS
+    errored_check = incomplete_result.results["check_reply_on_tool_success"]
+    assert errored_check.value_type == "pass_fail"
+    assert errored_check.error_kind == "execution"
     assert set(clean_result.results) == {
+        "check_reply_on_tool_success",
         "clear_reply_text",
         "count_failed_tools",
         "crashing_inline_evaluator",
@@ -505,8 +549,9 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert failed_result.results["count_failed_tools"].value == 1
     assert clean_result.results["count_failed_tools"].value == 0
     assert clean_result.results["count_failed_tools"].error_kind is None
-    assert failed_result.results["reply_is_brief"].value == 0
+    assert failed_result.results["reply_is_brief"].value is PassFail.FAIL
     assert clean_result.results["reply_is_brief"].status == "skipped"
+    assert clean_result.results["reply_is_brief"].value_type == "pass_fail"
     assert failed_result.results["total_input_tokens"].value == 19
     assert clean_result.results["total_input_tokens"].value == 19
     invalid = clean_result.results["invalid_inline_result"]

@@ -20,15 +20,18 @@ from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.evals.evaluators import (
     _EVALUATOR_ATTR,
+    _EVALUATOR_VALUE_TYPE_ATTR,
     Evaluator,
     EvaluatorInput,
     EvaluatorResult,
+    PassFail,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
 
 __all__ = ["EvalSuiteResult", "eval_suite_defn"]
 
 _RETRY = RetryPolicy(maximum_attempts=3)
+_SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
 
 
 class EvalSuiteResult(BaseModel):
@@ -37,6 +40,7 @@ class EvalSuiteResult(BaseModel):
     schema_version: Literal[1] = 1
     source: AgentTurn
     results: dict[str, EvaluatorResult]
+    verdict: _SuiteVerdict
 
 
 _Suite = TypeVar("_Suite", bound=type)
@@ -108,6 +112,7 @@ def _suite_run(
         )
         return EvalSuiteResult(
             source=source,
+            verdict=_suite_verdict(outcomes),
             results=dict(zip(evaluators, outcomes, strict=True)),
         )
 
@@ -115,6 +120,17 @@ def _suite_run(
     run.__module__ = suite.__module__
     run.__annotations__ = {"source": AgentTurn, "return": EvalSuiteResult}
     return workflow.run(run)
+
+
+def _suite_verdict(outcomes: Sequence[EvaluatorResult]) -> _SuiteVerdict:
+    checks = [outcome for outcome in outcomes if outcome.value_type == "pass_fail"]
+    if any(outcome.value is PassFail.FAIL for outcome in checks):
+        return "fail"
+    if any(outcome.status == "error" for outcome in checks):
+        return "incomplete"
+    if any(outcome.value is PassFail.PASS for outcome in checks):
+        return "pass"
+    return "unscored"
 
 
 async def _run_evaluator(
@@ -132,10 +148,13 @@ async def _run_evaluator(
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise
-        return _execution_error(exc.cause if isinstance(exc, ActivityError) and exc.cause else exc)
+        cause = exc.cause if isinstance(exc, ActivityError) and exc.cause else exc
+        return _execution_error(cause, value_type=getattr(evaluator, _EVALUATOR_VALUE_TYPE_ATTR))
 
 
-def _execution_error(exc: BaseException) -> EvaluatorResult:
+def _execution_error(
+    exc: BaseException, *, value_type: Literal["pass_fail"] | None
+) -> EvaluatorResult:
     error_type = type(exc).__name__
     if isinstance(exc, ApplicationError):
         error_type = exc.type or error_type
@@ -144,6 +163,7 @@ def _execution_error(exc: BaseException) -> EvaluatorResult:
         message = str(exc).strip()
     return EvaluatorResult(
         status="error",
+        value_type=value_type,
         error_kind="execution",
         reasoning=f"{error_type}: {message}" if message else error_type,
     )

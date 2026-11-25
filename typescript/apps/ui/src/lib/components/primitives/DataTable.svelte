@@ -107,6 +107,13 @@
     fit?: boolean;
     /** The key of the row the pane is showing: drawn selected, and its button is current. */
     selected?: string | null;
+    /** What a row opens under itself, as a Logs row does: its button becomes the shared
+     *  `.disclosure`, so a `.trace-glyph` in its cell turns to the caret on hover. The caller owns
+     *  which rows can open (`expandable`, every row without it) and which are open (`expanded`),
+     *  and toggles them from `onRowClick`. */
+    details?: Snippet<[TRow]>;
+    expandable?: (row: TRow) => boolean;
+    expanded?: (row: TRow) => boolean;
   }
 
   let {
@@ -121,7 +128,10 @@
     columnOrder,
     columnSizing,
     fit = false,
-    selected = null
+    selected = null,
+    details,
+    expandable,
+    expanded
   }: Props = $props();
 
   const id = $props.id();
@@ -272,12 +282,15 @@
 
 {#snippet rowLine(row: (typeof shown)[number])}
   {@const current = selected != null && rowKey(row.original) === selected}
-  <tr class={["trow", current && "selected"]} title={(rowProps?.(row.original).title as string | undefined) ?? undefined} onclick={(event) => rowClick(event, row.original)}>
+  {@const opens = details !== undefined && (expandable?.(row.original) ?? true)}
+  {@const open = opens && (expanded?.(row.original) ?? false)}
+  {@const detailsId = `${id}-details-${row.id}`}
+  <tr class={["trow", current && "selected", open && "open"]} title={(rowProps?.(row.original).title as string | undefined) ?? undefined} onclick={(event) => rowClick(event, row.original)}>
     {#each visibleColumns as column, i (column.id)}
       {@const last = rowActions && i === visibleColumns.length - 1}
       {#if column.rowHeader}
         <th scope="row" class={["td", column.class, column.align === "end" && "end"]}>
-          <button type="button" class="row-button" {...rowProps?.(row.original)} aria-current={current ? "true" : undefined} title={undefined} onclick={() => onRowClick(row.original)}>{@render column.cell(row.original)}</button>
+          <button type="button" class={["row-button", opens && "disclosure"]} {...rowProps?.(row.original)} aria-current={current ? "true" : undefined} aria-expanded={opens ? open : undefined} aria-controls={open ? detailsId : undefined} title={undefined} onclick={() => onRowClick(row.original)}>{@render column.cell(row.original)}</button>
           {#if last}{@render rowMenu(row)}{/if}
         </th>
       {:else}
@@ -285,6 +298,11 @@
       {/if}
     {/each}
   </tr>
+  {#if open}
+    <tr class="details-row" id={detailsId}>
+      <td colspan={visibleColumns.length}>{@render details!(row.original)}</td>
+    </tr>
+  {/if}
 {/snippet}
 
 <div class={["data-table", fit && "fit", extraClass]} bind:clientWidth={tableWidth}>
@@ -497,6 +515,18 @@
   .data-table.fit,
   .data-table.fit .scroll {
     flex: none;
+  }
+
+  /* An open row's details read as part of it: one rule under the pair, not between them, and the
+     details start on the row's text, the width of the whole row. */
+  .trow.open > :is(td, th) {
+    border-bottom-color: transparent;
+  }
+
+  .details-row > td {
+    padding: 0 var(--row-pad) var(--gap-md);
+    border-bottom: 1px solid var(--border);
+    white-space: normal;
   }
 
   .trow.selected {

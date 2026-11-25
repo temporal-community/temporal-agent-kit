@@ -174,7 +174,6 @@ class _StreamingToolCallModel(Model):
         yield ResponseFunctionCallArgumentsDoneEvent.model_construct(
             type="response.function_call_arguments.done",
             item_id="fc_1",
-            name=MCP_TOOL_NAME,
             arguments='{"text":"hi"}',
             output_index=0,
             sequence_number=3,

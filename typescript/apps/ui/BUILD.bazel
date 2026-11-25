@@ -230,6 +230,17 @@ js_library(
         "//typescript/apps/ui/src/lib/state:toolOutput",
         "//typescript/apps/ui/src/lib/state:transcript",
         "//typescript/apps/ui/src/lib/state:workflowTimelineScale",
+        "//typescript/apps/ui/src/prototypes/evals:Breakable",
+        "//typescript/apps/ui/src/prototypes/evals:Harness",
+        "//typescript/apps/ui/src/prototypes/evals:NewRunForm",
+        "//typescript/apps/ui/src/prototypes/evals:OutcomeGlyph",
+        "//typescript/apps/ui/src/prototypes/evals:RingRollup",
+        "//typescript/apps/ui/src/prototypes/evals:RunsPane",
+        "//typescript/apps/ui/src/prototypes/evals:ScoresPane",
+        "//typescript/apps/ui/src/prototypes/evals:SuitesPane",
+        "//typescript/apps/ui/src/prototypes/evals:VerdictChip",
+        "//typescript/apps/ui/src/prototypes/evals:evalFixtures",
+        "//typescript/apps/ui/src/prototypes/evals:evalRuns.svelte",
     ],
 )
 

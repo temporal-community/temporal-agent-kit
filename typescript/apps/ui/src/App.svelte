@@ -470,6 +470,10 @@
         return { title: PANE_META.releases.kindLabel };
       case "capabilities":
         return { title: PANE_META.capabilities.kindLabel };
+      case "evalSuites":
+      case "evalRuns":
+      case "evalScores":
+        return { title: PANE_META[pane.kind].kindLabel };
       default: {
         const _exhaustive: never = pane.kind;
         throw new Error(`unhandled pane kind: ${_exhaustive}`);

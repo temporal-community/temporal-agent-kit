@@ -308,9 +308,11 @@ describe("console conventions", () => {
       const component = stripComments(body).match(/<([A-Z]\w*)/)?.[1];
       return { kind, file: imports[component] };
     });
+    /* The dev-only `?proto=evals` desk renders these, not App. */
+    const prototypeKinds = new Set(["evalSuites", "evalRuns", "evalScores"]);
     assert.deepEqual(
       bodies.filter(({ file }) => source(file)).map(({ kind }) => kind).sort(),
-      Object.keys(labels).sort(),
+      Object.keys(labels).filter((kind) => !prototypeKinds.has(kind)).sort(),
       "every pane kind should map to a component file"
     );
     const offenders = [];

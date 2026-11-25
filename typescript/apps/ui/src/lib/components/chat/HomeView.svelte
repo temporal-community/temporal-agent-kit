@@ -1,7 +1,6 @@
 <script lang="ts" module>
   import { BookOpen, LayoutGrid, LayoutList, MessageCircle, Rows3, Rows4, Scale } from "@lucide/svelte";
-  import { createAtom } from "@tanstack/svelte-store";
-  import type { ColumnSizingState } from "@tanstack/svelte-table";
+  import { keptColumns } from "$lib/state/keptColumns";
   export const REPO = "https://github.com/temporal-community/temporal-agent-kit";
   export const RELEASES = `${REPO}/releases`;
 
@@ -89,26 +88,7 @@
   }
   /* The bay's columns in the order and at the widths a reader left them, kept across
      reloads. Table slices the app owns, as the TanStack Store atoms the table writes through. */
-  const COLUMNS_KEY = "temporal-agent-ui.bay-columns";
-  const keptColumns = (() => {
-    try {
-      const kept = JSON.parse((typeof localStorage === "undefined" ? null : localStorage.getItem(COLUMNS_KEY)) ?? "null") as { order?: unknown; sizes?: unknown } | null;
-      const order = Array.isArray(kept?.order) ? kept.order.filter((item): item is string => typeof item === "string") : [];
-      const sizes = Object.fromEntries(
-        Object.entries(kept?.sizes && typeof kept.sizes === "object" ? kept.sizes : {}).filter((entry): entry is [string, number] => Number.isFinite(entry[1]))
-      );
-      return { order, sizes };
-    } catch {
-      return { order: [], sizes: {} };
-    }
-  })();
-  const bayColumnOrder = createAtom<string[]>(keptColumns.order);
-  const bayColumnSizing = createAtom<ColumnSizingState>(keptColumns.sizes);
-  if (typeof localStorage !== "undefined") {
-    const keep = () => localStorage.setItem(COLUMNS_KEY, JSON.stringify({ order: bayColumnOrder.get(), sizes: bayColumnSizing.get() }));
-    bayColumnOrder.subscribe(keep);
-    bayColumnSizing.subscribe(keep);
-  }
+  const { order: bayColumnOrder, sizing: bayColumnSizing } = keptColumns("temporal-agent-ui.bay-columns");
 
   export function cycleBayDensity(): void {
     bayDensity.key = BAY_DENSITIES[(bayDensityAt() + 1) % BAY_DENSITIES.length].key;

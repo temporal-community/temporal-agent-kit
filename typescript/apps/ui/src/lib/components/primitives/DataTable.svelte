@@ -102,6 +102,11 @@
     /** The columns' sizes, owned by the caller: resizing writes through it. Without one sized
      *  columns keep their size. */
     columnSizing?: Atom<ColumnSizingState>;
+    /** Sized to its rows rather than filling its column, for a table with more of the pane
+     *  under it. */
+    fit?: boolean;
+    /** The key of the row the pane is showing: drawn selected, and its button is current. */
+    selected?: string | null;
   }
 
   let {
@@ -114,7 +119,9 @@
     class: extraClass = "",
     rowActions,
     columnOrder,
-    columnSizing
+    columnSizing,
+    fit = false,
+    selected = null
   }: Props = $props();
 
   const id = $props.id();
@@ -157,11 +164,12 @@
   const visibleColumns = $derived(table.getVisibleLeafColumns().map((column) => byId.get(column.id)!).filter(Boolean));
   const sortCount = $derived(table.atoms.sorting.get().length);
   const shown = $derived(table.getRowModel().rows);
-  /* A sized column's width in the colgroup: its own, plus the gap before it after the first. */
-  function colWidth(columnId: string, first: boolean): string | undefined {
+  /* A sized column's width in the colgroup: its own, plus the gap before it after the first, plus
+     the row padding the first and last cells carry. */
+  function colWidth(columnId: string, first: boolean, last: boolean): string | undefined {
     if (byId.get(columnId)?.size == null) return undefined;
-    const px = `${table.getColumn(columnId)!.getSize()}px`;
-    return first ? px : `calc(${px} + var(--gutter))`;
+    const parts = [`${table.getColumn(columnId)!.getSize()}px`, first ? "var(--row-pad)" : "var(--gutter)", last && "var(--row-pad)"].filter(Boolean);
+    return `calc(${parts.join(" + ")})`;
   }
   /* A resize handle moves from the keyboard too: a step at a time, or four with Shift. */
   function nudgeSize(event: KeyboardEvent, columnId: string): void {
@@ -263,12 +271,13 @@
 {/snippet}
 
 {#snippet rowLine(row: (typeof shown)[number])}
-  <tr class="trow" title={(rowProps?.(row.original).title as string | undefined) ?? undefined} onclick={(event) => rowClick(event, row.original)}>
+  {@const current = selected != null && rowKey(row.original) === selected}
+  <tr class={["trow", current && "selected"]} title={(rowProps?.(row.original).title as string | undefined) ?? undefined} onclick={(event) => rowClick(event, row.original)}>
     {#each visibleColumns as column, i (column.id)}
       {@const last = rowActions && i === visibleColumns.length - 1}
       {#if column.rowHeader}
         <th scope="row" class={["td", column.class, column.align === "end" && "end"]}>
-          <button type="button" class="row-button" {...rowProps?.(row.original)} title={undefined} onclick={() => onRowClick(row.original)}>{@render column.cell(row.original)}</button>
+          <button type="button" class="row-button" {...rowProps?.(row.original)} aria-current={current ? "true" : undefined} title={undefined} onclick={() => onRowClick(row.original)}>{@render column.cell(row.original)}</button>
           {#if last}{@render rowMenu(row)}{/if}
         </th>
       {:else}
@@ -278,7 +287,7 @@
   </tr>
 {/snippet}
 
-<div class={["data-table", extraClass]} bind:clientWidth={tableWidth}>
+<div class={["data-table", fit && "fit", extraClass]} bind:clientWidth={tableWidth}>
   <!-- Read when a header's button is focused; the header's own name stays its column's, as it is
        repeated with every cell under it. aria-sort says how it is sorted now. -->
   <span id={`${id}-sort-help`} class="visually-hidden">Sorts by this column{sortCount > 0 ? "; Shift-click to sort by it as well" : ""}{movable ? ". Alt and the arrow keys move the column" : ""}.</span>
@@ -286,7 +295,7 @@
     <table aria-label={label}>
       <colgroup>
         {#each visibleColumns as column, i (column.id)}
-          <col style:width={colWidth(column.id, i === 0)} />
+          <col style:width={colWidth(column.id, i === 0, i === visibleColumns.length - 1)} />
         {/each}
       </colgroup>
       <thead>
@@ -406,7 +415,10 @@
 </div>
 
 <style>
+  /* A row's text sits on the pane's gutter, in line with what's above and below the table; the
+     scroller's inset is the rest, so a tinted row keeps that much room past its text. */
   .data-table {
+    --row-pad: calc(var(--gutter) - var(--pane-inset));
     min-height: 0;
     display: flex;
     flex: 1;
@@ -446,8 +458,14 @@
     font-weight: inherit;
   }
 
+  /* The end cells pad their text inside the row, as a Sessions sidebar row does, so a hover or
+     selection tint and the rules reach past the words on both sides. */
   :is(th, td):first-child {
-    padding-inline-start: 0;
+    padding-inline-start: var(--row-pad);
+  }
+
+  :is(th, td):last-child {
+    padding-inline-end: var(--row-pad);
   }
 
   .end {
@@ -474,6 +492,16 @@
 
   .trow {
     cursor: pointer;
+  }
+
+  .data-table.fit,
+  .data-table.fit .scroll {
+    flex: none;
+  }
+
+  .trow.selected {
+    --actions-bg: color-mix(in srgb, var(--accent) 14%, var(--surface-1));
+    background: var(--selected-bg);
   }
 
   .trow:has(.row-button:focus-visible) {
@@ -557,7 +585,11 @@
   }
 
   .th-cell.drop-before:first-child::after {
-    inset-inline-start: -2px;
+    inset-inline-start: calc(var(--row-pad) - 2px);
+  }
+
+  .th-cell.drop-after:last-child::after {
+    inset-inline-end: calc(var(--row-pad) - 2px);
   }
 
   .th-cell.drop-after::after {
@@ -635,11 +667,14 @@
     outline-offset: 2px;
   }
 
+  /* Overhangs the label's line by its padding and border, so a column with a filter keeps the
+     header row the same height as one without. */
   .filter-button {
     display: inline-grid;
     place-items: center;
     min-width: var(--target-min);
     min-height: var(--target-min);
+    margin-block: -2px;
     padding: 1px;
     border: 1px solid transparent;
     background: transparent;
@@ -669,6 +704,7 @@
     align-items: flex-start;
     padding-block-start: inherit;
     padding-inline-start: var(--fade-width);
+    padding-inline-end: var(--row-pad);
     pointer-events: none;
   }
 

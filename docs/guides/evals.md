@@ -20,6 +20,13 @@ Both decorators accept `name=` to override the function name used as the suite r
 An Activity evaluator uses the same name as its Activity type and exposes its Activity body
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
+For a check that contributes to the suite verdict, use
+`@agent.evaluator_defn(value_type=PassFail)` or `@agent.activity_evaluator_defn(value_type=PassFail)`.
+Import `PassFail` from `temporal_agent_kit.evals` and return an `EvaluatorResult` with
+`value=PassFail.PASS` or `value=PassFail.FAIL` when the check completes.
+The Kit records `value_type="pass_fail"` on the result even when a check skips or errors.
+Numeric and string results provide supporting data.
+
 The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
 `model_call_count` to count the calls the source agent started.
 
@@ -111,6 +118,11 @@ retry policy before becoming results. The runner still returns the other evaluat
 
 An execution error is final for that eval run. After deploying a fix, start the suite
 again for the same `AgentTurn` while the source stream still retains it.
+
+The suite Workflow returns an overall `verdict` alongside the individual results.
+A failed check gives `fail`. With no failed check, an errored check gives `incomplete`.
+Otherwise, at least one passing check gives `pass`, and a suite with no checks or only
+skipped checks gives `unscored`. Skipped checks represent inapplicable criteria.
 
 ## Choose the events to inspect
 

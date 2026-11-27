@@ -64,6 +64,7 @@ from temporalio.worker import WorkerConfig
 
 from temporal_agent_kit.evals.evaluators import _EVALUATOR_ATTR
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
+from temporal_agent_kit.stream_context_interceptor import StreamContextInterceptor
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
@@ -184,6 +185,8 @@ class AgentKitPlugin(SimplePlugin):
       :class:`~temporal_agent_kit.code_mode.ActivityFileSystem` in ``filesystems``.
     * **Eval suite activities** — the trajectory capture Activity and the Activity bodies
       of Activity-backed evaluators declared in ``evaluators``.
+    * **Stream context interceptor** — :class:`StreamContextInterceptor`, which gives each
+      Activity the stream context of the message handler that started it.
 
     Args:
         tools: The agent's tools. The activity-backed ones get their durable bodies
@@ -231,6 +234,7 @@ class AgentKitPlugin(SimplePlugin):
             name="AgentKitPlugin",
             data_converter=data_converter,
             activities=self._append_activities,
+            interceptors=[StreamContextInterceptor()],
         )
 
     def configure_worker(self, config: WorkerConfig) -> WorkerConfig:

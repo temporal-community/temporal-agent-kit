@@ -11,13 +11,8 @@ with workflow.unsafe.imports_passed_through():
     from examples.openai_hello.workflow import DEFAULT_MODEL
     from openai import AsyncOpenAI
     from pydantic import BaseModel, Field
-    from temporal_agent_kit import AgentEvents, EvaluatorInput, EvaluatorResult, agent
-    from temporal_agent_kit.agent_protocol import (
-        MessageAccepted,
-        MessageHandlerEnd,
-        ToolErrorEvent,
-        ToolStartEvent,
-    )
+    from temporal_agent_kit import EvaluatorInput, EvaluatorResult, agent
+    from temporal_agent_kit.agent_protocol import ToolErrorEvent, ToolStartEvent
 
 _REPLY_WORD_LIMIT = 40
 
@@ -72,26 +67,20 @@ async def _judge(
     return judgment
 
 
-def _dialogue(
-    events: AgentEvents, turn_id: str
+def _judge_messages(
+    evaluation: EvaluatorInput,
 ) -> tuple[list[dict[str, str]], list[str], list[str]]:
     earlier: list[dict[str, str]] = []
     requests: list[str] = []
     replies: list[str] = []
-    for item in events.of_type(MessageAccepted, MessageHandlerEnd).all:
-        event = item.event
-        if isinstance(event, MessageAccepted):
-            role, payload = "user", event.payload
-        elif isinstance(event, MessageHandlerEnd):
-            role, payload = "assistant", event.output
-        else:
-            continue
-        text = payload.get("text")
+    for message in evaluation.events.source_events.handler_messages:
+        text = message.payload.get("text")
         if not isinstance(text, str) or not text.strip():
             continue
-        if item.turn_id != turn_id:
+        if message.turn_id != evaluation.turn_id:
+            role = "user" if message.direction == "input" else "assistant"
             earlier.append({"role": role, "text": text})
-        elif role == "user":
+        elif message.direction == "input":
             requests.append(text)
         else:
             replies.append(text)
@@ -110,7 +99,7 @@ async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
 @agent.activity_eval_defn
 async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Judge whether the selected turn used the earlier context it depended on."""
-    earlier, requests, replies = _dialogue(evaluation.events.source_events, evaluation.turn_id)
+    earlier, requests, replies = _judge_messages(evaluation)
     if not any(message["role"] == "user" for message in earlier):
         return EvaluatorResult(status="skipped", reasoning="No earlier user context.")
     if not requests or not replies:
@@ -141,9 +130,9 @@ async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Check that every nonblank source agent reply in the selected turn stays within 40 words."""
     lengths = [
         len(text.split())
-        for item in evaluation.turn_events.source_events.replies
-        if isinstance(reply := item.event, MessageHandlerEnd)
-        and isinstance(text := reply.output.get("text"), str)
+        for message in evaluation.turn_events.source_events.handler_messages
+        if message.direction == "output"
+        and isinstance(text := message.payload.get("text"), str)
         and text.strip()
     ]
     if not lengths:
@@ -169,7 +158,7 @@ async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult:
 @agent.activity_eval_defn
 async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Classify the selected request in the context of the conversation so far."""
-    earlier, requests, _ = _dialogue(evaluation.events.source_events, evaluation.turn_id)
+    earlier, requests, _ = _judge_messages(evaluation)
     if not requests:
         return EvaluatorResult(status="skipped", reasoning="No user request to classify.")
     classification = await _judge(

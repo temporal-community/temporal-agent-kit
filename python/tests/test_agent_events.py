@@ -8,6 +8,8 @@ from temporal_agent_kit.agent_protocol import (
     AgentStreamItem,
     AutoApprovalEvaluationError,
     CloseReason,
+    MessageAccepted,
+    MessageDisposition,
     MessageHandlerEnd,
     MessageHandlerError,
     ModelInteractionEnded,
@@ -79,6 +81,45 @@ def test_views_keep_native_order_and_scope_to_envelope_ids() -> None:
     assert events.for_agent(CHILD).all == [child_delta]
     events.all.clear()
     assert events.all[0] is root_marker
+
+
+def test_handler_messages_keep_structured_data_and_message_ids_in_stream_order() -> None:
+    events = AgentEvents(
+        [
+            observed(
+                MessageAccepted(
+                    handler="ask",
+                    payload={"coordinates": [1, 2]},
+                    disposition=MessageDisposition.OPENED,
+                )
+            ),
+            observed(
+                MessageAccepted(handler="ask", disposition=MessageDisposition.JOINED),
+                message="joined",
+            ),
+            observed(ReplyDelta(text="draft")),
+            observed(
+                MessageHandlerEnd(output={"text": "child"}),
+                agent=CHILD,
+                turn="child-turn",
+                message="child-message",
+            ),
+            observed(MessageHandlerEnd(output={"answer": 7}), message="joined"),
+            observed(MessageHandlerError(message="handler failed")),
+        ]
+    )
+
+    messages = events.handler_messages
+    assert [
+        (message.direction, message.agent_id, message.turn_id, message.message_id, message.payload)
+        for message in messages
+    ] == [
+        ("input", ROOT, "turn-1", "message-1", {"coordinates": [1, 2]}),
+        ("input", ROOT, "turn-1", "joined", {}),
+        ("output", CHILD, "child-turn", "child-message", {"text": "child"}),
+        ("output", ROOT, "turn-1", "joined", {"answer": 7}),
+    ]
+    assert events.source_events.for_message("joined").handler_messages == [messages[1], messages[3]]
 
 
 def test_final_reply_requires_disambiguation_even_within_one_turn() -> None:

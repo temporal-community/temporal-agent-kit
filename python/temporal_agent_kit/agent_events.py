@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any, TypeVar
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, TypeVar
 
 from temporal_agent_kit.agent_protocol.agent_interface import CloseReason
 from temporal_agent_kit.agent_protocol.events import (
     AgentClosed,
     AgentEvent,
     AutoApprovalEvaluationError,
+    MessageAccepted,
     MessageHandlerEnd,
     MessageHandlerError,
     ModelInteractionEnded,
@@ -21,9 +23,20 @@ from temporal_agent_kit.agent_protocol.events import (
     TurnStarted,
 )
 
-__all__ = ["AgentEvents"]
+__all__ = ["AgentEvents", "HandlerMessage"]
 
 _Event = TypeVar("_Event", bound=StreamEvent[Any])
+
+
+@dataclass(frozen=True)
+class HandlerMessage:
+    """One recorded handler input or output and its stream identifiers."""
+
+    direction: Literal["input", "output"]
+    payload: Mapping[str, Any]
+    agent_id: str
+    turn_id: str
+    message_id: str | None
 
 
 class AgentEvents:
@@ -93,6 +106,35 @@ class AgentEvents:
     def for_message(self, message_id: str) -> AgentEvents:
         """Keep events attributed to this exact message ID."""
         return self._view(item for item in self._events if item.message_id == message_id)
+
+    @property
+    def handler_messages(self) -> list[HandlerMessage]:
+        """Accepted inputs and successful outputs in stream order.
+
+        The payload is the original structured data. Use the message ID to
+        correlate inputs and outputs when several messages share a turn.
+        """
+        messages: list[HandlerMessage] = []
+        for item in self._events:
+            event = item.event
+            if isinstance(event, MessageAccepted):
+                direction: Literal["input", "output"] = "input"
+                payload = event.payload
+            elif isinstance(event, MessageHandlerEnd):
+                direction = "output"
+                payload = event.output
+            else:
+                continue
+            messages.append(
+                HandlerMessage(
+                    direction=direction,
+                    payload=payload,
+                    agent_id=item.agent_id,
+                    turn_id=item.turn_id,
+                    message_id=item.message_id,
+                )
+            )
+        return messages
 
     @property
     def replies(self) -> list[AgentEvent]:

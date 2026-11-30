@@ -97,6 +97,10 @@ def inspect_reply(
 - `for_turn(id)` and `for_message(id)` match envelope IDs exactly. A child dispatched during
   a root turn has its own turn ID. To inspect all agents in a merged trajectory, use the
   original view. A single turn can contain several inbound messages.
+- `handler_messages` gives accepted handler inputs and successful outputs in stream order.
+  Each entry carries its `direction` (`"input"` or `"output"`), original structured
+  `payload`, and agent, turn, and message IDs. Use `for_message(id).handler_messages`
+  to inspect one request and its output.
 - `replies` lists every successful handler completion with its envelope, including
   structured outputs. `reply_text` reads the string `text` field from the sole completion.
   It returns `None` if no such field or completion is present and raises `ValueError` if

@@ -64,7 +64,12 @@ with workflow.unsafe.imports_passed_through():
         ToolCall,
     )
     from tests.conformance.scripted_agent import ScriptedAgent
-    from tests.plugin.eval_suite_fixture import ScriptedAgentEvals
+    from tests.plugin.eval_suite_fixture import (
+        MetadataOnlyEvals,
+        ReportedCheckEvals,
+        ScriptedAgentEvals,
+        reported_check_error,
+    )
 
 
 class _WrappingCodec(PayloadCodec):
@@ -83,6 +88,10 @@ class _WrappingCodec(PayloadCodec):
     ("result", "message"),
     [
         ({"status": "completed"}, "completed outcomes require a value or verdict"),
+        (
+            {"status": "completed", "value": 1, "pass_fail": True},
+            "completed pass/fail outcomes require a verdict",
+        ),
         (
             {"status": "skipped", "reasoning": "No reply", "verdict": PassFail.PASS},
             "cannot include a value or verdict",
@@ -138,6 +147,105 @@ def test_evaluator_result_json_preserves_values_verdicts_and_details():
     assert decoded_category.value == "pass"
     assert decoded_category.verdict is None
     assert not decoded_category.pass_fail
+
+
+@pytest.mark.parametrize(
+    ("pass_fail", "activity_result", "verdict", "error_kind", "reasoning"),
+    [
+        pytest.param(
+            True,
+            EvaluatorResult(status="completed", value=1),
+            "incomplete",
+            "execution",
+            "InvalidEvaluatorResult: pass_fail=True requires a verdict",
+            id="check-returned-only-a-value",
+        ),
+        pytest.param(
+            False,
+            EvaluatorResult(status="completed", verdict=PassFail.FAIL),
+            "unscored",
+            "execution",
+            "InvalidEvaluatorResult: a verdict requires pass_fail=True",
+            id="metadata-returned-a-verdict",
+        ),
+        pytest.param(
+            True,
+            None,
+            "incomplete",
+            "reported",
+            "Judge unavailable.",
+            id="check-reported-an-error",
+        ),
+        pytest.param(
+            True,
+            EvaluatorResult(
+                status="error", error_kind="reported", reasoning="Judge unavailable."
+            ),
+            "incomplete",
+            "reported",
+            "Judge unavailable.",
+            id="activity-error-without-the-check-flag",
+        ),
+    ],
+)
+async def test_suite_uses_workflow_declaration_for_activity_results(
+    pass_fail, activity_result, verdict, error_kind, reasoning
+):
+    suite, check = (
+        (ReportedCheckEvals, reported_check_error)
+        if pass_fail
+        else (MetadataOnlyEvals, count_failed_tools)
+    )
+
+    @activity.defn(name=CAPTURE_TRAJECTORY_ACTIVITY)
+    async def capture(source: AgentTurn) -> CapturedTrajectory:
+        turn_id = "turn-1"
+        return CapturedTrajectory(
+            turn_id=turn_id,
+            events=[
+                AgentEvent(
+                    agent_id="source",
+                    turn_id=turn_id,
+                    turn_number=source.turn_number,
+                    timestamp=0,
+                    event=event,
+                )
+                for event in (TurnStarted(), TurnEnded())
+            ],
+        )
+
+    activities = [capture]
+    if activity_result is None:
+        activities.append(check.activity)
+    else:
+
+        @activity.defn(name=check.__name__)
+        async def other_worker_check(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
+            return activity_result
+
+        activities.append(other_worker_check)
+
+    async with (
+        await WorkflowEnvironment.start_local(plugins=[AgentKitPlugin()]) as env,
+        Worker(
+            env.client,
+            task_queue="evals",
+            workflows=[suite],
+            activities=activities,
+        ),
+    ):
+        result = await env.client.execute_workflow(
+            suite.run,
+            AgentTurn(workflow_id="source", run_id="run", turn_number=1),
+            id="eval",
+            task_queue="evals",
+            execution_timeout=timedelta(seconds=15),
+        )
+
+    assert result.verdict == verdict
+    assert result.results[check.__name__] == EvaluatorResult(
+        status="error", pass_fail=pass_fail, error_kind=error_kind, reasoning=reasoning
+    )
 
 
 def test_suite_validates_evaluators_at_definition_time():
@@ -330,7 +438,7 @@ async def test_context_judge_skips_completed_turn_without_reply(monkeypatch):
     result = await hello_evals.full_context_understanding.activity(events, "turn-2")
 
     assert result == EvaluatorResult(
-        status="skipped", reasoning="No request and reply pair to judge."
+        status="skipped", pass_fail=True, reasoning="No request and reply pair to judge."
     )
 
 
@@ -408,6 +516,7 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
             )
 
     assert attempts == {1, 2, 3}
+    assert result.verdict == "pass"
     assert result.results["inline_reply_length"].value == len("Parent reply.")
     assert result.results["reply_is_brief"].verdict is PassFail.PASS
     assert result.results["count_failed_tools"] == EvaluatorResult(

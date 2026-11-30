@@ -25,6 +25,7 @@ from temporal_agent_kit.evals.evaluators import (
     EvaluatorInput,
     EvaluatorResult,
     PassFail,
+    _validate_evaluator_result,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
 
@@ -35,7 +36,7 @@ _SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
 
 
 class EvalSuiteResult(BaseModel):
-    """Outcomes keyed by evaluator name for the requested agent turn."""
+    """The suite verdict and outcomes keyed by evaluator name for the requested agent turn."""
 
     schema_version: Literal[1] = 1
     source: AgentTurn
@@ -77,7 +78,7 @@ def eval_suite_defn(
             raise TypeError(
                 f"@agent.eval_suite_defn requires a non-empty {suite.__name__}.evaluators sequence"
             )
-        named_evaluators: dict[str, Evaluator] = {}
+        named_evaluators: dict[str, tuple[Evaluator, bool]] = {}
         for evaluator in evaluators:
             evaluator_name = getattr(evaluator, _EVALUATOR_ATTR, None)
             if not callable(evaluator) or not isinstance(evaluator_name, str):
@@ -87,7 +88,7 @@ def eval_suite_defn(
                 )
             if evaluator_name in named_evaluators:
                 raise ValueError(f"duplicate evaluator name {evaluator_name!r} in {suite.__name__}")
-            named_evaluators[evaluator_name] = evaluator
+            named_evaluators[evaluator_name] = (evaluator, getattr(evaluator, _PASS_FAIL_ATTR))
         suite.run = _suite_run(suite, named_evaluators)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
@@ -95,7 +96,7 @@ def eval_suite_defn(
 
 
 def _suite_run(
-    suite: type, evaluators: dict[str, Evaluator]
+    suite: type, evaluators: dict[str, tuple[Evaluator, bool]]
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
         trajectory = await workflow.execute_activity_method(
@@ -106,14 +107,19 @@ def _suite_run(
         )
         outcomes = await asyncio.gather(
             *(
-                _run_evaluator(evaluator, trajectory.events, trajectory.turn_id)
-                for evaluator in evaluators.values()
+                _run_evaluator(
+                    evaluator, trajectory.events, trajectory.turn_id, pass_fail=pass_fail
+                )
+                for evaluator, pass_fail in evaluators.values()
             )
         )
+        results = dict(zip(evaluators, outcomes, strict=True))
         return EvalSuiteResult(
             source=source,
-            verdict=_suite_verdict(outcomes),
-            results=dict(zip(evaluators, outcomes, strict=True)),
+            verdict=_suite_verdict(
+                [results[name] for name, (_, pass_fail) in evaluators.items() if pass_fail]
+            ),
+            results=results,
         )
 
     run.__qualname__ = f"{suite.__qualname__}.run"
@@ -122,8 +128,7 @@ def _suite_run(
     return workflow.run(run)
 
 
-def _suite_verdict(outcomes: Sequence[EvaluatorResult]) -> _SuiteVerdict:
-    checks = [outcome for outcome in outcomes if outcome.pass_fail]
+def _suite_verdict(checks: Sequence[EvaluatorResult]) -> _SuiteVerdict:
     if any(outcome.verdict is PassFail.FAIL for outcome in checks):
         return "fail"
     if any(outcome.status == "error" for outcome in checks):
@@ -134,22 +139,22 @@ def _suite_verdict(outcomes: Sequence[EvaluatorResult]) -> _SuiteVerdict:
 
 
 async def _run_evaluator(
-    evaluator: Evaluator, events: list[AgentEvent], turn_id: str
+    evaluator: Evaluator, events: list[AgentEvent], turn_id: str, *, pass_fail: bool
 ) -> EvaluatorResult:
     try:
         if getattr(evaluator, "activity", None) is None:
             # Nested payloads are mutable even when their event models are frozen.
             events = [event.model_copy(deep=True) for event in events]
         outcome = await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
-        if isinstance(outcome, EvaluatorResult):
-            return outcome
         # A passed-through dispatcher can decode into the host's EvaluatorResult class.
-        return EvaluatorResult.model_validate(outcome.model_dump())
+        if not isinstance(outcome, EvaluatorResult):
+            outcome = EvaluatorResult.model_validate(outcome.model_dump())
+        return _validate_evaluator_result(outcome, pass_fail=pass_fail)
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise
         cause = exc.cause if isinstance(exc, ActivityError) and exc.cause else exc
-        return _execution_error(cause, pass_fail=getattr(evaluator, _PASS_FAIL_ATTR))
+        return _execution_error(cause, pass_fail=pass_fail)
 
 
 def _execution_error(exc: BaseException, *, pass_fail: bool) -> EvaluatorResult:

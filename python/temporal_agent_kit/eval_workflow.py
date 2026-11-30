@@ -29,7 +29,6 @@ from temporal_agent_kit.trajectory_activities import AgentTurn, TrajectoryActivi
 __all__ = ["EvalSuiteResult", "eval_suite_defn"]
 
 _RETRY = RetryPolicy(maximum_attempts=3)
-_SUITE_ATTR = "__agent_eval_suite__"
 
 
 class EvalSuiteResult(BaseModel):
@@ -56,7 +55,8 @@ def eval_suite_defn(
 ) -> _Suite | Callable[[_Suite], _Suite]:
     """Declare an eval suite Workflow from a class that lists its ``evaluators``.
 
-    Register the class in the worker's workflows with ``AgentKitPlugin`` on the client.
+    Register the class in the worker's workflows and pass its evaluators to
+    ``AgentKitPlugin(evaluators=...)`` on the client.
     Start its generated ``run`` with an ``AgentTurn`` to capture once and run the evaluators
     concurrently. The Workflow type defaults to the class name.
     """
@@ -84,15 +84,10 @@ def eval_suite_defn(
             if evaluator_name in named_evaluators:
                 raise ValueError(f"duplicate evaluator name {evaluator_name!r} in {suite.__name__}")
             named_evaluators[evaluator_name] = evaluator
-        setattr(suite, _SUITE_ATTR, tuple(named_evaluators.values()))
         suite.run = _suite_run(suite, named_evaluators)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
     return decorate(cls) if cls is not None else decorate
-
-
-def _suite_evaluators(suite: type) -> tuple[Evaluator, ...]:
-    return vars(suite).get(_SUITE_ATTR, ())
 
 
 def _suite_run(

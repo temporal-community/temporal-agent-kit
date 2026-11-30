@@ -255,6 +255,17 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     ]
 
 
+def test_plugin_rejects_distinct_evaluators_with_the_same_activity_name():
+    @agent.activity_evaluator_defn(name="count_failed_tools")
+    async def other_check(evaluation: EvaluatorInput) -> EvaluatorResult:
+        return EvaluatorResult(status="completed", value=0)
+
+    with pytest.raises(
+        ValueError, match=r"duplicate evaluator Activity 'agentkit\.eval\.count_failed_tools'"
+    ):
+        AgentKitPlugin(evaluators=[count_failed_tools, other_check])
+
+
 @pytest.mark.parametrize(
     ("threshold", "codec", "offloaded"),
     [(3_000, _WrappingCodec(), True), (1_000_000, None, False)],
@@ -274,7 +285,12 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         ),
     )
     async with await WorkflowEnvironment.start_local(
-        plugins=[OpenAIAgentsPlugin(register_activities=False), AgentKitPlugin()],
+        plugins=[
+            OpenAIAgentsPlugin(register_activities=False),
+            AgentKitPlugin(
+                evaluators=(*ScriptedAgentEvals.evaluators, *hello_evals.OpenAIHelloEvals.evaluators)
+            ),
+        ],
         data_converter=converter,
     ) as env:
         client = env.client

@@ -78,7 +78,8 @@ async def main() -> None:
     # matching the web server.
     connect_config = ClientConfig.load_client_connect_config()
     client = await Client.connect(
-        **connect_config, plugins=[plugin, AgentKitPlugin()]
+        **connect_config,
+        plugins=[plugin, AgentKitPlugin(evaluators=OpenAIHelloEvals.evaluators)],
     )
 
     worker = Worker(

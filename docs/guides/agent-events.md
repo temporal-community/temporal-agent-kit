@@ -21,17 +21,25 @@ An Activity evaluator uses that name under `agentkit.eval.` and exposes its Acti
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
 Group evaluators into a suite with `@agent.eval_suite_defn`. Register the suite in the
-worker's `workflows` list with `AgentKitPlugin()` on the client. The plugin registers
-the capture Activity and the suite's Activity-backed evaluators.
+worker's `workflows` list and pass its evaluators to `AgentKitPlugin` on the client.
+This registers the capture Activity and any Activity-backed evaluators.
 
 ```python
+from temporal_agent_kit import agent
+from temporal_agent_kit.plugin import AgentKitPlugin
+
+
 @agent.eval_suite_defn
 class HelloEvals:
     evaluators = (reply_is_brief, request_type)
+
+
+plugin = AgentKitPlugin(evaluators=HelloEvals.evaluators)
 ```
 
-The caller selects the suite by starting `HelloEvals.run`. A worker can host several suites,
-and a suite can evaluate turns from several agent types. Pass an `AgentTurn` containing
+The caller selects the suite by starting `HelloEvals.run`. To host several suites on one
+worker, pass their combined evaluator lists to the plugin. A suite can evaluate turns from
+several agent types. Pass an `AgentTurn` containing
 the source `workflow_id`, `run_id`, and `turn_number`. Capture reads the specified run
 even if the Workflow ID has been reused. If the turn hasn't completed, capture fails with
 `TurnNotCompleted` before reading the stream. The Kit captures the retained events through that turn

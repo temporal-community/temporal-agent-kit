@@ -23,11 +23,14 @@ from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
+from temporal_agent_kit.evaluators import EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.plugin import AgentKitPlugin
+from temporal_agent_kit.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_STORAGE,
     local_payload_storage,
 )
+
 
 @agent.activity_tool_defn(
     activity_config=ActivityConfig(start_to_close_timeout=timedelta(seconds=5)),
@@ -178,6 +181,24 @@ async def test_worker_gets_every_harness_activity_from_the_plugin():
         )
         assert _registered_activity_names(worker) == {
             "durable_tool",
+            RUN_SUBAGENT_TURN_ACTIVITY,
+        }
+
+
+async def test_worker_with_only_inline_evaluators_registers_capture():
+    @agent.evaluator_defn
+    async def inline_check(evaluation: EvaluatorInput) -> EvaluatorResult:
+        return EvaluatorResult(status="completed", value=0)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        worker = Worker(
+            env.client,
+            task_queue="plugin-test",
+            workflows=[_StubWorkflow],
+            plugins=[AgentKitPlugin(evaluators=[inline_check])],
+        )
+        assert _registered_activity_names(worker) == {
+            CAPTURE_TRAJECTORY_ACTIVITY,
             RUN_SUBAGENT_TURN_ACTIVITY,
         }
 

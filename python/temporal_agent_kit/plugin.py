@@ -62,8 +62,7 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
-from temporal_agent_kit.eval_workflow import _suite_evaluators
-from temporal_agent_kit.evaluators import _EVALUATOR_ATTR, Evaluator
+from temporal_agent_kit.evaluators import _EVALUATOR_ATTR
 from temporal_agent_kit.trajectory_activities import (
     CAPTURE_TRAJECTORY_ACTIVITY,
     TrajectoryActivities,
@@ -72,6 +71,7 @@ from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
     from temporal_agent_kit.code_mode.activity_fs import AnyFileSystem
+    from temporal_agent_kit.evaluators import Evaluator
 
 
 def _activity_name(fn: Callable[..., Any]) -> str | None:
@@ -138,7 +138,11 @@ def _evaluator_activities(evaluators: Sequence[Evaluator]) -> list[Callable[...,
     bindings: dict[str, Callable[..., Any]] = {}
     for evaluator in evaluators:
         if not callable(evaluator) or not isinstance(getattr(evaluator, _EVALUATOR_ATTR, None), str):
-            raise TypeError("Expected an evaluator declared with an Agent Kit evaluator decorator")
+            raise TypeError(
+                f"AgentKitPlugin(evaluators=...) got {evaluator!r}, which is not an Agent Kit "
+                "evaluator. Pass evaluators declared with @agent.evaluator_defn or "
+                "@agent.activity_evaluator_defn."
+            )
         body = getattr(evaluator, "activity", None)
         if body is None:
             continue
@@ -181,8 +185,8 @@ class AgentKitPlugin(SimplePlugin):
       ``tools``.
     * **Filesystem activities** — the ``vfs.<name>.*`` activities of each
       :class:`~temporal_agent_kit.code_mode.ActivityFileSystem` in ``filesystems``.
-    * **Eval suite activities** — the trajectory capture Activity and any Activity-backed
-      evaluators from the worker's ``@agent.eval_suite_defn`` Workflows.
+    * **Eval suite activities** — the trajectory capture Activity and the Activity bodies
+      of Activity-backed evaluators declared in ``evaluators``.
 
     Args:
         tools: The agent's tools. The activity-backed ones get their durable bodies
@@ -191,6 +195,8 @@ class AgentKitPlugin(SimplePlugin):
         filesystems: The ``ActivityFileSystem`` subclasses the worker's agents mount. Register
             them on every worker of the agents' task queues: a mount runs its operations, and
             the console reads its files, on the workflow's task queue.
+        evaluators: The evaluators used by the worker's eval suites. Pass each suite's full
+            evaluator list. Inline evaluators run in the Workflow.
         large_payload_offload: Where the data converter offloads oversized payloads —
             large tool results routinely exceed Temporal's ~2 MB
             limit. Defaults to :func:`~temporal_agent_kit.utils.large_payload.local_payload_storage`,
@@ -207,16 +213,17 @@ class AgentKitPlugin(SimplePlugin):
         *,
         tools: Sequence[Callable[..., Any]] = (),
         filesystems: Sequence[type[AnyFileSystem]] = (),
+        evaluators: Sequence[Evaluator] = (),
         # Defaulting to the shared local storage rather than to ``None`` keeps ``None`` free
         # to mean the one other thing a caller might want: no offloading at all.
         large_payload_offload: ExternalStorage | None = DEFAULT_PAYLOAD_STORAGE,
     ) -> None:
-        # Resolved eagerly so a bad `tools` entry surfaces at plugin construction, next to the
-        # developer's own call, rather than deep inside Worker() where the traceback points at
-        # SDK internals.
+        # Validate registrations at plugin construction so errors point to the caller.
+        self._has_evaluators = bool(evaluators)
         self._worker_activities: list[Callable[..., Any]] = [
             *_tool_activities(tools),
             *_filesystem_activities(filesystems),
+            *_evaluator_activities(evaluators),
         ]
 
         def data_converter(converter: DataConverter | None) -> DataConverter:
@@ -245,14 +252,8 @@ class AgentKitPlugin(SimplePlugin):
         )
 
         added: list[Callable[..., Any]] = [SubagentActivities(client).run_subagent_turn]
-        evaluators = [
-            evaluator
-            for suite in config.get("workflows") or ()
-            for evaluator in _suite_evaluators(suite)
-        ]
-        if evaluators:
+        if self._has_evaluators:
             added.append(TrajectoryActivities(client).capture_trajectory)
-            added.extend(_evaluator_activities(evaluators))
         config["activities"] = _merge_activities(config.get("activities"), added)
         return config
 

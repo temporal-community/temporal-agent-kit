@@ -22,7 +22,6 @@ py_library(
     imports = [".."],
     visibility = ["//:__subpackages__"],
     deps = [
-        ":eval_workflow",
         ":evaluators",
         ":subagent_activities",
         ":trajectory_activities",

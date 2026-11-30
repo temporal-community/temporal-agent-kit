@@ -156,18 +156,15 @@ def _define_evaluator(
 
         decorated = evaluate
         if kind == "activity":
-            activity_type = f"agentkit.eval.{evaluator_name}"
-
-            @activity.defn(name=activity_type)
+            @activity.defn(name=f"agentkit.eval.{evaluator_name}")
             async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
                 return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
 
             @wraps(evaluator, updated=())
             async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult:
                 return await workflow.execute_activity(
-                    activity_type,
+                    run,
                     args=[evaluation.events.all, evaluation.turn_id],
-                    result_type=EvaluatorResult,
                     start_to_close_timeout=timedelta(minutes=5),
                     retry_policy=_EVALUATOR_RETRY,
                 )

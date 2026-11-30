@@ -42,6 +42,7 @@ with workflow.unsafe.imports_passed_through():
         MessageAccepted,
         MessageDisposition,
         MessageHandlerEnd,
+        MessageHandlerError,
         TokenUsage,
         ToolStartEvent,
         TurnEnded,
@@ -263,6 +264,44 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
         },
         {"earlier": earlier, "requests": ["What's the weather here?"]},
     ]
+
+
+async def test_context_judge_skips_completed_turn_without_reply(monkeypatch):
+    def event(turn: int, payload: AgentStreamItem) -> AgentEvent:
+        return AgentEvent(
+            agent_id="hello",
+            turn_id=f"turn-{turn}",
+            turn_number=turn,
+            message_id=f"msg-{turn}",
+            timestamp=turn,
+            event=payload,
+        )
+
+    def request(text: str) -> MessageAccepted:
+        return MessageAccepted(
+            handler="ask", payload={"text": text}, disposition=MessageDisposition.OPENED
+        )
+
+    def unexpected_openai_client():
+        pytest.fail("The context judge should skip before creating an OpenAI client")
+
+    monkeypatch.setattr(hello_evals, "AsyncOpenAI", unexpected_openai_client)
+    events = [
+        event(1, request("Hi, I'm in Seattle.")),
+        event(1, TurnStarted()),
+        event(1, MessageHandlerEnd(output={"text": "Hello!"})),
+        event(1, TurnEnded()),
+        event(2, request("What's the weather here?")),
+        event(2, TurnStarted()),
+        event(2, MessageHandlerError(message="Weather lookup failed.")),
+        event(2, TurnEnded()),
+    ]
+
+    result = await hello_evals.full_context_understanding.activity(events, "turn-2")
+
+    assert result == EvaluatorResult(
+        status="skipped", reasoning="No request and reply pair to judge."
+    )
 
 
 def test_plugin_rejects_distinct_evaluators_with_the_same_activity_name():

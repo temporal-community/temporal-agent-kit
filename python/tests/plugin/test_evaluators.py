@@ -227,13 +227,17 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     later_turn = EvaluatorInput(
         turn_id="turn-2", events=AgentEvents([*first, *second_tree, trailing, trailing_child])
     )
+
+    async def run_activity(evaluator, evaluation: EvaluatorInput) -> EvaluatorResult:
+        return await evaluator.activity(evaluation.events.all, evaluation.turn_id)
+
     assert later_turn.turn_events.all == second_tree
     assert later_turn.turn_events.source_events.all == second
-    assert (await hello_evals.full_context_understanding(first_turn)).status == "skipped"
-    assert (await hello_evals.request_type(first_turn)).value == "greeting"
-    assert (await hello_evals.full_context_understanding(later_turn)).value == 1
-    assert (await hello_evals.request_type(later_turn)).value == "weather_request"
-    assert (await total_input_tokens(later_turn)).status == "skipped"
+    assert (await run_activity(hello_evals.full_context_understanding, first_turn)).status == "skipped"
+    assert (await run_activity(hello_evals.request_type, first_turn)).value == "greeting"
+    assert (await run_activity(hello_evals.full_context_understanding, later_turn)).value == 1
+    assert (await run_activity(hello_evals.request_type, later_turn)).value == "weather_request"
+    assert (await run_activity(total_input_tokens, later_turn)).status == "skipped"
     assert formats == ["_RequestClassification", "_ContextJudgment", "_RequestClassification"]
     earlier = [
         {"role": "user", "text": "Hi, I'm in Seattle."},
@@ -340,9 +344,10 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         "clear_reply_text",
         "count_failed_tools",
         "crashing_inline_evaluator",
+        "dispatched_prior_tool_errors",
         "inline_reply_length",
         "invalid_inline_result",
-        "prior_failed_tools",
+        "prior_tool_errors",
         "reply_is_brief",
         "reported_activity_error",
         "reported_inline_error",
@@ -365,12 +370,13 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert invalid.reasoning == (
         "InvalidEvaluatorResult: Value error, skipped and error outcomes require reasoning and no score"
     )
-    previous = failed_result.results["prior_failed_tools"]
+    previous = failed_result.results["prior_tool_errors"]
     assert previous.status == "skipped"
     assert previous.reasoning == "No earlier replies."
     assert previous.value is None
     assert previous.error_kind is None
-    assert clean_result.results["prior_failed_tools"].value == 1
+    assert clean_result.results["prior_tool_errors"].value == 1
+    assert clean_result.results["dispatched_prior_tool_errors"].value == 1
     assert clean_result.results["unavailable_judge"] == EvaluatorResult(
         status="error", error_kind="execution", reasoning="JudgeUnavailable: Judge unavailable."
     )
@@ -389,6 +395,8 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         for event in history.events
         if event.HasField("activity_task_scheduled_event_attributes")
     }
+    names = [event.activity_type.name for event in scheduled.values()]
+    assert names.count("agentkit.eval.prior_tool_errors") == 2
     [capture_id] = [
         event_id
         for event_id, event in scheduled.items()
@@ -407,7 +415,7 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         for event_id, event in scheduled.items()
         if event_id != capture_id
     ]
-    assert len(evaluator_inputs) == 6
+    assert len(evaluator_inputs) == 7
     trajectory_payloads = [capture_payload]
     for events_payload, turn_id_payload in evaluator_inputs:
         assert await client.data_converter.decode([turn_id_payload], [str]) == [clean.turn_id]

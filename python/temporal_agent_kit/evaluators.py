@@ -5,10 +5,13 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
+from functools import wraps
 from typing import Literal, get_type_hints, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
-from temporalio import activity
+from temporalio import activity, workflow
+from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_events import AgentEvents
@@ -68,79 +71,45 @@ class EvaluatorResult(BaseModel):
 Evaluator = Callable[[EvaluatorInput], Awaitable[EvaluatorResult]]
 _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
-
-
-@dataclass(frozen=True)
-class _EvaluatorDefinition:
-    kind: _EvaluatorKind
-    fn: Evaluator
-
-    @property
-    def name(self) -> str:
-        return self.fn.__name__
-
-    @property
-    def activity_type(self) -> str:
-        module = self.fn.__module__
-        # Temporal loads an entry script under this name inside the Workflow sandbox.
-        if module == "__temporal_main__":
-            module = "__main__"
-        return f"agentkit.eval.{module}.{self.fn.__qualname__}"
-
-    def bind_activity(self) -> Callable[[list[AgentEvent], str], Awaitable[EvaluatorResult]]:
-        @activity.defn(name=self.activity_type)
-        async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
-            return await self.evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
-
-        return run
-
-    async def evaluate(self, evaluation: EvaluatorInput) -> EvaluatorResult:
-        result = await self.fn(evaluation)
-        try:
-            # Validate a fresh snapshot because the author may have mutated a result model.
-            outcome = EvaluatorResult.model_validate(
-                result.model_dump() if isinstance(result, EvaluatorResult) else result
-            )
-        except ValidationError as exc:
-            reason = exc.errors(include_input=False, include_url=False)[0]["msg"]
-            raise ApplicationError(
-                reason, type="InvalidEvaluatorResult", non_retryable=True
-            ) from None
-        if outcome.status == "error":
-            outcome.error_kind = "reported"
-        return outcome
+_EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
 
 
 @overload
-def evaluator_defn(fn: Evaluator, /) -> Evaluator: ...
+def evaluator_defn(fn: Evaluator, /, *, name: str | None = None) -> Evaluator: ...
 
 
 @overload
-def evaluator_defn() -> Callable[[Evaluator], Evaluator]: ...
+def evaluator_defn(*, name: str | None = None) -> Callable[[Evaluator], Evaluator]: ...
 
 
-def evaluator_defn(fn: Evaluator | None = None, /) -> Evaluator | Callable[[Evaluator], Evaluator]:
+def evaluator_defn(
+    fn: Evaluator | None = None, /, *, name: str | None = None
+) -> Evaluator | Callable[[Evaluator], Evaluator]:
     """Define an async evaluator that runs inline as deterministic eval suite Workflow code."""
-    return _define_evaluator(fn, kind="inline")
+    return _define_evaluator(fn, kind="inline", name=name)
 
 
 @overload
-def activity_evaluator_defn(fn: Evaluator, /) -> Evaluator: ...
+def activity_evaluator_defn(fn: Evaluator, /, *, name: str | None = None) -> Evaluator: ...
 
 
 @overload
-def activity_evaluator_defn() -> Callable[[Evaluator], Evaluator]: ...
+def activity_evaluator_defn(*, name: str | None = None) -> Callable[[Evaluator], Evaluator]: ...
 
 
 def activity_evaluator_defn(
-    fn: Evaluator | None = None, /
+    fn: Evaluator | None = None, /, *, name: str | None = None
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
-    """Define an Activity evaluator over the retained history through the target turn."""
-    return _define_evaluator(fn, kind="activity")
+    """Return a Workflow dispatcher with the registered Activity body on `.activity`.
+
+    The evaluator name defaults to the function name. Pass `name` to override the
+    result key and the suffix of the Activity type.
+    """
+    return _define_evaluator(fn, kind="activity", name=name)
 
 
 def _define_evaluator(
-    fn: Evaluator | None, *, kind: _EvaluatorKind
+    fn: Evaluator | None, *, kind: _EvaluatorKind, name: str | None
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
     decorator = "@agent.evaluator_defn" if kind == "inline" else "@agent.activity_evaluator_defn"
 
@@ -164,10 +133,49 @@ def _define_evaluator(
         ):
             raise TypeError(f"{decorator} requires (EvaluatorInput) -> EvaluatorResult")
 
-        # A passed-through Activity only needs metadata that survives sandbox reimports.
-        vars(evaluator)[_EVALUATOR_ATTR] = (
-            kind if kind == "activity" else _EvaluatorDefinition(kind, evaluator)
-        )
-        return evaluator
+        evaluator_name = evaluator.__name__ if name is None else name
+        if not evaluator_name.strip():
+            raise ValueError(f"{decorator} requires a non-blank name")
+
+        @wraps(evaluator, updated=())
+        async def evaluate(evaluation: EvaluatorInput) -> EvaluatorResult:
+            result = await evaluator(evaluation)
+            try:
+                # Validate a fresh snapshot because the author may have mutated the result.
+                outcome = EvaluatorResult.model_validate(
+                    result.model_dump() if isinstance(result, EvaluatorResult) else result
+                )
+            except ValidationError as exc:
+                reason = exc.errors(include_input=False, include_url=False)[0]["msg"]
+                raise ApplicationError(
+                    reason, type="InvalidEvaluatorResult", non_retryable=True
+                ) from None
+            if outcome.status == "error":
+                outcome.error_kind = "reported"
+            return outcome
+
+        decorated = evaluate
+        if kind == "activity":
+            activity_type = f"agentkit.eval.{evaluator_name}"
+
+            @activity.defn(name=activity_type)
+            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
+                return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+
+            @wraps(evaluator, updated=())
+            async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult:
+                return await workflow.execute_activity(
+                    activity_type,
+                    args=[evaluation.events.all, evaluation.turn_id],
+                    result_type=EvaluatorResult,
+                    start_to_close_timeout=timedelta(minutes=5),
+                    retry_policy=_EVALUATOR_RETRY,
+                )
+
+            vars(dispatch)["activity"] = run
+            decorated = dispatch
+
+        vars(decorated)[_EVALUATOR_ATTR] = evaluator_name
+        return decorated
 
     return decorate(fn) if fn is not None else decorate

@@ -46,7 +46,7 @@ async def reported_inline_error(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="error", reasoning="Could not score inline.")
 
 
-@agent.activity_evaluator_defn()
+@agent.activity_evaluator_defn(name="prior_tool_errors")
 async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     events = evaluation.events
     turn = evaluation.turn_events
@@ -55,6 +55,11 @@ async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     all_failures = len(events.of_type(ToolErrorEvent).all)
     target_failures = len(turn.of_type(ToolErrorEvent).all)
     return EvaluatorResult(status="completed", value=all_failures - target_failures)
+
+
+@agent.evaluator_defn(name="dispatched_prior_tool_errors")
+async def dispatch_prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
+    return await prior_failed_tools(evaluation)
 
 
 @agent.activity_evaluator_defn
@@ -76,6 +81,7 @@ class ScriptedAgentEvals:
         reply_is_brief,
         total_input_tokens,
         prior_failed_tools,
+        dispatch_prior_failed_tools,
         invalid_inline_result,
         crashing_inline_evaluator,
         reported_inline_error,

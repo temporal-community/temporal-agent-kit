@@ -63,12 +63,15 @@ from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
 from temporal_agent_kit.eval_workflow import _suite_evaluators
-from temporal_agent_kit.trajectory_activities import TrajectoryActivities
+from temporal_agent_kit.evaluators import _EVALUATOR_ATTR, Evaluator
+from temporal_agent_kit.trajectory_activities import (
+    CAPTURE_TRAJECTORY_ACTIVITY,
+    TrajectoryActivities,
+)
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
     from temporal_agent_kit.code_mode.activity_fs import AnyFileSystem
-    from temporal_agent_kit.evaluators import _EvaluatorDefinition
 
 
 def _activity_name(fn: Callable[..., Any]) -> str | None:
@@ -129,6 +132,22 @@ def _tool_activities(
                 "others are skipped)."
             )
     return bodies
+
+
+def _evaluator_activities(evaluators: Sequence[Evaluator]) -> list[Callable[..., Any]]:
+    bindings: dict[str, Callable[..., Any]] = {}
+    for evaluator in evaluators:
+        if not callable(evaluator) or not isinstance(getattr(evaluator, _EVALUATOR_ATTR, None), str):
+            raise TypeError("Expected an evaluator declared with an Agent Kit evaluator decorator")
+        body = getattr(evaluator, "activity", None)
+        if body is None:
+            continue
+        name = _activity_name(body)
+        if name is None or name == CAPTURE_TRAJECTORY_ACTIVITY:
+            raise ValueError(f"invalid evaluator Activity name {name!r}")
+        if bindings.setdefault(name, body) is not body:
+            raise ValueError(f"duplicate evaluator Activity {name!r}")
+    return list(bindings.values())
 
 
 class AgentKitPlugin(SimplePlugin):
@@ -227,20 +246,13 @@ class AgentKitPlugin(SimplePlugin):
 
         added: list[Callable[..., Any]] = [SubagentActivities(client).run_subagent_turn]
         evaluators = [
-            definition
+            evaluator
             for suite in config.get("workflows") or ()
-            for definition in _suite_evaluators(suite)
+            for evaluator in _suite_evaluators(suite)
         ]
         if evaluators:
             added.append(TrajectoryActivities(client).capture_trajectory)
-            bindings: dict[str, _EvaluatorDefinition] = {}
-            for definition in evaluators:
-                if definition.kind != "activity":
-                    continue
-                previous = bindings.setdefault(definition.activity_type, definition)
-                if previous.fn is not definition.fn:
-                    raise ValueError(f"duplicate evaluator Activity {definition.activity_type!r}")
-            added.extend(definition.bind_activity() for definition in bindings.values())
+            added.extend(_evaluator_activities(evaluators))
         config["activities"] = _merge_activities(config.get("activities"), added)
         return config
 

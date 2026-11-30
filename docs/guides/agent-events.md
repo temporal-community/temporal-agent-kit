@@ -16,6 +16,10 @@ evaluator with the signature `(EvaluatorInput) -> EvaluatorResult`.
 - `@agent.activity_evaluator_defn` runs the whole evaluator in one Activity, retried as a unit.
   Use it to call a model or service directly.
 
+Both decorators accept `name=` to override the function name used as the suite result key.
+An Activity evaluator uses that name under `agentkit.eval.` and exposes its Activity body
+as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
+
 Group evaluators into a suite with `@agent.eval_suite_defn`. Register the suite in the
 worker's `workflows` list with `AgentKitPlugin()` on the client. The plugin registers
 the capture Activity and the suite's Activity-backed evaluators.

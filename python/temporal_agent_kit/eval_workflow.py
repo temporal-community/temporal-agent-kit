@@ -20,9 +20,9 @@ from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evaluators import (
     _EVALUATOR_ATTR,
+    Evaluator,
     EvaluatorInput,
     EvaluatorResult,
-    _EvaluatorDefinition,
 )
 from temporal_agent_kit.trajectory_activities import AgentTurn, TrajectoryActivities
 
@@ -73,35 +73,30 @@ def eval_suite_defn(
             raise TypeError(
                 f"@agent.eval_suite_defn requires a non-empty {suite.__name__}.evaluators sequence"
             )
-        definitions: dict[str, _EvaluatorDefinition] = {}
+        named_evaluators: dict[str, Evaluator] = {}
         for evaluator in evaluators:
-            metadata = getattr(evaluator, _EVALUATOR_ATTR, None)
-            if metadata == "activity":
-                definition = _EvaluatorDefinition("activity", evaluator)
-            elif isinstance(metadata, _EvaluatorDefinition):
-                definition = metadata
-            else:
+            evaluator_name = getattr(evaluator, _EVALUATOR_ATTR, None)
+            if not callable(evaluator) or not isinstance(evaluator_name, str):
                 raise TypeError(
                     f"{suite.__name__}.evaluators accepts only @agent.evaluator_defn "
                     "and @agent.activity_evaluator_defn functions"
                 )
-            if definition.name in definitions:
-                raise ValueError(f"duplicate evaluator name {definition.name!r} in {suite.__name__}")
-            definitions[definition.name] = definition
-        members = tuple(definitions.values())
-        setattr(suite, _SUITE_ATTR, members)
-        suite.run = _suite_run(suite, members)  # type: ignore[attr-defined]
+            if evaluator_name in named_evaluators:
+                raise ValueError(f"duplicate evaluator name {evaluator_name!r} in {suite.__name__}")
+            named_evaluators[evaluator_name] = evaluator
+        setattr(suite, _SUITE_ATTR, tuple(named_evaluators.values()))
+        suite.run = _suite_run(suite, named_evaluators)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
     return decorate(cls) if cls is not None else decorate
 
 
-def _suite_evaluators(suite: type) -> tuple[_EvaluatorDefinition, ...]:
+def _suite_evaluators(suite: type) -> tuple[Evaluator, ...]:
     return vars(suite).get(_SUITE_ATTR, ())
 
 
 def _suite_run(
-    suite: type, definitions: tuple[_EvaluatorDefinition, ...]
+    suite: type, evaluators: dict[str, Evaluator]
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
         events = await workflow.execute_activity_method(
@@ -112,14 +107,11 @@ def _suite_run(
         )
         turn_id = events[-1].turn_id
         outcomes = await asyncio.gather(
-            *(_run_evaluator(definition, events, turn_id) for definition in definitions)
+            *(_run_evaluator(evaluator, events, turn_id) for evaluator in evaluators.values())
         )
         return EvalSuiteResult(
             source=source,
-            results={
-                definition.name: outcome
-                for definition, outcome in zip(definitions, outcomes, strict=True)
-            },
+            results=dict(zip(evaluators, outcomes, strict=True)),
         )
 
     run.__qualname__ = f"{suite.__qualname__}.run"
@@ -129,20 +121,17 @@ def _suite_run(
 
 
 async def _run_evaluator(
-    definition: _EvaluatorDefinition, events: list[AgentEvent], turn_id: str
+    evaluator: Evaluator, events: list[AgentEvent], turn_id: str
 ) -> EvaluatorResult:
     try:
-        if definition.kind == "inline":
+        if getattr(evaluator, "activity", None) is None:
             # Nested payloads are mutable even when their event models are frozen.
-            snapshot = AgentEvents(event.model_copy(deep=True) for event in events)
-            return await definition.evaluate(EvaluatorInput(turn_id=turn_id, events=snapshot))
-        return await workflow.execute_activity(
-            definition.activity_type,
-            args=[events, turn_id],
-            result_type=EvaluatorResult,
-            start_to_close_timeout=timedelta(minutes=5),
-            retry_policy=_RETRY,
-        )
+            events = [event.model_copy(deep=True) for event in events]
+        outcome = await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+        if isinstance(outcome, EvaluatorResult):
+            return outcome
+        # A passed-through dispatcher can decode into the host's EvaluatorResult class.
+        return EvaluatorResult.model_validate(outcome.model_dump())
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise

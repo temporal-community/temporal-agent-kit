@@ -54,7 +54,7 @@ async def test_a_model_call_reports_its_model_and_usage(monkeypatch: pytest.Monk
         events = await session.turn("Hi")
 
     assert [e for e in of_type(events, (ModelInteractionStarted, ModelInteractionEnded))] == [  # type: ignore[arg-type]
-        ModelInteractionStarted(),
+        ModelInteractionStarted(model=MODEL),
         ModelInteractionEnded(
             model=MODEL, usage=TokenUsage(input_tokens=115, output_tokens=42, cached_tokens=100, total_tokens=157)
         ),
@@ -70,6 +70,7 @@ async def test_each_model_call_in_a_turn_reports_its_own_usage(monkeypatch: pyte
     async with agent_session(monkeypatch, tmp_path, respond) as session:
         events = await session.turn("Greet Claude")
 
+    assert [e.model for e in of_type(events, ModelInteractionStarted)] == [MODEL, "second-model"]
     assert [(e.model, e.usage and e.usage.total_tokens) for e in of_type(events, ModelInteractionEnded)] == [
         (MODEL, 15),
         ("second-model", 5),

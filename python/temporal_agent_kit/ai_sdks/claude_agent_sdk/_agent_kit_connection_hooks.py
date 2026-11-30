@@ -111,7 +111,7 @@ class AgentKitConnectionHooks:
             case "message_start":
                 self._model_call = _ModelCall(model=event["message"].get("model"))
                 self._model_call.add_usage(event["message"].get("usage"))
-                await self._publish(ModelInteractionStarted())
+                await self._publish(ModelInteractionStarted(model=self._model_call.model))
             case "message_delta":
                 self._model_call.add_usage(event.get("usage"))
             case "message_stop":

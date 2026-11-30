@@ -120,7 +120,7 @@ from temporal_agent_kit.code_mode import (
     vfs_mount,
 )
 from temporal_agent_kit.eval_workflow import eval_suite_defn
-from temporal_agent_kit.evaluators import activity_eval_defn, eval_defn
+from temporal_agent_kit.evaluators import activity_evaluator_defn, evaluator_defn
 from temporal_agent_kit.state.decl import StateDecl, state
 from temporal_agent_kit.subagent_toolset import (
     SubagentToolPolicy,
@@ -143,7 +143,7 @@ __all__ = [
     "ToolApprovalPolicy",
     "WorkflowDefnOptions",
     "accepts",
-    "activity_eval_defn",
+    "activity_evaluator_defn",
     "activity_tool_defn",
     "callback_tool_defn",
     "code_mode_tool",
@@ -157,7 +157,7 @@ __all__ = [
     "InMemoryFileSystem",
     "VFSMount",
     "defn",
-    "eval_defn",
+    "evaluator_defn",
     "eval_suite_defn",
     "init",
     "StateDecl",

@@ -105,7 +105,7 @@ def test_suite_validates_evaluators_at_definition_time():
     async def undecorated(_):
         return 0
 
-    with pytest.raises(TypeError, match="accepts only @agent.eval_defn"):
+    with pytest.raises(TypeError, match="accepts only @agent.evaluator_defn"):
 
         @agent.eval_suite_defn
         class Undecorated:

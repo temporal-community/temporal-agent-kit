@@ -14,7 +14,7 @@ from temporalio.exceptions import ApplicationError
 from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import AgentEvent
 
-__all__ = ["EvaluatorInput", "EvaluatorResult", "activity_eval_defn", "eval_defn"]
+__all__ = ["EvaluatorInput", "EvaluatorResult", "activity_evaluator_defn", "evaluator_defn"]
 
 
 @dataclass(frozen=True)
@@ -112,27 +112,27 @@ class _EvaluatorDefinition:
 
 
 @overload
-def eval_defn(fn: Evaluator, /) -> Evaluator: ...
+def evaluator_defn(fn: Evaluator, /) -> Evaluator: ...
 
 
 @overload
-def eval_defn() -> Callable[[Evaluator], Evaluator]: ...
+def evaluator_defn() -> Callable[[Evaluator], Evaluator]: ...
 
 
-def eval_defn(fn: Evaluator | None = None, /) -> Evaluator | Callable[[Evaluator], Evaluator]:
+def evaluator_defn(fn: Evaluator | None = None, /) -> Evaluator | Callable[[Evaluator], Evaluator]:
     """Define an async evaluator that runs inline as deterministic eval suite Workflow code."""
     return _define_evaluator(fn, kind="inline")
 
 
 @overload
-def activity_eval_defn(fn: Evaluator, /) -> Evaluator: ...
+def activity_evaluator_defn(fn: Evaluator, /) -> Evaluator: ...
 
 
 @overload
-def activity_eval_defn() -> Callable[[Evaluator], Evaluator]: ...
+def activity_evaluator_defn() -> Callable[[Evaluator], Evaluator]: ...
 
 
-def activity_eval_defn(
+def activity_evaluator_defn(
     fn: Evaluator | None = None, /
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
     """Define an Activity evaluator over the retained history through the target turn."""
@@ -142,7 +142,7 @@ def activity_eval_defn(
 def _define_evaluator(
     fn: Evaluator | None, *, kind: _EvaluatorKind
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
-    decorator = "@agent.eval_defn" if kind == "inline" else "@agent.activity_eval_defn"
+    decorator = "@agent.evaluator_defn" if kind == "inline" else "@agent.activity_evaluator_defn"
 
     def decorate(evaluator: Evaluator) -> Evaluator:
         if hasattr(evaluator, _EVALUATOR_ATTR):

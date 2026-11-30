@@ -82,8 +82,8 @@ def eval_suite_defn(
                 definition = metadata
             else:
                 raise TypeError(
-                    f"{suite.__name__}.evaluators accepts only @agent.eval_defn "
-                    "and @agent.activity_eval_defn functions"
+                    f"{suite.__name__}.evaluators accepts only @agent.evaluator_defn "
+                    "and @agent.activity_evaluator_defn functions"
                 )
             if definition.name in definitions:
                 raise ValueError(f"duplicate evaluator name {definition.name!r} in {suite.__name__}")

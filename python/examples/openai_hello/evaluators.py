@@ -87,7 +87,7 @@ def _judge_messages(
     return earlier, requests, replies
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Count tool errors in the selected turn across the agent tree."""
     return EvaluatorResult(
@@ -96,7 +96,7 @@ async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     )
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Judge whether the selected turn used the earlier context it depended on."""
     earlier, requests, replies = _judge_messages(evaluation)
@@ -125,7 +125,7 @@ async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorRes
     )
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Check that every nonblank source agent reply in the selected turn stays within 40 words."""
     lengths = [
@@ -146,7 +146,7 @@ async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     )
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Report cumulative model input tokens through the selected turn."""
     tokens = evaluation.events.source_events.total_usage.input_tokens
@@ -155,7 +155,7 @@ async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="completed", value=tokens)
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Classify the selected request in the context of the conversation so far."""
     earlier, requests, _ = _judge_messages(evaluation)

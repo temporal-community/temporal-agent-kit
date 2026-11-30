@@ -13,7 +13,7 @@ with workflow.unsafe.imports_passed_through():
     )
 
 
-@agent.eval_defn
+@agent.evaluator_defn
 async def clear_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult:
     replies = evaluation.events.replies
     for item in replies:
@@ -22,31 +22,31 @@ async def clear_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="completed", value=len(replies))
 
 
-@agent.eval_defn
+@agent.evaluator_defn
 async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult:
     assert workflow.unsafe.in_sandbox()
     reply = evaluation.turn_events.source_events.reply_text
     return EvaluatorResult(status="completed", value=len(reply or ""))
 
 
-@agent.eval_defn()
+@agent.evaluator_defn()
 async def invalid_inline_result(evaluation: EvaluatorInput) -> EvaluatorResult:
     result = EvaluatorResult(status="completed", value=42)
     result.status = "skipped"
     return result
 
 
-@agent.eval_defn
+@agent.evaluator_defn
 async def crashing_inline_evaluator(evaluation: EvaluatorInput) -> EvaluatorResult:
     raise KeyError("text")
 
 
-@agent.eval_defn
+@agent.evaluator_defn
 async def reported_inline_error(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="error", reasoning="Could not score inline.")
 
 
-@agent.activity_eval_defn()
+@agent.activity_evaluator_defn()
 async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     events = evaluation.events
     turn = evaluation.turn_events
@@ -57,12 +57,12 @@ async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="completed", value=all_failures - target_failures)
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def unavailable_judge(evaluation: EvaluatorInput) -> EvaluatorResult:
     raise ApplicationError("Judge unavailable.", type="JudgeUnavailable", non_retryable=True)
 
 
-@agent.activity_eval_defn
+@agent.activity_evaluator_defn
 async def reported_activity_error(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="error", reasoning="Could not score in the Activity.")
 

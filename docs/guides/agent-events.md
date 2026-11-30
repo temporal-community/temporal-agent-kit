@@ -9,11 +9,11 @@ native `AgentEvent` envelopes.
 Import `EvaluatorInput` and `EvaluatorResult` from `temporal_agent_kit`. Declare an async
 evaluator with the signature `(EvaluatorInput) -> EvaluatorResult`.
 
-- `@agent.eval_defn` runs the evaluator inline as Workflow code inside the eval suite.
+- `@agent.evaluator_defn` runs the evaluator inline as Workflow code inside the eval suite.
   It follows Workflow rules: it must be deterministic, and it does any I/O, such as model
   calls, through Activities it starts. Use it for checks computed from the events alone, or
   for multi-step evals where each step should be retried and recorded separately.
-- `@agent.activity_eval_defn` runs the whole evaluator in one Activity, retried as a unit.
+- `@agent.activity_evaluator_defn` runs the whole evaluator in one Activity, retried as a unit.
   Use it to call a model or service directly.
 
 Group evaluators into a suite with `@agent.eval_suite_defn`. Register the suite in the

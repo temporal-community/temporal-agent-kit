@@ -86,6 +86,7 @@ vitest_test(
     deps = [
         "//typescript/apps/ui/src:App",
         "//typescript/apps/ui/src/lib/components/chat:HomeView",
+        "//typescript/apps/ui/src/lib/components/chat:SearchPalette",
         "//typescript/apps/ui/src/lib/panes:PaneShell",
         "//typescript/apps/ui/src/lib/state:paneStack.svelte",
         "//typescript/apps/ui/tests/support:controllerHarness",

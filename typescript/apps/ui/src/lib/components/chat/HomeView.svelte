@@ -430,8 +430,9 @@
   }
 
   /* One SDK is always chosen: it is outlined, as the header's toggles are when on, and the other
-     is bare text, so the pair reads as a choice rather than two filters. */
-  .sdk-switch :global(.chip.bare.active) {
+     is bare text, so the pair reads as a choice rather than two filters. Focus keeps the chip's
+     own ring, which this rule would otherwise outrank. */
+  .sdk-switch :global(.chip.bare.active:not(:focus-visible)) {
     border-color: var(--border-strong);
     background: transparent;
     color: var(--text-1);

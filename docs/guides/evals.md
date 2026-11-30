@@ -21,11 +21,12 @@ An Activity evaluator uses the same name as its Activity type and exposes its Ac
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
 For a check that contributes to the suite verdict, use
-`@agent.evaluator_defn(value_type=PassFail)` or `@agent.activity_evaluator_defn(value_type=PassFail)`.
-Import `PassFail` from `temporal_agent_kit.evals` and return an `EvaluatorResult` with
-`value=PassFail.PASS` or `value=PassFail.FAIL` when the check completes.
-The Kit records `value_type="pass_fail"` on the result even when a check skips or errors.
-Numeric and string results provide supporting data.
+`@agent.evaluator_defn(pass_fail=True)` or `@agent.activity_evaluator_defn(pass_fail=True)`.
+Import `PassFail` from `temporal_agent_kit.evals` and set `verdict` to `PassFail.PASS` or
+`PassFail.FAIL` when the check completes. Include the measured `value` when there is
+one, and use `details` for supporting data such as the threshold.
+The Kit records `pass_fail=True` on the result even when the check skips or errors.
+Evaluators that provide supporting data can return a numeric or string `value` alone.
 
 The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
 `model_call_count` to count the calls the source agent started.

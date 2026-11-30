@@ -82,7 +82,15 @@ class _WrappingCodec(PayloadCodec):
 @pytest.mark.parametrize(
     ("result", "message"),
     [
-        ({"status": "completed"}, "completed outcomes require a value"),
+        ({"status": "completed"}, "completed outcomes require a value or verdict"),
+        (
+            {"status": "skipped", "reasoning": "No reply", "verdict": PassFail.PASS},
+            "cannot include a value or verdict",
+        ),
+        (
+            {"status": "error", "reasoning": "Judge unavailable", "verdict": PassFail.FAIL},
+            "cannot include a value or verdict",
+        ),
         (
             {"status": "completed", "value": "1", "value_range": (0, 1)},
             "value_range requires a numeric value",
@@ -116,14 +124,20 @@ def test_evaluator_result_accepts_numeric_values_within_inclusive_range(value):
     assert result.value == value
 
 
-def test_evaluator_result_json_distinguishes_verdicts_from_string_values():
-    check = EvaluatorResult(status="completed", value=PassFail.PASS)
+def test_evaluator_result_json_preserves_values_verdicts_and_details():
+    check = EvaluatorResult(
+        status="completed", value=38, verdict=PassFail.PASS, details={"max_words": 40}
+    )
     category = EvaluatorResult(status="completed", value="pass")
 
-    assert EvaluatorResult.model_validate_json(check.model_dump_json()).value is PassFail.PASS
+    decoded_check = EvaluatorResult.model_validate_json(check.model_dump_json())
+    assert decoded_check.value == 38
+    assert decoded_check.verdict is PassFail.PASS
+    assert decoded_check.details == {"max_words": 40}
     decoded_category = EvaluatorResult.model_validate_json(category.model_dump_json())
-    assert type(decoded_category.value) is str
     assert decoded_category.value == "pass"
+    assert decoded_category.verdict is None
+    assert not decoded_category.pass_fail
 
 
 def test_suite_validates_evaluators_at_definition_time():
@@ -260,7 +274,9 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     assert later_turn.turn_events.source_events.all == second
     assert (await run_activity(hello_evals.full_context_understanding, first_turn)).status == "skipped"
     assert (await run_activity(hello_evals.request_type, first_turn)).value == "greeting"
-    assert (await run_activity(hello_evals.full_context_understanding, later_turn)).value is PassFail.PASS
+    context = await run_activity(hello_evals.full_context_understanding, later_turn)
+    assert context.verdict is PassFail.PASS
+    assert context.value is None
     assert (await run_activity(hello_evals.request_type, later_turn)).value == "weather_request"
     assert (await run_activity(total_input_tokens, later_turn)).status == "skipped"
     assert formats == ["_RequestClassification", "_ContextJudgment", "_RequestClassification"]
@@ -393,7 +409,7 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
 
     assert attempts == {1, 2, 3}
     assert result.results["inline_reply_length"].value == len("Parent reply.")
-    assert result.results["reply_is_brief"].value is PassFail.PASS
+    assert result.results["reply_is_brief"].verdict is PassFail.PASS
     assert result.results["count_failed_tools"] == EvaluatorResult(
         status="error",
         error_kind="reported",
@@ -524,10 +540,13 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert clean_result.verdict == "unscored"
     assert passed_result.verdict == "pass"
     assert incomplete_result.verdict == "incomplete"
-    assert passed_result.results["reply_is_brief"].value is PassFail.PASS
-    assert passed_result.results["check_reply_on_tool_success"].value is PassFail.PASS
+    brief_reply = passed_result.results["reply_is_brief"]
+    assert brief_reply.verdict is PassFail.PASS
+    assert brief_reply.value == 3
+    assert brief_reply.details == {"max_words": 40}
+    assert passed_result.results["check_reply_on_tool_success"].verdict is PassFail.PASS
     errored_check = incomplete_result.results["check_reply_on_tool_success"]
-    assert errored_check.value_type == "pass_fail"
+    assert errored_check.pass_fail
     assert errored_check.error_kind == "execution"
     assert set(clean_result.results) == {
         "check_reply_on_tool_success",
@@ -549,9 +568,12 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert failed_result.results["count_failed_tools"].value == 1
     assert clean_result.results["count_failed_tools"].value == 0
     assert clean_result.results["count_failed_tools"].error_kind is None
-    assert failed_result.results["reply_is_brief"].value is PassFail.FAIL
+    long_reply = failed_result.results["reply_is_brief"]
+    assert long_reply.verdict is PassFail.FAIL
+    assert long_reply.value == len(source_text.split())
+    assert long_reply.details == {"max_words": 40}
     assert clean_result.results["reply_is_brief"].status == "skipped"
-    assert clean_result.results["reply_is_brief"].value_type == "pass_fail"
+    assert clean_result.results["reply_is_brief"].pass_fail
     assert failed_result.results["total_input_tokens"].value == 19
     assert clean_result.results["total_input_tokens"].value == 19
     invalid = clean_result.results["invalid_inline_result"]
@@ -559,7 +581,8 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert invalid.value is None
     assert invalid.error_kind == "execution"
     assert invalid.reasoning == (
-        "InvalidEvaluatorResult: Value error, skipped and error outcomes require reasoning and no score"
+        "InvalidEvaluatorResult: Value error, skipped and error outcomes require reasoning "
+        "and cannot include a value or verdict"
     )
     previous = failed_result.results["prior_tool_errors"]
     assert previous.status == "skipped"

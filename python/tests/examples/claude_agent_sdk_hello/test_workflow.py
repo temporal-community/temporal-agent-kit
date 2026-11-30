@@ -1,6 +1,6 @@
 """End-to-end Temporal server + real Claude Code CLI binary tests for ``ClaudeAgentSDKHelloWorkflow``.
 
-Runs the actual bundled ``claude`` CLI binary via ``ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher)``
+Runs the actual bundled ``claude`` CLI binary via ``ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)``
 (``SubprocessConnector`` — no fake connectors or fake transports) against a local mock
 Anthropic ``/v1/messages`` SSE server, using ``AgentClient`` interfaces.
 
@@ -56,7 +56,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
     ToolStartEvent,
 )
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitEventPublisher, ClaudeAgentSDKPlugin
+from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitConnectionHooks, ClaudeAgentSDKPlugin
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import (
     CLOSE_OPTIONS,
     CONNECT_OPTIONS,
@@ -429,7 +429,7 @@ async def test_full_session_lifecycle(monkeypatch: pytest.MonkeyPatch, tmp_path:
                     env.client,
                     task_queue=task_queue,
                     workflows=[ClaudeAgentSDKHelloWorkflow],
-                    plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+                    plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
                     # Evict after every task, so the workflow replays while approvals are pending.
                     max_cached_workflows=0,
                 ):
@@ -570,7 +570,7 @@ async def _run_real_claude_signal_disaster(
                     env.client,
                     task_queue=task_queue,
                     workflows=[ClaudeAgentSDKHelloWorkflow],
-                    plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+                    plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
                 ):
                     handle = await env.client.start_workflow(
                         "ClaudeAgentSDKHello", _AUTO_APPROVE_ALL, id=task_queue, task_queue=task_queue
@@ -619,7 +619,7 @@ async def _run_real_worker_crash_disaster(
                     env.client,
                     task_queue=task_queue,
                     workflows=[ClaudeAgentSDKHelloWorkflow],
-                    plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+                    plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
                 )
                 w1_task = asyncio.create_task(worker_1.run())
                 handle = await env.client.start_workflow(
@@ -640,7 +640,7 @@ async def _run_real_worker_crash_disaster(
                         env.client,
                         task_queue=task_queue,
                         workflows=[ClaudeAgentSDKHelloWorkflow],
-                        plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+                        plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
                     )
                     w2_task = asyncio.create_task(worker_2.run())
                     try:

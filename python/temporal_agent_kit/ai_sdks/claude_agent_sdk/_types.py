@@ -39,14 +39,16 @@ class TransportHooks(TypedDict, total=False):
     """Runs before Claude Code starts, given the reserved private Task Queue (for example, to download files from S3)."""
     before_write: Callable[[str], Awaitable[None]]
     """Runs before each write to Claude Code's stdin, given the reserved private Task Queue."""
-    on_output: Callable[[str], Awaitable[None]]
+    on_message: Callable[[str], Awaitable[None]]
     """Runs before the Claude Agent SDK receives each message from Claude Code, given the reserved private Task Queue."""
     after_turn: Callable[[str], Awaitable[None]]
     """Runs after each successful turn, given the reserved private Task Queue (for example, to upload files to S3)."""
+    after_close: Callable[[str], Awaitable[None]]
+    """Runs after the close Activity succeeds, given the private Task Queue that was reserved. It does not run if the dedicated Worker is gone."""
 
 
-class EventPublisher(Protocol):
-    """Publishes the messages from Claude Code to a stream.
+class ConnectionHooks(Protocol):
+    """Activity-side hooks for one Claude Code connection, such as publishing its messages to a stream.
 
     The plugin creates one for each Claude Code connection, and calls it in that connection's Activities.
     """
@@ -55,8 +57,8 @@ class EventPublisher(Protocol):
         """Run at the start of each write Activity, before it writes to Claude Code."""
         ...
 
-    async def publish(self, message: Output) -> None:
-        """Publish one message from Claude Code, before the read Activity signals it to the Workflow."""
+    async def on_message(self, message: Output) -> None:
+        """Run for each message from Claude Code, in the read Activity, before it signals the message to the Workflow."""
         ...
 
 

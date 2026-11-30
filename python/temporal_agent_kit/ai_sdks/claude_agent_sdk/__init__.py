@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_event_publisher import AgentKitEventPublisher
+from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_connection_hooks import AgentKitConnectionHooks
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_client import AgentKitClaudeSDKClient
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._client import TemporalClaudeSDKClient
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._plugin import ClaudeAgentSDKPlugin
@@ -10,21 +10,21 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._subprocess import SubprocessCo
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._transport import TemporalTransport
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import (
     ConnectActivityInput,
+    ConnectionHooks,
     Connector,
     Output,
-    EventPublisher,
     TransportActivityOptions,
     TransportHooks,
 )
 
 __all__ = [
     "AgentKitClaudeSDKClient",
-    "AgentKitEventPublisher",
+    "AgentKitConnectionHooks",
     "ClaudeAgentSDKPlugin",
     "Connector",
     "ConnectActivityInput",
+    "ConnectionHooks",
     "Output",
-    "EventPublisher",
     "SubprocessConnector",
     "TemporalClaudeSDKClient",
     "TemporalTransport",

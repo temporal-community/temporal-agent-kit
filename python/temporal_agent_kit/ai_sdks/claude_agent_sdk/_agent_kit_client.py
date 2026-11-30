@@ -244,15 +244,15 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
                 await original_before_write(task_queue)
         hooks["before_write"] = before_write
 
-        original_on_output = hooks.get("on_output")
-        async def on_output(task_queue: str) -> None:
+        original_on_message = hooks.get("on_message")
+        async def on_message(task_queue: str) -> None:
             if self._context is not None:
                 _CURRENT_STREAM_CONTEXT.set(self._context)
                 _CURRENT_MESSAGE_ID.set(self._context.message_id)
 
-            if original_on_output is not None:
-                await original_on_output(task_queue)
-        hooks["on_output"] = on_output
+            if original_on_message is not None:
+                await original_on_message(task_queue)
+        hooks["on_message"] = on_message
 
         return hooks
 

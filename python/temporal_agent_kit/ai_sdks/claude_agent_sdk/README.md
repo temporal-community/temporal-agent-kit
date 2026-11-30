@@ -7,7 +7,7 @@ Install with `uv add 'temporal-agent-kit[claude-agent-sdk]'`. Import `ClaudeAgen
 
 ## Agent Kit
 
-Register `ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher)` and `AgentKitPlugin()` on
+Register `ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)` and `AgentKitPlugin()` on
 the Worker, and use `AgentKitClaudeSDKClient` as you would `ClaudeSDKClient`. It streams Claude's replies,
 thinking, and model calls to the Agent Kit turn, and gates tool calls with the agent's approval
 policy. Create it in `@agent.init`, connect it in `@agent.setup`, and disconnect it in
@@ -46,7 +46,7 @@ See the [Claude Agent SDK Hello example](../../../examples/claude_agent_sdk_hell
 
 ## Streaming
 
-To stream to Agent Kit, pass `ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher)` and
+To stream to Agent Kit, pass `ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)` and
 register `AgentKitPlugin()` on the same Worker.
 
 ```python
@@ -55,7 +55,7 @@ worker = Worker(
     task_queue="my-agent",
     workflows=[MyAgentWorkflow],
     plugins=[
-        ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher),
+        ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks),
         AgentKitPlugin(),
     ],
 )
@@ -67,7 +67,7 @@ To run Activities on the private Worker Entity that runs Claude Code, such as do
 from S3 before Claude Code starts, register them on the plugin:
 
 ```python
-ClaudeAgentSDKPlugin(hook_activities=[stage_files], event_publisher=AgentKitEventPublisher)
+ClaudeAgentSDKPlugin(hook_activities=[stage_files], connection_hooks=AgentKitConnectionHooks)
 ```
 
 Then call them from a transport hook, which receives the reserved private Task Queue:

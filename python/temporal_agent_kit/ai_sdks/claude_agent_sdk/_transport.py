@@ -7,7 +7,7 @@ import dataclasses
 from datetime import timedelta
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, Transport
@@ -18,7 +18,7 @@ from claude_agent_sdk._internal.transport.subprocess_cli import (
 )
 from claude_agent_sdk.types import _configure_can_use_tool
 from temporalio import workflow
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
+from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
 
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import (
     CLOSE,
@@ -44,6 +44,21 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import (
     TransportHooks,
     WriteActivityInput,
 )
+
+
+async def _no_hook(task_queue: str) -> None:
+    """Do nothing. Stands in for each hook the caller doesn't pass."""
+
+
+@dataclasses.dataclass
+class _NoopTransportHooks:
+    """The ``TransportHooks`` a caller passed, with a no-op for each one it left out."""
+
+    before_connect: Callable[[str], Awaitable[None]] = _no_hook
+    before_write: Callable[[str], Awaitable[None]] = _no_hook
+    on_message: Callable[[str], Awaitable[None]] = _no_hook
+    after_turn: Callable[[str], Awaitable[None]] = _no_hook
+    after_close: Callable[[str], Awaitable[None]] = _no_hook
 
 
 class TemporalTransport(Transport):
@@ -87,7 +102,7 @@ class TemporalTransport(Transport):
 
         self._output: list[Output] = []
 
-        self._hooks: TransportHooks = hooks or {}
+        self._hooks = _NoopTransportHooks(**(hooks or {}))
 
         # Map replay-safe request IDs back to the Claude Agent SDK's original
         # request IDs when the CLI answers.
@@ -111,8 +126,7 @@ class TemporalTransport(Transport):
                 )
                 assert self._task_queue is not None
 
-                if (before_connect := self._hooks.get("before_connect")) is not None:
-                    await before_connect(self._task_queue)
+                await self._hooks.before_connect(self._task_queue)
 
                 options: workflow.ActivityConfig = {
                     **CONNECT_OPTIONS,
@@ -160,8 +174,7 @@ class TemporalTransport(Transport):
                 # retried write doesn't run it again.
                 data = f"{json.dumps({**message, 'uuid': self._workflow_uuid()})}\n"
 
-            if (before_write := self._hooks.get("before_write")) is not None:
-                await before_write(self._task_queue)
+            await self._hooks.before_write(self._task_queue)
 
             options: workflow.ActivityConfig = {
                 **WRITE_OPTIONS,
@@ -216,8 +229,7 @@ class TemporalTransport(Transport):
 
             outputs, self._output = self._output, []
             for message in self._handle_output(outputs):
-                if (on_output := self._hooks.get("on_output")) is not None:
-                    await on_output(self._task_queue)
+                await self._hooks.on_message(self._task_queue)
                 yield message
 
     async def end_input(self) -> None:
@@ -252,17 +264,20 @@ class TemporalTransport(Transport):
 
         try:
             await workflow.execute_activity(CLOSE, self._connection_id, **options)
-
-        except ActivityError:
-            workflow.logger.warning("Failed to disconnect from Claude Code.", exc_info=True)
+            await self._hooks.after_close(self._task_queue)
+        except ActivityError as e:
+            if isinstance(e.cause, TimeoutError) and e.cause.type == TimeoutType.SCHEDULE_TO_START:
+                workflow.logger.warning("The dedicated Worker is no longer available.")
+            else:
+                raise
 
         self._task_queue = None
         self._connection_id = None
         self._connected = False
 
     async def after_turn(self) -> None:
-        if (after_turn := self._hooks.get("after_turn")) is not None and self._task_queue:
-            await after_turn(self._task_queue)
+        if self._task_queue:
+            await self._hooks.after_turn(self._task_queue)
 
     def _receive_output(self, batch: list[Output]) -> None:
         """Take the messages one Signal from the read Activity carries."""

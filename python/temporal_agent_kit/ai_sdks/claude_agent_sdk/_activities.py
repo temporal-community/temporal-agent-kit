@@ -22,9 +22,9 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._heartbeat_decorator import (
 )
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import (
     ConnectActivityInput,
+    ConnectionHooks,
     Connector,
     ReadActivityInput,
-    EventPublisher,
     WriteActivityInput,
 )
 
@@ -39,14 +39,14 @@ class TemporalTransportActivities:
         connector: Connector,
         private_task_queue: str,
         max_connections: int,
-        event_publisher: type[EventPublisher],
+        connection_hooks: type[ConnectionHooks],
     ) -> None:
         self.private_task_queue = private_task_queue
         self.max_connections = max_connections
         self._connector = connector
         self._reserve_lock = asyncio.Lock()
         self._connections: dict[str, _ClaudeCodeConnection] = {}
-        self._event_publisher = event_publisher
+        self._connection_hooks = connection_hooks
 
     @activity.defn(name=RESERVE_PRIVATE_TASK_QUEUE)
     @auto_heartbeater
@@ -62,7 +62,7 @@ class TemporalTransportActivities:
                     non_retryable=True,
                 )
 
-            self._connections[connection_id] = _ClaudeCodeConnection(self._connector, self._event_publisher())
+            self._connections[connection_id] = _ClaudeCodeConnection(self._connector, self._connection_hooks())
             return self.private_task_queue
 
     @activity.defn(name=CONNECT)
@@ -115,9 +115,9 @@ class TemporalTransportActivities:
 class _ClaudeCodeConnection:
     """The process for one reserved connection."""
 
-    def __init__(self, connector: Connector, event_publisher: EventPublisher) -> None:
+    def __init__(self, connector: Connector, connection_hooks: ConnectionHooks) -> None:
         self._connector = connector
-        self._event_publisher = event_publisher
+        self._connection_hooks = connection_hooks
         self._close_lock = asyncio.Lock()
         self._transport: Transport | None = None
 
@@ -129,7 +129,7 @@ class _ClaudeCodeConnection:
     async def write(self, request: WriteActivityInput) -> None:
         """Write to Claude Code's stdin."""
         transport = self._running_transport()
-        self._event_publisher.before_write()
+        self._connection_hooks.before_write()
         await transport.write(request.text)
 
     async def end_input(self) -> None:
@@ -147,7 +147,7 @@ class _ClaudeCodeConnection:
         transport = self._running_transport()
 
         async for message in transport.read_messages():
-            await self._event_publisher.publish(message)
+            await self._connection_hooks.on_message(message)
             await handle.signal(request.signal_name, [message])
 
         raise ApplicationError("Claude Code's output ended.")

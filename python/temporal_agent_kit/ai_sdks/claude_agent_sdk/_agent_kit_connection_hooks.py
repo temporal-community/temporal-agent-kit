@@ -65,7 +65,7 @@ class _ModelCall:
         )
 
 
-class AgentKitEventPublisher:
+class AgentKitConnectionHooks:
     """Publishes Agent Kit events for Claude Code."""
 
     def __init__(self) -> None:
@@ -73,12 +73,12 @@ class AgentKitEventPublisher:
         self._model_call = _ModelCall()
 
     def before_write(self) -> None:
-        """Store the current context for publish to use."""
+        """Store the current context for on_message to use."""
         context = _CURRENT_STREAM_CONTEXT.get()
         if context is not None:
             self._context = context
 
-    async def publish(self, message: Output) -> None:
+    async def on_message(self, message: Output) -> None:
         """Publish the Agent Kit events for one message from Claude Code."""
         match message.get("type"):
             case "stream_event":

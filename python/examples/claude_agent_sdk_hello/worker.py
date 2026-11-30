@@ -10,7 +10,7 @@ from examples.claude_agent_sdk_hello.workflow import (
     TASK_QUEUE,
     ClaudeAgentSDKHelloWorkflow,
 )
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitEventPublisher, ClaudeAgentSDKPlugin
+from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitConnectionHooks, ClaudeAgentSDKPlugin
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.utils.task_queue import task_queue_name
 
@@ -21,7 +21,7 @@ async def main() -> None:
         client,
         task_queue=task_queue_name(TASK_QUEUE),
         workflows=[ClaudeAgentSDKHelloWorkflow],
-        plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+        plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
     )
     await worker.run()
 

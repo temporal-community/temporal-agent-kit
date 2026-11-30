@@ -17,17 +17,17 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._activities import TemporalTransportActivities
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import DEFAULT_MAX_CONNECTIONS
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._subprocess import SubprocessConnector
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import Connector, EventPublisher, Output
+from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import ConnectionHooks, Connector, Output
 
 
-class _NoopEventPublisher:
-    """The event publisher for a plugin that isn't given one: publishes nothing."""
+class _NoopConnectionHooks:
+    """The connection hooks for a plugin that isn't given any: they do nothing."""
 
     def before_write(self) -> None:
         """Do nothing."""
 
-    async def publish(self, message: Output) -> None:
-        """Publish nothing."""
+    async def on_message(self, message: Output) -> None:
+        """Do nothing."""
 
 
 class ClaudeAgentSDKPlugin(SimplePlugin):
@@ -47,7 +47,7 @@ class ClaudeAgentSDKPlugin(SimplePlugin):
         connector: Connector | None = None,
         hook_activities: Sequence[Callable[..., Any]] = (),
         max_connections: int = DEFAULT_MAX_CONNECTIONS,
-        event_publisher: type[EventPublisher] | None = None,
+        connection_hooks: type[ConnectionHooks] | None = None,
     ) -> None:
         """Create the plugin.
 
@@ -61,9 +61,9 @@ class ClaudeAgentSDKPlugin(SimplePlugin):
             max_connections: The most Claude Code connections each private
                 Worker Entity runs at once. A Workflow that finds one full tries
                 another one.
-            event_publisher: The event publisher class. Each Claude Code connection
-                gets its own instance, which its Activities call. By default, nothing
-                is published.
+            connection_hooks: The connection hooks class. Each Claude Code connection
+                gets its own instance, which its Activities call. By default, the
+                hooks do nothing.
         """
         if max_connections < 1:
             raise ValueError("max_connections must be at least 1.")
@@ -71,7 +71,7 @@ class ClaudeAgentSDKPlugin(SimplePlugin):
         self._hook_activities = hook_activities
         self._connector = connector if connector is not None else SubprocessConnector()
         self._max_connections = max_connections
-        self._event_publisher: type[EventPublisher] = event_publisher or _NoopEventPublisher
+        self._connection_hooks: type[ConnectionHooks] = connection_hooks or _NoopConnectionHooks
 
         def workflow_runner(runner: WorkflowRunner | None) -> WorkflowRunner:
             if runner is None:
@@ -111,7 +111,7 @@ class ClaudeAgentSDKPlugin(SimplePlugin):
         """Register the task queue reservation Activity on the application Worker Entity."""
         if _get_private_worker_entity_activities(config) is None:
             activities = TemporalTransportActivities(
-                self._connector, f"claude-agent-sdk-{uuid.uuid4()}", self._max_connections, self._event_publisher
+                self._connector, f"claude-agent-sdk-{uuid.uuid4()}", self._max_connections, self._connection_hooks
             )
             config["activities"] = [
                 *config.get("activities", []),

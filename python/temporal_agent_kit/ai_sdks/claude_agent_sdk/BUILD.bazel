@@ -12,7 +12,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":_agent_kit_client",
-        ":_agent_kit_event_publisher",
+        ":_agent_kit_connection_hooks",
         ":_client",
         ":_plugin",
         ":_subprocess",
@@ -36,8 +36,8 @@ py_library(
 )
 
 py_library(
-    name = "_agent_kit_event_publisher",
-    srcs = ["_agent_kit_event_publisher.py"],
+    name = "_agent_kit_connection_hooks",
+    srcs = ["_agent_kit_connection_hooks.py"],
     imports = ["../../.."],
     visibility = ["//python:__subpackages__"],
     deps = [

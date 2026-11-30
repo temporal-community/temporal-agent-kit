@@ -1,6 +1,6 @@
 """Run an Agent Kit agent on the real Claude Code CLI, against a local mock of Anthropic's ``/v1/messages``.
 
-Each test starts a Temporal dev server, a Worker with ``ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher)``
+Each test starts a Temporal dev server, a Worker with ``ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)``
 and ``AgentKitPlugin()``, and ``ClaudeTestAgent``, then talks to the agent through ``AgentClient`` as a user does.
 The mock model's responder decides each model call from the request Claude Code sends it.
 """
@@ -56,7 +56,7 @@ from temporal_agent_kit.agent_workflow import (
 )
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
     AgentKitClaudeSDKClient,
-    AgentKitEventPublisher,
+    AgentKitConnectionHooks,
     ClaudeAgentSDKPlugin,
 )
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import (
@@ -444,7 +444,7 @@ def _worker(env: WorkflowEnvironment, task_queue: str) -> Worker:
         task_queue=task_queue,
         workflows=[ClaudeTestAgent],
         workflow_runner=UnsandboxedWorkflowRunner(),
-        plugins=[ClaudeAgentSDKPlugin(event_publisher=AgentKitEventPublisher), AgentKitPlugin()],
+        plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
     )
 
 

@@ -33,15 +33,15 @@ sets it."""
 
 RESERVE_PRIVATE_TASK_QUEUE_OPTIONS: Final[workflow.ActivityConfig] = {
     "summary": "Reserve Claude Code connection",
-    "schedule_to_close_timeout": timedelta(seconds=30),
     "start_to_close_timeout": timedelta(seconds=10),
+    "schedule_to_start_timeout": timedelta(seconds=30),
     "retry_policy": RetryPolicy(maximum_attempts=1),
 }
 
 CONNECT_OPTIONS: Final[workflow.ActivityConfig] = {
     "summary": "Start Claude Code",
-    "start_to_close_timeout": timedelta(minutes=5),
     "heartbeat_timeout": timedelta(seconds=10),
+    "start_to_close_timeout": timedelta(minutes=5),
     "schedule_to_start_timeout": timedelta(seconds=10),
     "retry_policy": RetryPolicy(maximum_attempts=3)
 }
@@ -55,24 +55,24 @@ WRITE_OPTIONS: Final[workflow.ActivityConfig] = {
 
 READ_OPTIONS: Final[workflow.ActivityConfig] = {
     "summary": "Read output",
-    "start_to_close_timeout": timedelta(hours=8),
     "heartbeat_timeout": timedelta(seconds=10),
+    "start_to_close_timeout": timedelta(hours=8),
     "schedule_to_start_timeout": timedelta(seconds=10),
     "retry_policy": RetryPolicy(maximum_attempts=1),
 }
 
 END_INPUT_OPTIONS: Final[workflow.ActivityConfig] = {
     "summary": "End input",
-    "start_to_close_timeout": timedelta(minutes=5),
     "heartbeat_timeout": timedelta(seconds=10),
+    "start_to_close_timeout": timedelta(minutes=5),
     "schedule_to_start_timeout": timedelta(seconds=10),
     "retry_policy": RetryPolicy(maximum_attempts=3)
 }
 
 CLOSE_OPTIONS: Final[workflow.ActivityConfig] = {
     "summary": "Close Claude Code",
-    "start_to_close_timeout": timedelta(minutes=5),
     "heartbeat_timeout": timedelta(seconds=10),
+    "start_to_close_timeout": timedelta(minutes=5),
     "schedule_to_start_timeout": timedelta(seconds=10),
     "retry_policy": RetryPolicy(maximum_attempts=3)
 }

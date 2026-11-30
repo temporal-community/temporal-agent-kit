@@ -42,7 +42,10 @@ class PassFail(StrEnum):
 
 
 class EvaluatorResult(BaseModel):
-    """The outcome of one evaluator. A numeric value can have an inclusive range."""
+    """The outcome of one evaluator. A numeric value can have an inclusive range.
+
+    The Kit populates `pass_fail` from the evaluator's decorator when running a suite.
+    """
 
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -59,6 +62,8 @@ class EvaluatorResult(BaseModel):
     def _validate_outcome(self) -> EvaluatorResult:
         if self.verdict is not None:
             self.pass_fail = True
+        if self.status == "completed" and self.pass_fail and self.verdict is None:
+            raise ValueError("completed pass/fail outcomes require a verdict")
         if self.status == "completed" and self.value is None and self.verdict is None:
             raise ValueError("completed outcomes require a value or verdict")
         if self.status != "completed" and (
@@ -88,6 +93,16 @@ _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
 _PASS_FAIL_ATTR = "__agent_evaluator_pass_fail__"
 _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
+
+
+def _validate_evaluator_result(outcome: EvaluatorResult, *, pass_fail: bool) -> EvaluatorResult:
+    if outcome.status == "completed" and (outcome.verdict is not None) != pass_fail:
+        reason = (
+            "pass_fail=True requires a verdict" if pass_fail else "a verdict requires pass_fail=True"
+        )
+        raise ApplicationError(reason, type="InvalidEvaluatorResult", non_retryable=True)
+    outcome.pass_fail = pass_fail
+    return outcome
 
 
 @overload
@@ -176,17 +191,9 @@ def _define_evaluator(
                 raise ApplicationError(
                     reason, type="InvalidEvaluatorResult", non_retryable=True
                 ) from None
-            if outcome.status == "completed" and (outcome.verdict is not None) != pass_fail:
-                reason = (
-                    "pass_fail=True requires a verdict"
-                    if pass_fail
-                    else "a verdict requires pass_fail=True"
-                )
-                raise ApplicationError(reason, type="InvalidEvaluatorResult", non_retryable=True)
-            outcome.pass_fail = pass_fail
             if outcome.status == "error":
                 outcome.error_kind = "reported"
-            return outcome
+            return _validate_evaluator_result(outcome, pass_fail=pass_fail)
 
         decorated = evaluate
         if kind == "activity":

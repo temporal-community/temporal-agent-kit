@@ -82,6 +82,21 @@ async def reported_activity_error(evaluation: EvaluatorInput) -> EvaluatorResult
     return EvaluatorResult(status="error", reasoning="Could not score in the Activity.")
 
 
+@agent.activity_evaluator_defn(pass_fail=True)
+async def reported_check_error(evaluation: EvaluatorInput) -> EvaluatorResult:
+    return EvaluatorResult(status="error", reasoning="Judge unavailable.")
+
+
+@agent.eval_suite_defn
+class ReportedCheckEvals:
+    evaluators = (reported_check_error,)
+
+
+@agent.eval_suite_defn
+class MetadataOnlyEvals:
+    evaluators = (count_failed_tools,)
+
+
 @agent.eval_suite_defn(name="ScriptedAgentEvals")
 class ScriptedAgentEvals:
     evaluators = (

@@ -10,12 +10,11 @@ from temporalio.client import Client
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
 from temporalio.exceptions import ApplicationError
 
+from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import (
     AGENT_STATUS_QUERY,
     AgentEvent,
     AgentStatus,
-    SubagentMessageSent,
-    SubagentReplyReceived,
     SubagentStreamUnavailable,
     TurnEnded,
     TurnStarted,
@@ -120,36 +119,25 @@ class TrajectoryActivities:
             for item in events
             if item.agent_id != parent_id or item.turn_number <= target_end.turn_number
         ]
-        _validate_subagent_turns(captured)
-        return captured
-
-
-def _validate_subagent_turns(events: list[AgentEvent]) -> None:
-    # A UI can continue when a child stream is missing. Evaluators need to know
-    # when a retained dispatch or reply has an incomplete child trajectory.
-    expected = {
-        (item.event.subagent_id, item.event.subagent_turn)
-        for item in events
-        if isinstance(item.event, (SubagentMessageSent, SubagentReplyReceived))
-    }
-    if not expected:
-        return
-    started = {
-        (item.agent_id, item.turn_number) for item in events if isinstance(item.event, TurnStarted)
-    }
-    ended = {
-        (item.agent_id, item.turn_number) for item in events if isinstance(item.event, TurnEnded)
-    }
-    if missing := expected - (started & ended):
+        # Retry a failed child read while an attempt remains, then keep the available evidence.
+        info = activity.info() if activity.in_activity() else None
+        if (
+            info is None
+            or info.retry_policy is None
+            or info.attempt >= info.retry_policy.maximum_attempts
+        ):
+            return captured
         unavailable = {
             item.event.subagent_id
-            for item in events
+            for item in captured
             if isinstance(item.event, SubagentStreamUnavailable)
         }
-        retryable = {turn for turn in missing if turn[0] in unavailable}
-        agent_id, turn_number = min(retryable or missing)
-        raise ApplicationError(
-            f"The retained trajectory is missing events for subagent {agent_id!r} turn {turn_number}",
-            type="IncompleteTrajectory",
-            non_retryable=not retryable,
-        )
+        if unavailable:
+            for agent_id, child_turn in AgentEvents(captured).missing_subagent_turns:
+                if agent_id in unavailable:
+                    raise ApplicationError(
+                        f"The retained trajectory is missing events for subagent "
+                        f"{agent_id!r} turn {child_turn}",
+                        type="IncompleteTrajectory",
+                    )
+        return captured

@@ -215,6 +215,7 @@ py_library(
     imports = [".."],
     visibility = ["//python:__subpackages__"],
     deps = [
+        ":agent_events",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/stream_merge:__init__",
         "//python/temporal_agent_kit/stream_merge:cursor",

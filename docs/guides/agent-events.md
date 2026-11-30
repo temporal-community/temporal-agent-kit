@@ -51,9 +51,9 @@ payloads, history contains a native claim check and the SDK retrieves the data.
 The capture ends at the requested turn's `TurnEnded` marker. The evaluator input carries the
 native `turn_id`, and `evaluation.events` exposes the full capture, including earlier turns.
 The merger uses dispatch and reply events to keep child turns in order, including nested subagents.
-If a retained dispatch or reply points to a child turn whose start or end is missing,
-capture fails with `IncompleteTrajectory`. The capture Activity retries a source read that
-ends before the retained offset or a merge that reports an unavailable subagent stream.
+The capture Activity retries a source read that ends before the retained offset and fails
+if it cannot establish the selected source turn's start and end. If only subagent events
+are missing, the suite runs on the available evidence after any capture retries.
 
 Use `evaluation.turn_events` for the requested turn, including the subagent events merged
 between its start and end. Use `evaluation.turn_events.source_events` for the events emitted
@@ -61,6 +61,12 @@ by the agent whose turn you selected, or `evaluation.events.source_events` for t
 events across the capture. To select another agent in the capture, use
 `evaluation.events.for_agent(subagent_id)`.
 See the [OpenAI Hello evaluators](../../python/examples/openai_hello/evaluators.py).
+
+Before filtering events, use `evaluation.turn_events.missing_subagent_turns` to check for
+missing child evidence in the selected turn, or `evaluation.events.missing_subagent_turns`
+to check the full capture. Each entry identifies a subagent and its own turn number when
+its turn start or end is missing. An evaluator that needs those events can return an error
+with that reason. Evaluators that only need source events can still score.
 
 If your agent uses Continue-As-New, carry its `WorkflowStreamState` and turn numbering into
 the successor run to evaluate earlier turns using that run's ID.

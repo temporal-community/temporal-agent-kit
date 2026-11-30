@@ -90,9 +90,13 @@ def _judge_messages(
 @agent.activity_evaluator_defn
 async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Count tool errors in the selected turn across the agent tree."""
+    turn = evaluation.turn_events
+    if missing := turn.missing_subagent_turns:
+        turns = ", ".join(f"{agent_id} turn {number}" for agent_id, number in missing)
+        return EvaluatorResult(status="error", reasoning=f"Missing subagent evidence for {turns}.")
     return EvaluatorResult(
         status="completed",
-        value=len(evaluation.turn_events.of_type(ToolErrorEvent).all),
+        value=len(turn.of_type(ToolErrorEvent).all),
     )
 
 

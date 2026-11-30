@@ -17,6 +17,8 @@ from temporal_agent_kit.agent_protocol.events import (
     ModelInteractionEnded,
     ModelInteractionStarted,
     StreamEvent,
+    SubagentMessageSent,
+    SubagentReplyReceived,
     TokenUsage,
     ToolErrorEvent,
     TurnEnded,
@@ -106,6 +108,31 @@ class AgentEvents:
     def for_message(self, message_id: str) -> AgentEvents:
         """Keep events attributed to this exact message ID."""
         return self._view(item for item in self._events if item.message_id == message_id)
+
+    @property
+    def missing_subagent_turns(self) -> tuple[tuple[str, int], ...]:
+        """Sorted (subagent ID, child turn number) pairs missing a start or end.
+
+        Check the full capture or selected turn tree before filtering events.
+        """
+        expected = {
+            (item.event.subagent_id, item.event.subagent_turn)
+            for item in self._events
+            if isinstance(item.event, (SubagentMessageSent, SubagentReplyReceived))
+        }
+        if not expected:
+            return ()
+        started = {
+            (item.agent_id, item.turn_number)
+            for item in self._events
+            if isinstance(item.event, TurnStarted)
+        }
+        ended = {
+            (item.agent_id, item.turn_number)
+            for item in self._events
+            if isinstance(item.event, TurnEnded)
+        }
+        return tuple(sorted(expected - (started & ended)))
 
     @property
     def handler_messages(self) -> list[HandlerMessage]:

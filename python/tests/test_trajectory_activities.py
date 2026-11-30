@@ -21,6 +21,7 @@ from temporal_agent_kit.subagent_activities import SubagentActivities
 from temporal_agent_kit.trajectory_activities import AgentTurn, TrajectoryActivities
 from temporalio import activity, workflow
 from temporalio.client import WorkflowFailureError, WorkflowHandle
+from temporalio.common import RetryPolicy
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
@@ -45,6 +46,7 @@ class CaptureTrajectory:
             TrajectoryActivities.capture_trajectory,
             agent_turn,
             start_to_close_timeout=timedelta(seconds=10),
+            retry_policy=RetryPolicy(maximum_attempts=3),
         )
 
 
@@ -177,6 +179,8 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
 
     events = AgentEvents(merged)
     turn_events = EvaluatorInput(turn_id=accepted.turn_id, events=events).turn_events
+    assert events.missing_subagent_turns == ()
+    assert turn_events.missing_subagent_turns == ()
     source = turn_events.source_events
     assert source.reply_text == "Parent reply."
     assert source.all == events.source_events.for_turn(accepted.turn_id).all
@@ -195,7 +199,7 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
 
 
 @pytest.mark.parametrize("unavailable", [False, True], ids=["missing-start", "unavailable-stream"])
-async def test_merged_capture_rejects_incomplete_child_turn(worker, monkeypatch, unavailable):
+async def test_capture_exposes_incomplete_child_turn(worker, monkeypatch, unavailable):
     handle = await worker.start_workflow(
         ScriptedAgent.run, AgentConfig(), id="parent", task_queue="trajectory-tests"
     )
@@ -244,11 +248,12 @@ async def test_merged_capture_rejects_incomplete_child_turn(worker, monkeypatch,
     turn = AgentTurn(
         workflow_id=handle.id, run_id=handle.result_run_id, turn_number=accepted.turn_number
     )
-    with pytest.raises(ApplicationError, match="missing events for subagent 'a1b2c3-d4e5f6' turn 2") as exc:
-        await TrajectoryActivities(worker).capture_trajectory(turn)
+    captured = await TrajectoryActivities(worker).capture_trajectory(turn)
 
-    assert exc.value.type == "IncompleteTrajectory"
-    assert exc.value.non_retryable is (not unavailable)
+    assert captured[-1] == parent_end
+    evaluation = EvaluatorInput(turn_id=parent_start.turn_id, events=AgentEvents(captured))
+    assert evaluation.events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
+    assert evaluation.turn_events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
 
 
 @pytest.mark.parametrize("failing_stream", ["parent", "subagent"])

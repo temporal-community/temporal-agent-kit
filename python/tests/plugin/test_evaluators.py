@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Sequence
+from datetime import timedelta
 
 import httpx2
 import openai
@@ -11,12 +12,14 @@ from pydantic import ValidationError
 from temporalio import activity, workflow
 from temporalio.api.common.v1 import Payload
 from temporalio.api.sdk.v1.external_storage_pb2 import ExternalStorageReference
+from temporalio.client import WorkflowHandle
 from temporalio.converter import (
     DataConverter,
     ExternalStorage,
     JSONProtoPayloadConverter,
     PayloadCodec,
 )
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
@@ -46,8 +49,15 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit.ai_sdks.openai_agents import OpenAIAgentsPlugin
     from temporal_agent_kit.plugin import AgentKitPlugin
+    from temporal_agent_kit.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
     from temporal_agent_kit.utils.large_payload import LocalFileStorageDriver
-    from tests.conformance.script import ModelStep, Script, ToolStep
+    from tests.conformance.script import (
+        ModelStep,
+        Script,
+        SubagentSendStep,
+        SubagentStartStep,
+        ToolStep,
+    )
     from tests.conformance.scripted_agent import ScriptedAgent
     from tests.plugin.eval_suite_fixture import ScriptedAgentEvals
 
@@ -264,6 +274,80 @@ def test_plugin_rejects_distinct_evaluators_with_the_same_activity_name():
         ValueError, match=r"duplicate evaluator Activity 'agentkit\.eval\.count_failed_tools'"
     ):
         AgentKitPlugin(evaluators=[count_failed_tools, other_check])
+
+
+async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypatch):
+    async with await WorkflowEnvironment.start_local(
+        plugins=[AgentKitPlugin(evaluators=ScriptedAgentEvals.evaluators)],
+    ) as env:
+        client = env.client
+        async with (
+            Worker(
+                client,
+                task_queue="eval-source",
+                workflows=[ScriptedAgent],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
+            Worker(client, task_queue="evals", workflows=[ScriptedAgentEvals]),
+        ):
+            handle = await client.start_workflow(
+                ScriptedAgent.run, AgentConfig(), id="eval-agent", task_queue="eval-source"
+            )
+            assert handle.result_run_id is not None
+            source = AgentClient(client, handle.id)
+            script = Script(
+                steps=[
+                    SubagentStartStep(name="child"),
+                    SubagentSendStep(
+                        name="child",
+                        script=Script(steps=[ModelStep(reply=["Child reply."])]),
+                    ),
+                    ModelStep(reply=["Parent reply."]),
+                ],
+            )
+            accepted = await source.submit_message("run_enqueue", script.model_dump(mode="json"))
+            async with asyncio.timeout(5):
+                while True:
+                    status = await source.get_status()
+                    if status.current_turn == accepted.turn_number and not status.turn_active:
+                        break
+                    await asyncio.sleep(0.01)
+            [child] = status.subagents
+            start_update = WorkflowHandle.start_update
+            attempts: set[int] = set()
+
+            async def fail_child_poll(poll_handle, update, *args, **kwargs):
+                if (
+                    poll_handle.id == child.workflow_id
+                    and update == "__temporal_workflow_stream_poll"
+                    and activity.in_activity()
+                    and activity.info().activity_type == CAPTURE_TRAJECTORY_ACTIVITY
+                ):
+                    attempts.add(activity.info().attempt)
+                    raise RPCError("Child stream unavailable", RPCStatusCode.NOT_FOUND, b"")
+                return await start_update(poll_handle, update, *args, **kwargs)
+
+            monkeypatch.setattr(WorkflowHandle, "start_update", fail_child_poll)
+            result = await client.execute_workflow(
+                ScriptedAgentEvals.run,
+                AgentTurn(
+                    workflow_id=handle.id,
+                    run_id=handle.result_run_id,
+                    turn_number=accepted.turn_number,
+                ),
+                id="eval-missing-child",
+                task_queue="evals",
+                execution_timeout=timedelta(seconds=15),
+            )
+
+    assert attempts == {1, 2, 3}
+    assert result.results["inline_reply_length"].value == len("Parent reply.")
+    assert result.results["reply_is_brief"].value == 1
+    assert result.results["count_failed_tools"] == EvaluatorResult(
+        status="error",
+        error_kind="reported",
+        reasoning=f"Missing subagent evidence for {child.subagent_id} turn 1.",
+    )
 
 
 @pytest.mark.parametrize(

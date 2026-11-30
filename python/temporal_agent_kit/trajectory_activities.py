@@ -16,6 +16,7 @@ from temporal_agent_kit.agent_protocol import (
     AgentStatus,
     SubagentMessageSent,
     SubagentReplyReceived,
+    SubagentStreamUnavailable,
     TurnEnded,
     TurnStarted,
 )
@@ -61,6 +62,7 @@ class TrajectoryActivities:
 
         head = await WorkflowStreamClient(handle).get_offset()
         events: list[AgentEvent] = []
+        root_offset = 0
         target_end: AgentEvent | None = None
 
         async def should_stop(cursor: Cursor, event: AgentEvent) -> bool:
@@ -82,13 +84,18 @@ class TrajectoryActivities:
                 skip_until_turn_id=None,
                 select=select_replay,
                 should_stop=should_stop,
-                raise_on_read_error=True,
             )
             async with aclosing(merged) as items:
-                async for event, _ in items:
+                async for event, root_offset in items:
                     events.append(event)
 
         if target_end is None:
+            if root_offset < head:
+                raise ApplicationError(
+                    f"Source stream stopped at offset {root_offset} before reaching retained "
+                    f"offset {head} while capturing turn {turn_number}",
+                    type="IncompleteTrajectory",
+                )
             raise ApplicationError(
                 f"The retained workflow stream is missing the end of turn {turn_number}",
                 type="IncompleteTrajectory",
@@ -134,9 +141,15 @@ def _validate_subagent_turns(events: list[AgentEvent]) -> None:
         (item.agent_id, item.turn_number) for item in events if isinstance(item.event, TurnEnded)
     }
     if missing := expected - (started & ended):
-        agent_id, turn_number = min(missing)
+        unavailable = {
+            item.event.subagent_id
+            for item in events
+            if isinstance(item.event, SubagentStreamUnavailable)
+        }
+        retryable = {turn for turn in missing if turn[0] in unavailable}
+        agent_id, turn_number = min(retryable or missing)
         raise ApplicationError(
             f"The retained trajectory is missing events for subagent {agent_id!r} turn {turn_number}",
             type="IncompleteTrajectory",
-            non_retryable=True,
+            non_retryable=not retryable,
         )

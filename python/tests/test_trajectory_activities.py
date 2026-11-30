@@ -12,6 +12,7 @@ from temporal_agent_kit.agent_protocol import (
     AgentEvent,
     MessageDisposition,
     SubagentMessageSent,
+    SubagentStreamUnavailable,
     ToolErrorEvent,
     TurnEnded,
     TurnStarted,
@@ -193,7 +194,8 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
     assert turn_events.of_type(ToolErrorEvent).source_events.all == []
 
 
-async def test_merged_capture_fails_if_a_child_turn_start_is_missing(worker, monkeypatch):
+@pytest.mark.parametrize("unavailable", [False, True], ids=["missing-start", "unavailable-stream"])
+async def test_merged_capture_rejects_incomplete_child_turn(worker, monkeypatch, unavailable):
     handle = await worker.start_workflow(
         ScriptedAgent.run, AgentConfig(), id="parent", task_queue="trajectory-tests"
     )
@@ -216,17 +218,21 @@ async def test_merged_capture_fails_if_a_child_turn_start_is_missing(worker, mon
             )
         }
     )
-    child_end = AgentEvent(
+    child_event = AgentEvent(
         agent_id="a1b2c3-d4e5f6",
-        turn_id="child-turn",
-        turn_number=2,
-        timestamp=1,
-        event=TurnEnded(),
+        turn_id="" if unavailable else "child-turn",
+        turn_number=0 if unavailable else 2,
+        timestamp=0 if unavailable else 1,
+        event=(
+            SubagentStreamUnavailable(subagent_id="a1b2c3-d4e5f6", workflow_id="child")
+            if unavailable
+            else TurnEnded()
+        ),
     )
     parent_end = parent_start.model_copy(update={"event": TurnEnded()})
 
     async def truncated_merge(*, should_stop, **kwargs):
-        for offset, event in enumerate([parent_start, dispatch, child_end, parent_end]):
+        for offset, event in enumerate([parent_start, dispatch, child_event, parent_end]):
             yield event, offset
             cursor = SimpleNamespace(
                 is_child=event.agent_id != parent_start.agent_id, head_offset=offset
@@ -242,7 +248,7 @@ async def test_merged_capture_fails_if_a_child_turn_start_is_missing(worker, mon
         await TrajectoryActivities(worker).capture_trajectory(turn)
 
     assert exc.value.type == "IncompleteTrajectory"
-    assert exc.value.non_retryable
+    assert exc.value.non_retryable is (not unavailable)
 
 
 @pytest.mark.parametrize("failing_stream", ["parent", "subagent"])

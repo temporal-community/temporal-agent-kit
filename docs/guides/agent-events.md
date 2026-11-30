@@ -40,7 +40,8 @@ The capture ends at the requested turn's `TurnEnded` marker. The evaluator input
 native `turn_id`, and `evaluation.events` exposes the full capture, including earlier turns.
 The merger uses dispatch and reply events to keep child turns in order, including nested subagents.
 If a retained dispatch or reply points to a child turn whose start or end is missing,
-capture fails with `IncompleteTrajectory`.
+capture fails with `IncompleteTrajectory`. The capture Activity retries a source read that
+ends before the retained offset or a merge that reports an unavailable subagent stream.
 
 Use `evaluation.turn_events` for the requested turn, including the subagent events merged
 between its start and end. Use `evaluation.turn_events.source_events` for the events emitted

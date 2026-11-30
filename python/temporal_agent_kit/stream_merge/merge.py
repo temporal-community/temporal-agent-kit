@@ -84,13 +84,11 @@ class _Merge:
         select: SelectPolicy,
         should_stop: ShouldStop,
         stall_grace_seconds: float = DEFAULT_STALL_GRACE_SECONDS,
-        raise_on_read_error: bool = False,
     ) -> None:
         self._client = client
         self._select = select
         self._should_stop = should_stop
         self._stall_grace = stall_grace_seconds
-        self._raise_on_read_error = raise_on_read_error
         self._gates = Gates()
         self._cursors: dict[str, Cursor] = {}
         self._mount_seq = 0
@@ -197,9 +195,6 @@ class _Merge:
 
     async def _drive(self) -> AsyncIterator[MergedItem]:
         while True:
-            if await self._collect_completed_pulls():
-                # Live consumers can reattach if their root stream becomes unreadable.
-                return
             # Drain any synthetic ``subagent_stream_unavailable`` markers queued by a give-up first, so a
             # consumer learns a subagent's detail was dropped right where it happened.
             while self._pending_markers:
@@ -270,12 +265,14 @@ class _Merge:
             ]
             if give_up_now:
                 for workflow_id in give_up_now:
-                    if self._raise_on_read_error and workflow_id in self._cursors:
-                        raise TimeoutError(f"Timed out reading subagent stream {workflow_id!r}")
                     await self._give_up(workflow_id)
                 continue
 
-            pending = [c.pull_task for c in self._cursors.values() if c.pull_task is not None]
+            pending = [
+                c.pull_task
+                for c in self._cursors.values()
+                if c.pull_task is not None and not c.pull_task.done()
+            ]
             if pending:
                 # Wake on the next delivered event OR the EARLIEST child stall deadline (so a child
                 # is given up its own grace after ITS OWN last delivery while blocking — not after
@@ -287,7 +284,14 @@ class _Merge:
                     if self._stall_deadlines
                     else None
                 )
-                await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                done, _ = await asyncio.wait(
+                    pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+                if done and await self._collect_completed_pulls():
+                    # The ROOT became unreadable (per-workflow update cap, workflow gone). There is
+                    # no stream left — end gracefully rather than raise out of the generator (which
+                    # would 500 the BFF mid-frame). The consumer can re-attach.
+                    return
                 # Whether a pull delivered (re-check candidates) or the deadline elapsed (the
                 # give-up branch fires next iteration), loop back.
                 continue
@@ -315,8 +319,7 @@ class _Merge:
         cap, a completed child, etc.) OR ended cleanly (``exhausted``, its workflow completed) is
         handled GRACEFULLY via :meth:`_give_up`: drop it, release its close gates, and surface a
         marker if it abandoned a turn — so one over-subscribed/terminated subagent never crashes or
-        wedges the merged stream. A failed ROOT is reported so the caller ends the stream cleanly.
-        When configured to raise read errors, the original exception propagates."""
+        wedges the merged stream. A failed ROOT is reported so the caller ends the stream cleanly."""
         departed_children: list[str] = []
         root_died = False
         for c in self._cursors.values():
@@ -330,8 +333,6 @@ class _Merge:
                 raise exc
             if c.error is not None:
                 # pull() captured a read error and marked the cursor exhausted.
-                if self._raise_on_read_error:
-                    raise c.error
                 if c.is_child:
                     departed_children.append(c.workflow_id)
                 else:
@@ -466,7 +467,6 @@ async def merge_stream(
     should_stop: ShouldStop,
     stall_grace_seconds: float = DEFAULT_STALL_GRACE_SECONDS,
     root_run_id: str | None = None,
-    raise_on_read_error: bool = False,
 ) -> AsyncIterator[MergedItem]:
     """Drive one gated k-way merge, yielding ``(event, resume_offset)`` pairs (see :data:`MergedItem`).
 
@@ -487,14 +487,12 @@ async def merge_stream(
     has expired) or stalls is given up on — its close gate released so the parent flows, and a
     synthetic ``subagent_stream_unavailable`` marker emitted; the merge never retries (a fresh attach
     recovers). ``stall_grace_seconds`` bounds how long a stalled child may block a buffered parent
-    reply before that give-up (a liveness backstop, not an ordering input). With
-    ``raise_on_read_error``, stream errors and child read timeouts propagate to the caller."""
+    reply before that give-up (a liveness backstop, not an ordering input)."""
     engine = _Merge(
         client=client,
         select=select,
         should_stop=should_stop,
         stall_grace_seconds=stall_grace_seconds,
-        raise_on_read_error=raise_on_read_error,
     )
     # Closing this generator must reach the engine's teardown, which closes every cursor.
     async with contextlib.aclosing(

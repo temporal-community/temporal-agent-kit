@@ -10,14 +10,7 @@ from enum import StrEnum
 from functools import wraps
 from typing import Literal, get_type_hints, overload
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    ValidationError,
-    ValidationInfo,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, model_validator
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
@@ -54,30 +47,26 @@ class EvaluatorResult(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     status: Literal["completed", "skipped", "error"]
-    value_type: Literal["pass_fail"] | None = None
-    value: float | str | PassFail | None = None
+    value: float | str | None = None
     value_range: tuple[float, float] | None = None
+    verdict: PassFail | None = None
+    details: dict[str, JsonValue] | None = None
+    pass_fail: bool = False
     reasoning: str | None = None
     error_kind: Literal["reported", "execution"] | None = None
 
-    @field_validator("value", mode="before")
-    @classmethod
-    def _decode_value(cls, value: object, info: ValidationInfo) -> object:
-        # JSON encodes PassFail as a string. The tag distinguishes it from a string score.
-        if info.data.get("value_type") == "pass_fail" and value is not None:
-            return PassFail(value)
-        return value
-
     @model_validator(mode="after")
     def _validate_outcome(self) -> EvaluatorResult:
-        if isinstance(self.value, PassFail):
-            self.value_type = "pass_fail"
-        if self.status == "completed" and self.value is None:
-            raise ValueError("completed outcomes require a value")
+        if self.verdict is not None:
+            self.pass_fail = True
+        if self.status == "completed" and self.value is None and self.verdict is None:
+            raise ValueError("completed outcomes require a value or verdict")
         if self.status != "completed" and (
-            self.value is not None or not (self.reasoning or "").strip()
+            self.value is not None or self.verdict is not None or not (self.reasoning or "").strip()
         ):
-            raise ValueError("skipped and error outcomes require reasoning and no score")
+            raise ValueError(
+                "skipped and error outcomes require reasoning and cannot include a value or verdict"
+            )
         if self.status != "error" and self.error_kind is not None:
             raise ValueError("error_kind is only allowed for error outcomes")
         if self.value_range is None:
@@ -97,58 +86,58 @@ class EvaluatorResult(BaseModel):
 Evaluator = Callable[[EvaluatorInput], Awaitable[EvaluatorResult]]
 _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
-_EVALUATOR_VALUE_TYPE_ATTR = "__agent_evaluator_value_type__"
+_PASS_FAIL_ATTR = "__agent_evaluator_pass_fail__"
 _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
 
 
 @overload
-def evaluator_defn(fn: Evaluator, /, *, name: str | None = None) -> Evaluator: ...
+def evaluator_defn(
+    fn: Evaluator, /, *, name: str | None = None, pass_fail: bool = False
+) -> Evaluator: ...
 
 
 @overload
 def evaluator_defn(
-    *, name: str | None = None, value_type: type[PassFail] | None = None
+    *, name: str | None = None, pass_fail: bool = False
 ) -> Callable[[Evaluator], Evaluator]: ...
 
 
 def evaluator_defn(
-    fn: Evaluator | None = None, /, *, name: str | None = None,
-    value_type: type[PassFail] | None = None,
+    fn: Evaluator | None = None, /, *, name: str | None = None, pass_fail: bool = False
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
     """Define an async evaluator that runs inline as deterministic eval suite Workflow code."""
-    return _define_evaluator(fn, kind="inline", name=name, value_type=value_type)
-
-
-@overload
-def activity_evaluator_defn(fn: Evaluator, /, *, name: str | None = None) -> Evaluator: ...
+    return _define_evaluator(fn, kind="inline", name=name, pass_fail=pass_fail)
 
 
 @overload
 def activity_evaluator_defn(
-    *, name: str | None = None, value_type: type[PassFail] | None = None
+    fn: Evaluator, /, *, name: str | None = None, pass_fail: bool = False
+) -> Evaluator: ...
+
+
+@overload
+def activity_evaluator_defn(
+    *, name: str | None = None, pass_fail: bool = False
 ) -> Callable[[Evaluator], Evaluator]: ...
 
 
 def activity_evaluator_defn(
-    fn: Evaluator | None = None, /, *, name: str | None = None,
-    value_type: type[PassFail] | None = None,
+    fn: Evaluator | None = None, /, *, name: str | None = None, pass_fail: bool = False
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
     """Return a Workflow dispatcher with the registered Activity body on `.activity`.
 
     The evaluator name defaults to the function name. Pass `name` to override the
     result key and the Activity type.
     """
-    return _define_evaluator(fn, kind="activity", name=name, value_type=value_type)
+    return _define_evaluator(fn, kind="activity", name=name, pass_fail=pass_fail)
 
 
 def _define_evaluator(
-    fn: Evaluator | None, *, kind: _EvaluatorKind, name: str | None,
-    value_type: type[PassFail] | None,
+    fn: Evaluator | None, *, kind: _EvaluatorKind, name: str | None, pass_fail: bool
 ) -> Evaluator | Callable[[Evaluator], Evaluator]:
     decorator = "@agent.evaluator_defn" if kind == "inline" else "@agent.activity_evaluator_defn"
-    if value_type is not None and value_type is not PassFail:
-        raise TypeError(f"{decorator} accepts PassFail as value_type")
-    result_value_type = "pass_fail" if value_type is PassFail else None
+    if not isinstance(pass_fail, bool):
+        raise TypeError(f"{decorator} requires pass_fail to be a bool")
 
     def decorate(evaluator: Evaluator) -> Evaluator:
         if hasattr(evaluator, _EVALUATOR_ATTR):
@@ -187,14 +176,14 @@ def _define_evaluator(
                 raise ApplicationError(
                     reason, type="InvalidEvaluatorResult", non_retryable=True
                 ) from None
-            if outcome.status == "completed" and outcome.value_type != result_value_type:
+            if outcome.status == "completed" and (outcome.verdict is not None) != pass_fail:
                 reason = (
-                    "value_type=PassFail requires a PassFail value"
-                    if result_value_type == "pass_fail"
-                    else "a PassFail value requires value_type=PassFail"
+                    "pass_fail=True requires a verdict"
+                    if pass_fail
+                    else "a verdict requires pass_fail=True"
                 )
                 raise ApplicationError(reason, type="InvalidEvaluatorResult", non_retryable=True)
-            outcome.value_type = result_value_type
+            outcome.pass_fail = pass_fail
             if outcome.status == "error":
                 outcome.error_kind = "reported"
             return outcome
@@ -218,7 +207,7 @@ def _define_evaluator(
             decorated = dispatch
 
         vars(decorated)[_EVALUATOR_ATTR] = evaluator_name
-        vars(decorated)[_EVALUATOR_VALUE_TYPE_ATTR] = result_value_type
+        vars(decorated)[_PASS_FAIL_ATTR] = pass_fail
         return decorated
 
     return decorate(fn) if fn is not None else decorate

@@ -30,13 +30,13 @@ async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult:
     return EvaluatorResult(status="completed", value=len(reply or ""))
 
 
-@agent.evaluator_defn(value_type=PassFail)
+@agent.evaluator_defn(pass_fail=True)
 async def check_reply_on_tool_success(evaluation: EvaluatorInput) -> EvaluatorResult:
     if evaluation.turn_events.of_type(ToolErrorEvent).all:
         raise RuntimeError("Cannot check a reply after a tool error.")
     if not evaluation.turn_events.source_events.reply_text:
         return EvaluatorResult(status="skipped", reasoning="No reply.")
-    return EvaluatorResult(status="completed", value=PassFail.PASS)
+    return EvaluatorResult(status="completed", verdict=PassFail.PASS)
 
 
 @agent.evaluator_defn()

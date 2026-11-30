@@ -20,7 +20,7 @@ from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.evals.evaluators import (
     _EVALUATOR_ATTR,
-    _EVALUATOR_VALUE_TYPE_ATTR,
+    _PASS_FAIL_ATTR,
     Evaluator,
     EvaluatorInput,
     EvaluatorResult,
@@ -123,12 +123,12 @@ def _suite_run(
 
 
 def _suite_verdict(outcomes: Sequence[EvaluatorResult]) -> _SuiteVerdict:
-    checks = [outcome for outcome in outcomes if outcome.value_type == "pass_fail"]
-    if any(outcome.value is PassFail.FAIL for outcome in checks):
+    checks = [outcome for outcome in outcomes if outcome.pass_fail]
+    if any(outcome.verdict is PassFail.FAIL for outcome in checks):
         return "fail"
     if any(outcome.status == "error" for outcome in checks):
         return "incomplete"
-    if any(outcome.value is PassFail.PASS for outcome in checks):
+    if any(outcome.verdict is PassFail.PASS for outcome in checks):
         return "pass"
     return "unscored"
 
@@ -149,12 +149,10 @@ async def _run_evaluator(
         if is_cancelled_exception(exc):
             raise
         cause = exc.cause if isinstance(exc, ActivityError) and exc.cause else exc
-        return _execution_error(cause, value_type=getattr(evaluator, _EVALUATOR_VALUE_TYPE_ATTR))
+        return _execution_error(cause, pass_fail=getattr(evaluator, _PASS_FAIL_ATTR))
 
 
-def _execution_error(
-    exc: BaseException, *, value_type: Literal["pass_fail"] | None
-) -> EvaluatorResult:
+def _execution_error(exc: BaseException, *, pass_fail: bool) -> EvaluatorResult:
     error_type = type(exc).__name__
     if isinstance(exc, ApplicationError):
         error_type = exc.type or error_type
@@ -163,7 +161,7 @@ def _execution_error(
         message = str(exc).strip()
     return EvaluatorResult(
         status="error",
-        value_type=value_type,
+        pass_fail=pass_fail,
         error_kind="execution",
         reasoning=f"{error_type}: {message}" if message else error_type,
     )

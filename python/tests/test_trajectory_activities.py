@@ -18,7 +18,11 @@ from temporal_agent_kit.agent_protocol import (
     TurnStarted,
 )
 from temporal_agent_kit.subagent_activities import SubagentActivities
-from temporal_agent_kit.trajectory_activities import AgentTurn, TrajectoryActivities
+from temporal_agent_kit.trajectory_activities import (
+    AgentTurn,
+    CapturedTrajectory,
+    TrajectoryActivities,
+)
 from temporalio import activity, workflow
 from temporalio.client import WorkflowFailureError, WorkflowHandle
 from temporalio.common import RetryPolicy
@@ -41,7 +45,7 @@ from tests.conformance.scripted_agent import ScriptedAgent
 @workflow.defn
 class CaptureTrajectory:
     @workflow.run
-    async def run(self, agent_turn: AgentTurn) -> list[AgentEvent]:
+    async def run(self, agent_turn: AgentTurn) -> CapturedTrajectory:
         return await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             agent_turn,
@@ -91,10 +95,12 @@ async def test_capture_returns_native_events_through_the_requested_turn(worker):
     turn = AgentTurn(
         workflow_id=handle.id, run_id=handle.result_run_id, turn_number=target.turn_number
     )
-    events = await client.execute_workflow(
+    captured = await client.execute_workflow(
         CaptureTrajectory.run, turn, id="archive", task_queue="trajectory-tests"
     )
 
+    assert captured.turn_id == target.turn_id
+    events = captured.events
     assert {event.turn_id for event in events} == {"", earlier.turn_id, target.turn_id}
     assert isinstance(events[-1].event, TurnEnded)
     assert events[-1].turn_id == target.turn_id
@@ -124,12 +130,11 @@ async def test_capture_reads_closed_run_after_workflow_id_is_reused(worker):
     await _wait_for_completed_turn(agent, newer.turn_number)
     assert newer.turn_number == accepted.turn_number
 
-    events = await client.execute_workflow(
+    captured = await client.execute_workflow(
         CaptureTrajectory.run, turn, id="historical-capture", task_queue="trajectory-tests"
     )
-    assert isinstance(events[-1].event, TurnEnded)
-    assert events[-1].turn_id == accepted.turn_id
-    assert AgentEvents(events).for_turn(accepted.turn_id).reply_text == "Original run."
+    assert captured.turn_id == accepted.turn_id
+    assert AgentEvents(captured.events).for_turn(captured.turn_id).reply_text == "Original run."
 
 
 async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(worker):
@@ -173,12 +178,13 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
     )
     await _wait_for_completed_turn(agent, accepted.turn_number)
     await handle.terminate()
-    merged = await client.execute_workflow(
+    captured = await client.execute_workflow(
         CaptureTrajectory.run, turn, id="merged-capture", task_queue="trajectory-tests"
     )
 
-    events = AgentEvents(merged)
-    turn_events = EvaluatorInput(turn_id=accepted.turn_id, events=events).turn_events
+    assert captured.turn_id == accepted.turn_id
+    events = AgentEvents(captured.events)
+    turn_events = EvaluatorInput(turn_id=captured.turn_id, events=events).turn_events
     assert events.missing_subagent_turns == ()
     assert turn_events.missing_subagent_turns == ()
     source = turn_events.source_events
@@ -250,8 +256,9 @@ async def test_capture_exposes_incomplete_child_turn(worker, monkeypatch, unavai
     )
     captured = await TrajectoryActivities(worker).capture_trajectory(turn)
 
-    assert captured[-1] == parent_end
-    evaluation = EvaluatorInput(turn_id=parent_start.turn_id, events=AgentEvents(captured))
+    assert captured.turn_id == parent_start.turn_id
+    assert captured.events[-1] == parent_end
+    evaluation = EvaluatorInput(turn_id=captured.turn_id, events=AgentEvents(captured.events))
     assert evaluation.events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
     assert evaluation.turn_events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
 
@@ -306,7 +313,8 @@ async def test_capture_retries_after_a_transient_stream_read_error(
     )
 
     assert poll_attempts == {1, 2}
-    events = AgentEvents(captured)
+    assert captured.turn_id == accepted.turn_id
+    events = AgentEvents(captured.events)
     assert events.source_events.reply_text == "Parent reply."
     assert events.for_agent(child.subagent_id).reply_text == "Child reply."
 

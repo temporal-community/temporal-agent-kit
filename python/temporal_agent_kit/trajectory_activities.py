@@ -22,7 +22,7 @@ from temporal_agent_kit.agent_protocol import (
 from temporal_agent_kit.stream_merge import merge_stream, select_replay
 from temporal_agent_kit.stream_merge.cursor import Cursor
 
-__all__ = ["CAPTURE_TRAJECTORY_ACTIVITY", "AgentTurn", "TrajectoryActivities"]
+__all__ = ["CAPTURE_TRAJECTORY_ACTIVITY", "AgentTurn", "CapturedTrajectory", "TrajectoryActivities"]
 
 CAPTURE_TRAJECTORY_ACTIVITY = "agentkit.eval.capture_trajectory"
 
@@ -37,6 +37,13 @@ class AgentTurn(BaseModel):
     turn_number: int = Field(ge=1)
 
 
+class CapturedTrajectory(BaseModel):
+    """The selected source turn's ID and retained events through its end."""
+
+    turn_id: str
+    events: list[AgentEvent]
+
+
 class TrajectoryActivities:
     """Bind trajectory capture to the Temporal client that reads the source stream."""
 
@@ -44,7 +51,7 @@ class TrajectoryActivities:
         self._client = client
 
     @activity.defn(name=CAPTURE_TRAJECTORY_ACTIVITY)
-    async def capture_trajectory(self, agent_turn: AgentTurn) -> list[AgentEvent]:
+    async def capture_trajectory(self, agent_turn: AgentTurn) -> CapturedTrajectory:
         """Read retained agent and subagent events through a completed turn."""
         handle = self._client.get_workflow_handle(agent_turn.workflow_id, run_id=agent_turn.run_id)
         status = await handle.query(AGENT_STATUS_QUERY, result_type=AgentStatus)
@@ -119,6 +126,7 @@ class TrajectoryActivities:
             for item in events
             if item.agent_id != parent_id or item.turn_number <= target_end.turn_number
         ]
+        trajectory = CapturedTrajectory(turn_id=target_end.turn_id, events=captured)
         # Retry a failed child read while an attempt remains, then keep the available evidence.
         info = activity.info() if activity.in_activity() else None
         if (
@@ -126,7 +134,7 @@ class TrajectoryActivities:
             or info.retry_policy is None
             or info.attempt >= info.retry_policy.maximum_attempts
         ):
-            return captured
+            return trajectory
         unavailable = {
             item.event.subagent_id
             for item in captured
@@ -140,4 +148,4 @@ class TrajectoryActivities:
                         f"{agent_id!r} turn {child_turn}",
                         type="IncompleteTrajectory",
                     )
-        return captured
+        return trajectory

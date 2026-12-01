@@ -94,15 +94,17 @@ def _suite_run(
     suite: type, evaluators: dict[str, Evaluator]
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
-        events = await workflow.execute_activity_method(
+        trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             source,
             start_to_close_timeout=timedelta(minutes=2),
             retry_policy=_RETRY,
         )
-        turn_id = events[-1].turn_id
         outcomes = await asyncio.gather(
-            *(_run_evaluator(evaluator, events, turn_id) for evaluator in evaluators.values())
+            *(
+                _run_evaluator(evaluator, trajectory.events, trajectory.turn_id)
+                for evaluator in evaluators.values()
+            )
         )
         return EvalSuiteResult(
             source=source,

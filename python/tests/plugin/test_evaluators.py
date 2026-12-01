@@ -50,7 +50,10 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit.ai_sdks.openai_agents import OpenAIAgentsPlugin
     from temporal_agent_kit.plugin import AgentKitPlugin
-    from temporal_agent_kit.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
+    from temporal_agent_kit.trajectory_activities import (
+        CAPTURE_TRAJECTORY_ACTIVITY,
+        CapturedTrajectory,
+    )
     from temporal_agent_kit.utils.large_payload import LocalFileStorageDriver
     from tests.conformance.script import (
         ModelStep,
@@ -548,6 +551,9 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     ]
     activity_results = {event.scheduled_event_id: event.result for event in completed_activities}
     [capture_payload] = activity_results[capture_id].payloads
+    [captured] = await client.data_converter.decode([capture_payload], [CapturedTrajectory])
+    assert captured.turn_id == clean.turn_id
+    assert AgentEvents(captured.events).for_turn(failed.turn_id).reply_text == source_text
 
     evaluator_inputs = [
         event.input.payloads
@@ -558,6 +564,8 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     trajectory_payloads = [capture_payload]
     for events_payload, turn_id_payload in evaluator_inputs:
         assert await client.data_converter.decode([turn_id_payload], [str]) == [clean.turn_id]
+        [events] = await client.data_converter.decode([events_payload], [list[AgentEvent]])
+        assert events == captured.events
         trajectory_payloads.append(events_payload)
     for payload in trajectory_payloads:
         if offloaded:
@@ -568,8 +576,6 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         else:
             assert not payload.external_payloads
             assert payload.ByteSize() < threshold
-        [events] = await client.data_converter.decode([payload], [list[AgentEvent]])
-        assert AgentEvents(events).for_turn(failed.turn_id).reply_text == source_text
     for event_id, result in activity_results.items():
         if event_id != capture_id:
             [score_payload] = result.payloads

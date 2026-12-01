@@ -9,12 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import aclosing
 from datetime import timedelta
-from typing import TypeVar
 
 from temporalio.client import Client
-from temporalio.common import RawValue
 from temporalio.contrib.workflow_streams import (
     WorkflowStreamClient,
     WorkflowStreamItem,
@@ -29,7 +26,6 @@ from temporal_agent_kit.agent_protocol import (
 # subscribe() poll cadence — matches the legacy single-stream client (agent_client.py); keeps the
 # merged stream snappy without hammering the workflow when items arrive faster than a poll.
 _POLL_COOLDOWN = timedelta(milliseconds=10)
-_StreamValue = TypeVar("_StreamValue")
 
 _log = logging.getLogger(__name__)
 
@@ -95,27 +91,19 @@ class Cursor:
         skip_until_turn_id: str | None = None,
         run_id: str | None = None,
     ) -> Cursor:
-        """Open a subscription from ``from_offset``, optionally pinned to ``run_id``."""
+        """Open a subscription from ``from_offset``, optionally starting on ``run_id``."""
         stream = (
             WorkflowStreamClient.create(client, workflow_id)
             if run_id is None
-            else WorkflowStreamClient(client.get_workflow_handle(workflow_id, run_id=run_id))
-        )
-
-        def subscribe(
-            result_type: type[_StreamValue],
-        ) -> AsyncIterator[WorkflowStreamItem[_StreamValue]]:
-            return stream.subscribe(
-                topics=[TURN_EVENTS_TOPIC],
-                from_offset=from_offset,
-                result_type=result_type,
-                poll_cooldown=_POLL_COOLDOWN,
+            else WorkflowStreamClient(
+                client.get_workflow_handle(workflow_id, run_id=run_id), client=client
             )
-
-        events = (
-            subscribe(AgentEvent)
-            if run_id is None
-            else cls._decode_pinned(client, subscribe(RawValue))
+        )
+        events = stream.subscribe(
+            topics=[TURN_EVENTS_TOPIC],
+            from_offset=from_offset,
+            result_type=AgentEvent,
+            poll_cooldown=_POLL_COOLDOWN,
         )
         return cls(
             workflow_id=workflow_id,
@@ -124,21 +112,6 @@ class Cursor:
             events=events,
             skip_until_turn_id=skip_until_turn_id,
         )
-
-    @staticmethod
-    async def _decode_pinned(
-        client: Client, events: AsyncIterator[WorkflowStreamItem[RawValue]]
-    ) -> AsyncIterator[WorkflowStreamItem[AgentEvent]]:
-        # Supplying a client to the stream enables Continue-As-New following. Decode the
-        # items with its configured converter while the stream itself stays on this run.
-        converter = client.data_converter.payload_converter
-        async with aclosing(events) as items:
-            async for item in items:
-                yield WorkflowStreamItem(
-                    topic=item.topic,
-                    data=converter.from_payload(item.data.payload, AgentEvent),
-                    offset=item.offset,
-                )
 
     async def pull(self) -> None:
         """Advance the stream until :attr:`head` holds the next emittable event (or exhaust it).

@@ -480,8 +480,8 @@ async def merge_stream(
     later ``subagent_reply_received`` is released by the unmounted-stuck give-up; subagents dispatched
     at/after the offset mount and bracket-merge normally. ``select`` decides the order of
     genuinely-concurrent events; ``should_stop`` ends the run after a chosen terminal event. Always
-    honors per-stream offset order and both brackets. ``root_run_id`` pins the root stream to one
-    run of a reused workflow ID. Subagent workflow IDs are unique per parent run, so they need none.
+    honors per-stream offset order and both brackets. ``root_run_id`` selects the initial root run
+    when a workflow ID is reused. Subagent workflow IDs are unique per parent run.
 
     A subagent stream that can't be read (an over-subscribed workflow, a closed run whose history
     has expired) or stalls is given up on — its close gate released so the parent flows, and a

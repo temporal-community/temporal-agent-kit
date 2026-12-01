@@ -54,6 +54,9 @@ for the selected source turn in the specified run, even if the Workflow ID was r
 Active and future turns fail with `TurnNotCompleted`. Missing source turn boundaries
 fail capture with `IncompleteTrajectory`.
 
+Eval capture assumes the source agent runs without Continue-As-New. When an agent uses
+Continue-As-New, the SDK can follow its stream into the successor run.
+
 Each evaluator decides what evidence it needs.
 
 - **Missing reply.** A completed turn can end with a handler error and produce no reply.
@@ -72,9 +75,6 @@ the requested turn, including nested subagent events merged between its start an
 selects the source agent across the capture. To select another agent in the capture, use
 `evaluation.events.for_agent(subagent_id)`.
 See the [OpenAI Hello evaluators](../../python/examples/openai_hello/evaluators.py).
-
-If your agent uses Continue-As-New, carry its `WorkflowStreamState` and turn numbering into
-the successor run to evaluate earlier turns using that run's ID.
 
 An evaluator can return `skipped` or `error` with a reason. The Kit sets
 `error_kind="reported"` when an evaluator returns an error. If an evaluator raises,

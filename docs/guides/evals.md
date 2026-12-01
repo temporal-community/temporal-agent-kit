@@ -17,12 +17,13 @@ evaluator with the signature `(EvaluatorInput) -> EvaluatorResult`.
   Use it to call a model or service directly.
 
 Both decorators accept `name=` to override the function name used as the suite result key.
-An Activity evaluator uses that name under `agentkit.eval.` and exposes its Activity body
+An Activity evaluator uses the same name as its Activity type and exposes its Activity body
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
 Group evaluators into a suite with `@agent.eval_suite_defn`. Register the suite in the
 worker's `workflows` list and pass its evaluators to `AgentKitPlugin` on the client.
-This registers the capture Activity and any Activity-backed evaluators.
+This registers the capture Activity and any Activity-backed evaluators. Their names must
+be unique among the Activities on that Worker.
 
 ```python
 from temporal_agent_kit import agent

@@ -312,9 +312,7 @@ def test_plugin_rejects_distinct_evaluators_with_the_same_activity_name():
     async def other_check(evaluation: EvaluatorInput) -> EvaluatorResult:
         return EvaluatorResult(status="completed", value=0)
 
-    with pytest.raises(
-        ValueError, match=r"duplicate evaluator Activity 'agentkit\.eval\.count_failed_tools'"
-    ):
+    with pytest.raises(ValueError, match="duplicate evaluator Activity 'count_failed_tools'"):
         AgentKitPlugin(evaluators=[count_failed_tools, other_check])
 
 
@@ -538,7 +536,8 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         if event.HasField("activity_task_scheduled_event_attributes")
     }
     names = [event.activity_type.name for event in scheduled.values()]
-    assert names.count("agentkit.eval.prior_tool_errors") == 2
+    assert "count_failed_tools" in names
+    assert names.count("prior_tool_errors") == 2
     [capture_id] = [
         event_id
         for event_id, event in scheduled.items()

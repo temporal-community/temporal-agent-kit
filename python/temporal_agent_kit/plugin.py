@@ -63,10 +63,7 @@ from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
 from temporal_agent_kit.evaluators import _EVALUATOR_ATTR
-from temporal_agent_kit.trajectory_activities import (
-    CAPTURE_TRAJECTORY_ACTIVITY,
-    TrajectoryActivities,
-)
+from temporal_agent_kit.trajectory_activities import TrajectoryActivities
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
@@ -147,7 +144,7 @@ def _evaluator_activities(evaluators: Sequence[Evaluator]) -> list[Callable[...,
         if body is None:
             continue
         name = _activity_name(body)
-        if name is None or name == CAPTURE_TRAJECTORY_ACTIVITY:
+        if name is None:
             raise ValueError(f"invalid evaluator Activity name {name!r}")
         if bindings.setdefault(name, body) is not body:
             raise ValueError(f"duplicate evaluator Activity {name!r}")
@@ -196,7 +193,8 @@ class AgentKitPlugin(SimplePlugin):
             them on every worker of the agents' task queues: a mount runs its operations, and
             the console reads its files, on the workflow's task queue.
         evaluators: The evaluators used by the worker's eval suites. Pass each suite's full
-            evaluator list. Inline evaluators run in the Workflow.
+            evaluator list. Inline evaluators run in the Workflow. Activity evaluators must
+            have names unique across the worker's Activities.
         large_payload_offload: Where the data converter offloads oversized payloads —
             large tool results routinely exceed Temporal's ~2 MB
             limit. Defaults to :func:`~temporal_agent_kit.utils.large_payload.local_payload_storage`,
@@ -220,10 +218,10 @@ class AgentKitPlugin(SimplePlugin):
     ) -> None:
         # Validate registrations at plugin construction so errors point to the caller.
         self._has_evaluators = bool(evaluators)
+        self._eval_activities = _evaluator_activities(evaluators)
         self._worker_activities: list[Callable[..., Any]] = [
             *_tool_activities(tools),
             *_filesystem_activities(filesystems),
-            *_evaluator_activities(evaluators),
         ]
 
         def data_converter(converter: DataConverter | None) -> DataConverter:
@@ -251,10 +249,24 @@ class AgentKitPlugin(SimplePlugin):
             SubagentActivities,
         )
 
-        added: list[Callable[..., Any]] = [SubagentActivities(client).run_subagent_turn]
+        activities = _merge_activities(
+            config.get("activities"), [SubagentActivities(client).run_subagent_turn]
+        )
         if self._has_evaluators:
-            added.append(TrajectoryActivities(client).capture_trajectory)
-        config["activities"] = _merge_activities(config.get("activities"), added)
+            registered = {_activity_name(fn): fn for fn in activities}
+            for fn in (
+                TrajectoryActivities(client).capture_trajectory,
+                *self._eval_activities,
+            ):
+                name = _activity_name(fn)
+                existing = registered.get(name)
+                if existing is fn:
+                    continue
+                if existing is not None:
+                    raise ValueError(f"duplicate Activity name {name!r} in AgentKitPlugin")
+                registered[name] = fn
+                activities.append(fn)
+        config["activities"] = activities
         return config
 
     def _append_activities(

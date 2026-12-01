@@ -103,7 +103,7 @@ def activity_evaluator_defn(
     """Return a Workflow dispatcher with the registered Activity body on `.activity`.
 
     The evaluator name defaults to the function name. Pass `name` to override the
-    result key and the suffix of the Activity type.
+    result key and the Activity type.
     """
     return _define_evaluator(fn, kind="activity", name=name)
 
@@ -156,7 +156,7 @@ def _define_evaluator(
 
         decorated = evaluate
         if kind == "activity":
-            @activity.defn(name=f"agentkit.eval.{evaluator_name}")
+            @activity.defn(name=evaluator_name)
             async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
                 return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
 

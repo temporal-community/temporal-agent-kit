@@ -39,34 +39,38 @@ plugin = AgentKitPlugin(evaluators=HelloEvals.evaluators)
 
 The caller selects the suite by starting `HelloEvals.run`. To host several suites on one
 worker, pass their combined evaluator lists to the plugin. A suite can evaluate turns from
-several agent types. Pass an `AgentTurn` containing
-the source `workflow_id`, `run_id`, and `turn_number`. Capture reads the specified run
-even if the Workflow ID has been reused. If the turn hasn't completed, capture fails with
-`TurnNotCompleted` before reading the stream. The Kit captures the retained events through that turn
-once, runs the suite's evaluators, and returns an `EvalSuiteResult` with the outcome
-of each evaluator keyed by name. When External Storage is configured, the Temporal SDK applies
-the configured size threshold and driver selection to the trajectory and
-scores. Payloads below the threshold stay inline in Workflow history. For offloaded
+several agent types. Pass an `AgentTurn` containing the source `workflow_id`, `run_id`, and
+`turn_number`. The Kit captures the retained events once, runs the evaluators, and returns
+an `EvalSuiteResult` keyed by evaluator name. When External Storage is configured, the
+Temporal SDK applies its size threshold and driver selection to the trajectory and scores.
+Payloads below the threshold stay inline in Workflow history. For offloaded
 payloads, history contains a native claim check and the SDK retrieves the data.
-The capture ends at the requested turn's `TurnEnded` marker. The evaluator input carries the
-native `turn_id`, and `evaluation.events` exposes the full capture, including earlier turns.
-The merger uses dispatch and reply events to keep child turns in order, including nested subagents.
-The capture Activity retries a source read that ends before the retained offset and fails
-if it cannot establish the selected source turn's start and end. If only subagent events
-are missing, the suite runs on the available evidence after any capture retries.
 
-Use `evaluation.turn_events` for the requested turn, including the subagent events merged
-between its start and end. Use `evaluation.turn_events.source_events` for the events emitted
-by the agent whose turn you selected, or `evaluation.events.source_events` for that agent's
-events across the capture. To select another agent in the capture, use
+### Evaluator contract
+
+The suite runs evaluators only after capture finds both `TurnStarted` and `TurnEnded`
+for the selected source turn in the specified run, even if the Workflow ID was reused.
+Active and future turns fail with `TurnNotCompleted`. Missing source turn boundaries
+fail capture with `IncompleteTrajectory`.
+
+Each evaluator decides what evidence it needs.
+
+- **Missing reply.** A completed turn can end with a handler error and produce no reply.
+  The context judge returns `skipped` when it has no reply to assess. A reply-delivery
+  check can score the same turn as a failure.
+- **Missing subagent evidence.** The suite runs with the available events after any capture
+  retries. Check `evaluation.turn_events.missing_subagent_turns` before filtering to identify
+  missing child IDs and turn numbers. Use `evaluation.events.missing_subagent_turns` for the
+  full capture. An evaluator that needs missing child events can return `error` with that
+  reason. Source-only evaluators can still score.
+
+The input carries the selected turn's native `turn_id`. Use `evaluation.turn_events` for
+the requested turn, including nested subagent events merged between its start and end.
+`evaluation.turn_events.source_events` selects the source agent's events in that turn.
+`evaluation.events` includes retained earlier turns, and `evaluation.events.source_events`
+selects the source agent across the capture. To select another agent in the capture, use
 `evaluation.events.for_agent(subagent_id)`.
 See the [OpenAI Hello evaluators](../../python/examples/openai_hello/evaluators.py).
-
-Before filtering events, use `evaluation.turn_events.missing_subagent_turns` to check for
-missing child evidence in the selected turn, or `evaluation.events.missing_subagent_turns`
-to check the full capture. Each entry identifies a subagent and its own turn number when
-its turn start or end is missing. An evaluator that needs those events can return an error
-with that reason. Evaluators that only need source events can still score.
 
 If your agent uses Continue-As-New, carry its `WorkflowStreamState` and turn numbering into
 the successor run to evaluate earlier turns using that run's ID.

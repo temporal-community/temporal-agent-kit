@@ -11,8 +11,6 @@
 [Demo video](https://www.youtube.com/watch?v=z3L41NvF6wE) ·
 [Releases](https://github.com/temporal-community/temporal-agent-kit/releases)
 
-[Watch the high-level Temporal Agent Kit Explainer](https://github.com/user-attachments/assets/18a34eb2-fc6d-446d-9507-7fe4c870492f)
-
 An agent is a Temporal workflow. Agent Kit gives it typed messages, tools, streaming, and
 human interaction so you can focus on the agent's behavior.
 
@@ -51,7 +49,7 @@ class ChatAgent:
     async def ask(self, message: TextMessage) -> TextReply:
         """Chat with the assistant."""
         result = Runner.run_streamed(
-            Agent(name="Assistant", instructions="Answer briefly.", model="gpt-5.1"),
+            Agent(name="Assistant", instructions="Answer briefly.", model="gpt-6-sol"),
             input=[*self.history, {"role": "user", "content": message.text}],
             context=self.runner,
         )
@@ -79,7 +77,7 @@ export const ChatAgent = defineAgent({
       async ask({ text }) {
         const result = await runStreamed(
           runner,
-          new Agent({ name: "Assistant", instructions: "Answer briefly.", model: "gpt-5.1" }),
+          new Agent({ name: "Assistant", instructions: "Answer briefly.", model: "gpt-6-sol" }),
           [...history, { role: "user", content: text }],
           { defaultModelParams: { startToCloseTimeout: "2 minutes", heartbeatTimeout: "30 seconds" } },
         );
@@ -116,7 +114,7 @@ To add the SDK to an existing project:
 
 ```bash
 # Python
-uv add 'temporal-agent-kit[ui]==0.12.1'
+uv add 'temporal-agent-kit[ui]==0.13.0'
 
 # TypeScript
 npm install --save-exact @temporalio/agent-kit@0.6.1 @temporalio/agent-kit-worker@0.6.1

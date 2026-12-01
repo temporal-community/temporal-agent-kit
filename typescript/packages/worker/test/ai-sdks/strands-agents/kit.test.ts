@@ -79,14 +79,16 @@ describe("StrandsStreamObserver", () => {
       ]),
     );
 
+    const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model: "claude" },
-      { type: "thought_summary", delta: { text: "Thinking" } },
-      { type: "thought_summary", delta: { signature: "sig" } },
-      { type: "reply_delta", text: "Hello" },
-      { type: "reply_delta", text: ", world" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      { type: "thought_summary", model_interaction_id: mi, delta: { text: "Thinking" } },
+      { type: "thought_summary", model_interaction_id: mi, delta: { signature: "sig" } },
+      { type: "reply_delta", model_interaction_id: mi, text: "Hello" },
+      { type: "reply_delta", model_interaction_id: mi, text: ", world" },
       {
         type: "model_interaction_ended",
+        model_interaction_id: mi,
         model: "claude",
         usage: {
           input_tokens: 12,
@@ -151,10 +153,11 @@ describe("StrandsStreamObserver", () => {
       observeStream(new StrandsStreamObserver(CONTEXT, { model: "claude", openPublisher }), failing()),
       /provider down/,
     );
+    const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model: "claude" },
-      { type: "reply_delta", text: "Hel" },
-      { type: "model_interaction_ended", model: "claude", usage: null },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
+      { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null },
     ]);
   });
 

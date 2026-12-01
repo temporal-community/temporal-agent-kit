@@ -46,7 +46,7 @@ function longTranscript(turns: number, tail = 400): AgentSseFrame[] {
     out.push(frame("message_accepted", { type: "message_accepted", ...m(), handler, payload: { text: firstMessages[n % firstMessages.length] }, disposition: "opened" }));
     out.push(frame("turn_started", { type: "turn_started", ...m() }));
     out.push(frame("message_handler_start", { type: "message_handler_start", ...m() }));
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", ...m(), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
     if (n % 50 === 0) {
       const tool = { tool_id: `tool-scale-${n}`, tool_name: "write_session_note", tool_input: { title: `Note ${n}` } };
       out.push(frame("tool_requested", { type: "tool_requested", ...m(), ...tool }));
@@ -54,14 +54,14 @@ function longTranscript(turns: number, tail = 400): AgentSseFrame[] {
     }
     const output = structured ? { records: [{ name: "Ana Souza", email: "ana@example.com", turn: n }], skipped: [] } : { text: prose(n) };
     const text = structured ? JSON.stringify(output, null, 2) : prose(n);
-    out.push(frame("reply_delta", { type: "reply_delta", ...m(), text }));
+    out.push(frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...m(), text }));
     if (n === turns && tail > 0) {
       for (let i = 0; i < tail; i += 1) {
-        out.push(frame("reply_delta", { type: "reply_delta", ...m(), text: ` still streaming ${i}.` }));
+        out.push(frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...m(), text: ` still streaming ${i}.` }));
       }
       break;
     }
-    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...m(), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
+    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
     out.push(frame("message_handler_end", { type: "message_handler_end", ...m(), output }));
     out.push(frame("turn_end", { type: "turn_end", ...m() }));
   }
@@ -101,16 +101,16 @@ function denseTurns(rounds: number): AgentSseFrame[] {
   const small = (n: number) => {
     out.push(frame("message_accepted", { type: "message_accepted", ...m(n), handler: "ask", payload: { text: firstMessages[n % firstMessages.length] }, disposition: "opened" }));
     out.push(frame("turn_started", { type: "turn_started", ...m(n) }));
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", ...m(n), model: "gpt-5.4-mini" }));
-    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...m(n, 2), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(n), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(n, 2), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
     out.push(frame("turn_end", { type: "turn_end", ...m(n) }));
   };
   small(1);
   out.push(frame("message_accepted", { type: "message_accepted", ...m(2), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }));
   out.push(frame("turn_started", { type: "turn_started", ...m(2) }));
   for (let r = 0; r < rounds; r += 1) {
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", ...m(2, 0.02), model: "gpt-5.4-mini" }));
-    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...m(2, 0.3), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(2, 0.02), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(2, 0.3), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }));
     const ids = [0, 1, 2].map((k) => ({ tool_id: `dense-${r}-${k}`, tool_name: toolNames[(r + k) % toolNames.length] }));
     for (const tool of ids) out.push(frame("tool_start", { type: "tool_start", ...m(2, 0.01), ...tool, tool_input: {} }));
     if (r === rounds - 1) break;
@@ -215,7 +215,7 @@ function approvalsScenario(count: number): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...meta(1, 1), handler: "ask", payload: { text: firstMessages[0] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...meta(1, 1) }),
-    frame("reply_delta", { type: "reply_delta", ...meta(1, 2), text: prose(1) }),
+    frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...meta(1, 2), text: prose(1) }),
     frame("message_handler_end", { type: "message_handler_end", ...meta(1, 3), output: { text: prose(1) } }),
     frame("turn_end", { type: "turn_end", ...meta(1, 3) }),
     frame("message_accepted", { type: "message_accepted", ...meta(2, 4), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }),
@@ -363,16 +363,16 @@ function replyScenario(stage: string): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(1, -40), handler: "ask", payload: { text: firstMessages[0] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(1, -40) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(1, -40), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(1, -40), model: "gpt-5.4-mini" }),
     frame("tool_start", { type: "tool_start", ...at(1, -39), tool_id: "t-0", tool_name: "search_docs", tool_input: { q: "local activity" } }),
     frame("tool_end", { type: "tool_end", ...at(1, -38), tool_id: "t-0", tool_name: "search_docs", tool_output: "3 hits" }),
-    frame("reply_delta", { type: "reply_delta", ...at(1, -36), text: prose(1) }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(1, -35.8), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }),
+    frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(1, -36), text: prose(1) }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1, -35.8), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }),
     frame("message_handler_end", { type: "message_handler_end", ...at(1, -35.8), output: { text: prose(1) } }),
     frame("turn_end", { type: "turn_end", ...at(1, -35.8) }),
     frame("message_accepted", { type: "message_accepted", ...at(2, 0), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(2, 0) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(2, 0.2), model: "gpt-5.4-mini" })
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 0.2), model: "gpt-5.4-mini" })
   ];
   const tools = stage === "tools50" ? 50 : stage === "thinking" ? 0 : 3;
   for (let i = 0; i < tools; i += 1) {
@@ -396,11 +396,11 @@ function replyScenario(stage: string): MockScenario {
     frames.push(frame("callback_requested", { type: "callback_requested", ...at(2, 2), ...tool, output_schema: { type: "string" } }));
   }
   if (["replying", "settled", "tools50"].includes(stage)) {
-    frames.push(frame("model_interaction_started", { type: "model_interaction_started", ...at(2, 11), model: "gpt-5.4-mini" }));
-    frames.push(frame("reply_delta", { type: "reply_delta", ...at(2, 12), text: prose(2).slice(0, 180) }));
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 11), model: "gpt-5.4-mini" }));
+    frames.push(frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(2, 12), text: prose(2).slice(0, 180) }));
   }
   if (stage === "settled" || stage === "tools50") {
-    frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...at(2, 12.2), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
+    frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 12.2), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
     frames.push(frame("message_handler_end", { type: "message_handler_end", ...at(2, 12.2), output: { text: prose(2).slice(0, 180) } }));
     frames.push(frame("turn_end", { type: "turn_end", ...at(2, 12.2) }));
   }
@@ -438,9 +438,9 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
 
   const first = script("s-1", "board = read_trip_board()\nprint(board)");
   frames.push(
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(2, 0.1), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 0.1), model }),
     frame("tool_requested", { type: "tool_requested", ...at(2, 4.4), ...first }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(2, 4.7), model, usage: usage(2100, 600, 0, 64) })
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 4.7), model, usage: usage(2100, 600, 0, 64) })
   );
   gate(first, 4.7);
   const read = host("h-1", "read_trip_board", {});
@@ -453,9 +453,9 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
 
   const second = script("s-2", 'trip = open_trip({"description": "Paris, May"})\nflights = search_flights({"origin": "SFO", "destination": "CDG"})\nhotels = search_hotels({"city": "Paris", "nights": 4})');
   frames.push(
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(2, 5.5), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 5.5), model }),
     frame("tool_requested", { type: "tool_requested", ...at(2, 12.9), ...second }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(2, 13.0), model, usage: usage(3100, 590, 0, 62) })
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 13.0), model, usage: usage(3100, 590, 0, 62) })
   );
   gate(second, 13.0);
   const open = host("h-2", "open_trip", { description: "Paris, May, 4 nights, under $3k" });
@@ -485,9 +485,9 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
   gate(hotels, 15.3, "deny");
   frames.push(
     frame("tool_error", { type: "tool_error", ...at(2, 15.8), ...second, message: "Script raised FlightSearchTimeout" }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(2, 16), model }),
-    frame("reply_delta", { type: "reply_delta", ...at(2, 17), text: "Flight search timed out and the hotel booking was denied, so nothing is booked yet." }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(2, 17.2), model, usage: usage(3300, 120, 0, 0) }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 16), model }),
+    frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(2, 17), text: "Flight search timed out and the hotel booking was denied, so nothing is booked yet." }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 17.2), model, usage: usage(3300, 120, 0, 0) }),
     frame("message_handler_end", { type: "message_handler_end", ...at(2, 17.2), output: { text: "Flight search timed out and the hotel booking was denied, so nothing is booked yet." } }),
     frame("turn_end", { type: "turn_end", ...at(2, 17.2) })
   );
@@ -747,10 +747,10 @@ function sessionsWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...m(0), handler: "ask", payload: { text: token }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...m(0.1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...m(0.2), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.2), model }),
     frame("tool_start", { type: "tool_start", ...m(1.4), ...tool, tool_input: { customer: "نور الهدى عبد الرحمن", 顧客: "王秀英", who: "👩🏽‍💻🧑‍🤝‍🧑 Priya", note: "<script>alert(1)</script> **bold**", token } }),
     frame("tool_error", { type: "tool_error", ...m(3_725), ...tool, message: `UpstreamTimeout ${token}` }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...m(3_726), model, usage: usage(9_876_543_210, 1_234_567_890, 456_789_012, 8_765_432_109) }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(3_726), model, usage: usage(9_876_543_210, 1_234_567_890, 456_789_012, 8_765_432_109) }),
     frame("turn_end", { type: "turn_end", ...m(3_727) })
   ];
   return { agents: worstAgents, sessions, frames, instantFrames: frames.length };
@@ -913,8 +913,8 @@ function steeringScenario(): MockScenario {
     frame("message_accepted", { type: "message_accepted", ...ask(1), handler: "ask", payload: { text: "Find me flights from SFO to Paris in May" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...ask(1) }),
     frame("message_handler_start", { type: "message_handler_start", ...ask(1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...ask(1.2), model }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...ask(2.4), model, usage: usage(1600, 80, 0, 0, 60) }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...ask(1.2), model }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...ask(2.4), model, usage: usage(1600, 80, 0, 0, 60) }),
     frame("tool_requested", { type: "tool_requested", ...ask(2.4), ...search }),
     frame("tool_start", { type: "tool_start", ...ask(2.5), ...search }),
     frame("message_accepted", { type: "message_accepted", ...steer("msg-steer-1", 3), handler: "steer", payload: { text: "Morning departures only" }, disposition: "joined" }),
@@ -923,13 +923,13 @@ function steeringScenario(): MockScenario {
     frame("message_handler_end", { type: "message_handler_end", ...steer("msg-steer-1", 3), output: { text: "Noted, passing that on." } }),
     frame("tool_end", { type: "tool_end", ...ask(4), ...search, tool_output: "3 nonstop flights, 11 with one stop" }),
     frame("steering_claimed", { type: "steering_claimed", ...ask(4), steering_ids: ["steering-1"], tool_id: search.tool_id }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...ask(4.1), model }),
-    frame("reply_delta", { type: "reply_delta", ...ask(5), text: reply }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...ask(4.1), model }),
+    frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...ask(5), text: reply }),
     frame("message_accepted", { type: "message_accepted", ...steer("msg-steer-2", 5.2), handler: "steer", payload: { text: "Window seat, please" }, disposition: "joined" }),
     frame("message_handler_start", { type: "message_handler_start", ...steer("msg-steer-2", 5.2) }),
     frame("steering_enqueued", { type: "steering_enqueued", ...steer("msg-steer-2", 5.2), steering_id: "steering-2", text: "Window seat, please" }),
     frame("message_handler_end", { type: "message_handler_end", ...steer("msg-steer-2", 5.2), output: { text: "Noted, passing that on." } }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...ask(5.6), model, usage: usage(2100, 140, 0, 1200) }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...ask(5.6), model, usage: usage(2100, 140, 0, 1200) }),
     frame("message_handler_end", { type: "message_handler_end", ...ask(5.6), output: { text: reply } }),
     frame("steering_dropped", { type: "steering_dropped", ...ask(5.6), message_id: null, steering_ids: ["steering-2"] }),
     frame("turn_end", { type: "turn_end", ...ask(5.6) })
@@ -950,7 +950,7 @@ function mixedScenario(approvals: number, callbacks: number): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...meta(1, 1), handler: "ask", payload: { text: firstMessages[0] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...meta(1, 1) }),
-    frame("reply_delta", { type: "reply_delta", ...meta(1, 2), text: prose(1) }),
+    frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...meta(1, 2), text: prose(1) }),
     frame("message_handler_end", { type: "message_handler_end", ...meta(1, 3), output: { text: prose(1) } }),
     frame("turn_end", { type: "turn_end", ...meta(1, 3) }),
     frame("message_accepted", { type: "message_accepted", ...meta(2, 4), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }),
@@ -1228,8 +1228,8 @@ function tokenScenario(unknown: boolean): MockScenario {
             : counts;
       const silent = unknown && c === 0 && (n === 3 || n === 5);
       const called = silent ? "relay-without-usage" : model;
-      frames.push(frame("model_interaction_started", { type: "model_interaction_started", ...m(0.2), model: called }));
-      frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...m(big ? 6 : c === 2 ? 0 : 1.5), model: called, usage: silent ? null : spent }));
+      frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.2), model: called }));
+      frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(big ? 6 : c === 2 ? 0 : 1.5), model: called, usage: silent ? null : spent }));
     }
     if (n % 25 === 0 || (unknown && n === 4)) {
       frames.push(frame("auto_approval_evaluation_ended", { type: "auto_approval_evaluation_ended", ...m(2), evaluation_id: `eval-${n}`, tool_id: `tool-eval-${n}`, tool_name: "write_session_note", evaluator: "jev_evaluator", verdict: "approve", reason: "Policy criteria passed", details: { model: "gemini-3.1-flash-lite", usage: { input_tokens: 2400, output_tokens: 90, total_tokens: 2490 } } }));
@@ -1269,8 +1269,8 @@ function usageScenario(variant: string): MockScenario | undefined {
     const k = n % shape.models.length;
     const model = shape.models[k]!;
     const f = shape.scale(k);
-    frames.push(frame("model_interaction_started", { type: "model_interaction_started", ...m(0.5), model }));
-    frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...m(2 + (n % 3)), model, usage: usage(Math.round((300 + ((n * 37) % 500)) * f), Math.round(60 * f), 0, 0) }));
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.5), model }));
+    frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(2 + (n % 3)), model, usage: usage(Math.round((300 + ((n * 37) % 500)) * f), Math.round(60 * f), 0, 0) }));
     if (shape.waits && n === 0) {
       const ask = { tool_id: "t-ask", tool_name: "ask_user", tool_input: { question: "Ship it?" } };
       const gate = { tool_id: "t-gate", tool_name: "deploy", tool_input: {} };
@@ -1352,8 +1352,8 @@ function timelineWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(0), handler: "ask", payload: { text: "Book flights for 10 people from Las Vegas to New York" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(0) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(0.1), model }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(8.1), model, usage: usage(2100, 600, 0, 64) }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(0.1), model }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(8.1), model, usage: usage(2100, 600, 0, 64) }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...at(8.2), ...host }),
     frame("auto_approval_evaluation_started", { type: "auto_approval_evaluation_started", ...at(8.2), tool_id: host.tool_id, tool_name: host.tool_name, evaluation_id: "eval-host", evaluator: "jev_evaluator" }),
     frame("auto_approval_evaluation_ended", { type: "auto_approval_evaluation_ended", ...at(8.2), tool_id: host.tool_id, tool_name: host.tool_name, evaluation_id: "eval-host", evaluator: "jev_evaluator", verdict: "escalate", reason: "jev: escalate", details: {} }),
@@ -1412,8 +1412,8 @@ function timelineGap(): MockScenario {
   const script = { tool_id: "s-1", tool_name: "monty_run_script", tool_input: {} };
   const late = { tool_id: "s-2", tool_name: "monty_run_script", tool_input: {} };
   const call = (start: number, seconds: number): AgentSseFrame[] => [
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(start), model }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(start + seconds), model, usage: usage(1800, 400, 0, 32) })
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(start), model }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(start + seconds), model, usage: usage(1800, 400, 0, 32) })
   ];
   const tool = (t: typeof script, start: number, seconds: number): AgentSseFrame[] => [
     frame("tool_start", { type: "tool_start", ...at(start), ...t }),
@@ -1500,8 +1500,8 @@ function logsWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(1), handler: "ask", payload: { text: "👩🏽‍💻 Priya: 王秀英 asked نور الهدى عبد الرحمن <script>alert(1)</script> **bold** # heading" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...at(1), model: "gpt-5.4-mini" }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", ...at(1, 2), model: "gpt-5.4-mini", usage: usage(2100, 600, 0, 64) }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(1), model: "gpt-5.4-mini" }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1, 2), model: "gpt-5.4-mini", usage: usage(2100, 600, 0, 64) }),
     frame("tool_requested", { type: "tool_requested", ...at(1), ...host }),
     frame("tool_start", { type: "tool_start", ...at(1), ...host }),
     ...call(1, tool("lw-c1", "search_flights"), "LAS → JFK: 12 fares"),
@@ -1556,8 +1556,8 @@ function logsWorst(): MockScenario {
     );
     for (let r = 0; r < 8; r += 1) {
       frames.push(
-        frame("model_interaction_started", { type: "model_interaction_started", ...at(n), model: "gpt-5.4-mini" }),
-        frame("model_interaction_ended", { type: "model_interaction_ended", ...at(n, 1.2), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }),
+        frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(n), model: "gpt-5.4-mini" }),
+        frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(n, 1.2), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }),
         ...call(n, tool(`lw-${n}-${r}`, toolNames[r % toolNames.length]!), "{}")
       );
     }
@@ -1608,10 +1608,10 @@ function subagentScenario(data: string): MockScenario {
     const out = [
       frame("message_accepted", { type: "message_accepted", ...at(), handler: "research", payload: { text: `Look into ${key}` }, disposition: "opened" }),
       frame("turn_started", { type: "turn_started", ...at() }),
-      frame("model_interaction_started", { type: "model_interaction_started", ...at(), model: "gpt-5.4-mini" })
+      frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini" })
     ];
     if (fate === "running") return out;
-    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", ...at(), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }));
+    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300) }));
     out.push(
       fate === "failed"
         ? frame("message_handler_error", { type: "message_handler_error", ...at(), message: "ValidationError: 1 validation error for ResearchReply\nsources\n  Field required" })
@@ -1678,12 +1678,12 @@ function subagentScenario(data: string): MockScenario {
   frames.push(
     frame("message_accepted", { type: "message_accepted", ...parent(), handler: "ask", payload: { text: "Fan this out to the research team." }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...parent() }),
-    frame("model_interaction_started", { type: "model_interaction_started", ...parent(), model: "gpt-5.4-mini" })
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...parent(), model: "gpt-5.4-mini" })
   );
   for (const spec of specs) dispatch(spec, rootId);
   /* Paced tail: the parent keeps streaming for a few seconds, then the late child's stream reads. */
   const tail: AgentSseFrame[] = late.length
-    ? [...Array.from({ length: 120 }, (_, i) => frame("reply_delta", { type: "reply_delta", ...parent(), text: i ? " …" : "Collecting replies" })), ...late]
+    ? [...Array.from({ length: 120 }, (_, i) => frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...parent(), text: i ? " …" : "Collecting replies" })), ...late]
     : [];
   frames.push(...tail);
   const sessions = [{ ...sessionList(1)[0]!, workflow_id: `agent-session-scale-subagents-${data}`, agent_workflow_type: "QaAgent", label: `Subagents ${data}`, execution_status: "RUNNING", closed: false }];
@@ -1704,8 +1704,8 @@ function run100k(settled = false): MockScenario {
     for (let r = 0; r < count; r += 1) {
       const model = models[(turn + r) % models.length]!;
       frames.push(
-        frame("model_interaction_started", { type: "model_interaction_started", ...at(), model }),
-        frame("model_interaction_ended", { type: "model_interaction_ended", ...at(1 + (r % 4)), model, usage: usage(1200 + r * 10, 180, r % 3 ? 0 : 90, 400) })
+        frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(), model }),
+        frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1 + (r % 4)), model, usage: usage(1200 + r * 10, 180, r % 3 ? 0 : 90, 400) })
       );
       for (const k of [0, 1]) {
         const tool = { tool_id: `${scope.agent_id ?? "root"}-${turn}-${r}-${k}`, tool_name: toolNames[(turn + r + k) % toolNames.length]!, tool_input: {} };
@@ -1755,7 +1755,7 @@ function run100k(settled = false): MockScenario {
     rounds(n, 30);
     if (n === turns) break;
     frames.push(
-      frame("reply_delta", { type: "reply_delta", ...at(), text: `Turn ${n} done.` }),
+      frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(), text: `Turn ${n} done.` }),
       frame("message_handler_end", { type: "message_handler_end", ...at(), output: { text: `Turn ${n} done.` } }),
       frame("turn_end", { type: "turn_end", ...at() })
     );

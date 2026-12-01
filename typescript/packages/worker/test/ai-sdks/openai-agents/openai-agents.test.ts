@@ -292,6 +292,7 @@ describe("an Agents SDK turn on a dev server", () => {
     for (const ended of byType("model_interaction_ended"))
       assert.deepStrictEqual(ended, {
         type: "model_interaction_ended",
+        model_interaction_id: (ended as { model_interaction_id: string }).model_interaction_id,
         model: SCRIPTED_MODEL,
         usage: {
           input_tokens: 11,

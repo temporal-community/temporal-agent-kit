@@ -30,7 +30,9 @@ exist to express.
 - At most one turn is open at a time (nothing else opens one), so nested or interleaved turn
   brackets are unconstructible. Queued messages each get their own turn, one at a time.
 - Nested spans inside a turn: `model_interaction_started/ended` pairs (one per model call, with
-  `TokenUsage`) and `tool_*` brackets (one per tool call).
+  `TokenUsage`) and `tool_*` brackets (one per tool call). Every event of one model call,
+  its `reply_delta`, `thought_summary` and `text_annotation` deltas included, carries the same
+  `model_interaction_id`, so concurrent model calls can be told apart.
 
 **Do not group by `turn_id`.** Two `MidTurn.ACCEPT` handlers streaming concurrently publish under 
 one `turn_id`, and keying on the turn merges their text into one indistinguishable stream. 
@@ -81,8 +83,8 @@ above (`turn_started`, `reply_delta`, `tool_*`, …).
 
 - **An `AgentEvent` is a typed record of one thing that happened** — a turn boundary, a model
   interaction, a tool call, an approval, a reply delta. It's a semantic *payload* (e.g.
-  `ReplyDelta(text=…)`, `ToolStart(…)`) wrapped in an *envelope* that stamps routing metadata the
-  harness controls: `agent_id` / `turn_id` / `turn_number` / `message_id` / `timestamp`. Producers
+  `ReplyDelta(model_interaction_id=…, text=…)`, `ToolStart(…)`) wrapped in an *envelope* that
+  stamps routing metadata the harness controls: `agent_id` / `turn_id` / `turn_number` / `message_id` / `timestamp`. Producers
   build only the payload and *cannot* set the envelope, so routing metadata is trustworthy by
   construction. `message_id` lives on the envelope rather than in bodies precisely so that
   attribution is free for every event type, present and future — the same reasoning as `turn_id`.

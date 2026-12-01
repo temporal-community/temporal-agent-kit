@@ -15,6 +15,7 @@ activity attempt makes one request and Temporal's retry policy owns retries.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from typing import Any, Callable, TypeVar
@@ -183,6 +184,7 @@ class GeminiApiCaller:
                 # carrier and calls ``publish`` per chunk.
                 async with AsyncExitStack() as stack:
                     publisher = None
+                    model_interaction_id = str(uuid.uuid4())
                     if req.stream_context is not None:
                         publisher = await stack.enter_async_context(
                             AgentWorkflowRunner.publisher_from_activity(
@@ -198,7 +200,12 @@ class GeminiApiCaller:
                         if publisher is not None:
                             delta = _extract_text_delta(body)
                             if delta:
-                                publisher.publish(ReplyDelta(text=delta))
+                                publisher.publish(
+                                    ReplyDelta(
+                                        model_interaction_id=model_interaction_id,
+                                        text=delta,
+                                    )
+                                )
 
             return _GeminiApiStreamedResponse(chunks=chunks)
 

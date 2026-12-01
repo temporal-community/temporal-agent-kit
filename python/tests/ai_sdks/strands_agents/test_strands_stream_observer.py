@@ -87,13 +87,16 @@ async def test_a_reply_streams_inside_the_model_interaction_bracket_with_its_usa
         ]
     )
 
+    mi = fake_publisher.events[0].model_interaction_id
+    assert mi
     assert fake_publisher.events == [
-        ModelInteractionStarted(model="claude"),
-        ThoughtSummaryDelta(delta={"text": "Thinking"}),
-        ThoughtSummaryDelta(delta={"signature": "sig"}),
-        ReplyDelta(text="Hello"),
-        ReplyDelta(text=", world"),
+        ModelInteractionStarted(model_interaction_id=mi, model="claude"),
+        ThoughtSummaryDelta(model_interaction_id=mi, delta={"text": "Thinking"}),
+        ThoughtSummaryDelta(model_interaction_id=mi, delta={"signature": "sig"}),
+        ReplyDelta(model_interaction_id=mi, text="Hello"),
+        ReplyDelta(model_interaction_id=mi, text=", world"),
         ModelInteractionEnded(
+            model_interaction_id=mi,
             model="claude",
             usage=TokenUsage(input_tokens=12, output_tokens=5, total_tokens=17, cached_tokens=4),
         ),
@@ -126,6 +129,16 @@ async def test_a_tool_call_streamed_in_fragments_is_one_tool_requested_keyed_by_
     ]
 
 
+async def test_each_model_interaction_gets_its_own_id(fake_publisher: _FakePublisher):
+    await _replay([{"contentBlockDelta": {"delta": {"text": "one"}}}])
+    await _replay([{"contentBlockDelta": {"delta": {"text": "two"}}}])
+
+    ids = [e.model_interaction_id for e in fake_publisher.events]
+    assert ids[0] == ids[1] == ids[2]
+    assert ids[3] == ids[4] == ids[5]
+    assert ids[0] != ids[3]
+
+
 async def test_the_bracket_closes_when_the_stream_fails(fake_publisher: _FakePublisher):
     token = h._KitStreamToken(context=_CONTEXT, model="claude")
     with pytest.raises(RuntimeError, match="provider down"):
@@ -133,10 +146,11 @@ async def test_the_bracket_closes_when_the_stream_fails(fake_publisher: _FakePub
             await obs.on_event({"contentBlockDelta": {"delta": {"text": "Hel"}}})
             raise RuntimeError("provider down")
 
+    mi = fake_publisher.events[0].model_interaction_id
     assert fake_publisher.events == [
-        ModelInteractionStarted(model="claude"),
-        ReplyDelta(text="Hel"),
-        ModelInteractionEnded(model="claude", usage=None),
+        ModelInteractionStarted(model_interaction_id=mi, model="claude"),
+        ReplyDelta(model_interaction_id=mi, text="Hel"),
+        ModelInteractionEnded(model_interaction_id=mi, model="claude", usage=None),
     ]
 
 

@@ -221,6 +221,7 @@ describe("a harness Strands agent's turn on a dev server", () => {
     for (const ended of byType(events, "model_interaction_ended"))
       assert.deepStrictEqual(ended, {
         type: "model_interaction_ended",
+        model_interaction_id: (ended as { model_interaction_id: string }).model_interaction_id,
         model: SCRIPTED_MODEL_ID,
         usage: {
           input_tokens: 10,

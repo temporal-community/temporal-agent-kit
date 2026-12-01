@@ -12,6 +12,7 @@
 // the deltas. file_search is the exception: its call and result steps and deltas are empty
 // markers, and what it retrieved surfaces as text_annotation deltas on the reply.
 
+import { randomUUID } from "node:crypto";
 import type { GoogleGenAIRequestOptions, Interactions } from "@google/genai";
 import type { Duration } from "@temporalio/common";
 import type {
@@ -100,6 +101,7 @@ export const interactionsObserver: ObserverFactory<InteractionsStreamToken, Inte
 export class InteractionsStreamObserver implements StreamObserver<InteractionSSEEvent> {
   readonly #model: string | null;
   readonly #openPublisher: () => TurnEventPublisher;
+  readonly #modelInteractionId = randomUUID();
   #publisher: TurnEventPublisher | null = null;
   #events: StreamEventPublisher | null = null;
   #usage: TokenUsage | null = null;
@@ -112,8 +114,15 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
   async start(): Promise<void> {
     const publisher = this.#openPublisher();
     this.#publisher = publisher;
-    this.#events = new StreamEventPublisher((event) => publisher.publish(event));
-    publisher.publish({ type: "model_interaction_started", model: this.#model });
+    this.#events = new StreamEventPublisher(
+      (event) => publisher.publish(event),
+      this.#modelInteractionId,
+    );
+    publisher.publish({
+      type: "model_interaction_started",
+      model_interaction_id: this.#modelInteractionId,
+      model: this.#model,
+    });
   }
 
   onEvent(event: InteractionSSEEvent): void {
@@ -128,6 +137,7 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
     try {
       publisher.publish({
         type: "model_interaction_ended",
+        model_interaction_id: this.#modelInteractionId,
         model: this.#model,
         usage: this.#usage,
       });
@@ -170,6 +180,7 @@ export function toTokenUsage(usage: Interactions.Usage | undefined): TokenUsage 
  */
 export class StreamEventPublisher {
   readonly #publish: (event: AgentStreamItem) => void;
+  readonly #modelInteractionId: string;
   // Built-in tool call steps by index, published as tool_start when the step stops.
   readonly #pendingToolStarts = new Map<number, { toolId: string; toolName: string }>();
   // Built-in tool result steps by index, published as tool_end when the step stops. The tool id
@@ -180,8 +191,9 @@ export class StreamEventPublisher {
   // The JSON fragments of each function call's arguments, by step index.
   readonly #argBuffers = new Map<number, string>();
 
-  constructor(publish: (event: AgentStreamItem) => void) {
+  constructor(publish: (event: AgentStreamItem) => void, modelInteractionId: string) {
     this.#publish = publish;
+    this.#modelInteractionId = modelInteractionId;
   }
 
   handle(event: InteractionSSEEvent): void {
@@ -218,15 +230,28 @@ export class StreamEventPublisher {
   #onStepDelta({ index, delta }: Interactions.StepDelta): void {
     switch (delta.type) {
       case "text":
-        if (delta.text) this.#publish({ type: "reply_delta", text: delta.text });
+        if (delta.text)
+          this.#publish({
+            type: "reply_delta",
+            model_interaction_id: this.#modelInteractionId,
+            text: delta.text,
+          });
         break;
       case "thought_summary":
-        this.#publish({ type: "thought_summary", delta: { ...delta } });
+        this.#publish({
+          type: "thought_summary",
+          model_interaction_id: this.#modelInteractionId,
+          delta: { ...delta },
+        });
         break;
       case "text_annotation_delta":
         // A FileCitation's start_index and end_index are UTF-8 byte offsets into the assembled
         // reply text, not string indices.
-        this.#publish({ type: "text_annotation", delta: { ...delta } });
+        this.#publish({
+          type: "text_annotation",
+          model_interaction_id: this.#modelInteractionId,
+          delta: { ...delta },
+        });
         break;
       case "arguments_delta":
         if (delta.arguments)

@@ -153,11 +153,17 @@ class ScriptedAgent:
         for step in script.steps:
             match step:
                 case ModelStep():
-                    self._runner.publish(ModelInteractionStarted(model=step.model))
+                    self._runner.publish(
+                        ModelInteractionStarted(model_interaction_id=step.id, model=step.model)
+                    )
                     for chunk in step.reply:
-                        self._runner.publish(ReplyDelta(text=chunk))
+                        self._runner.publish(ReplyDelta(model_interaction_id=step.id, text=chunk))
                     reply.extend(step.reply)
-                    self._runner.publish(ModelInteractionEnded(model=step.model, usage=step.usage))
+                    self._runner.publish(
+                        ModelInteractionEnded(
+                            model_interaction_id=step.id, model=step.model, usage=step.usage
+                        )
+                    )
                 case ToolStep():
                     self._runner.publish(
                         ToolRequested(tool_id=step.id, tool_name=step.name, tool_input=step.args)

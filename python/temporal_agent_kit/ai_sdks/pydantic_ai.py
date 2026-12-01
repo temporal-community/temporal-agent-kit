@@ -42,6 +42,7 @@ the Gemini and OpenAI integrations produce.
 from __future__ import annotations
 
 import inspect
+import uuid
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
@@ -173,6 +174,7 @@ class PydanticAIStreamObserver:
         # The requested model id, known at dispatch, so BOTH brackets name it. Never read from the
         # stream: doing so would delay `started` past the first event and corrupt the latency.
         self._model = model
+        self._model_interaction_id = str(uuid.uuid4())
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
         # Part index -> the tool-call part seen at PartStart, flushed on the matching PartEnd (or,
@@ -187,7 +189,11 @@ class PydanticAIStreamObserver:
             AgentWorkflowRunner.publisher_from_activity(self._context)
         )
         # Open the model-interaction span at dispatch, before awaiting any event.
-        self._publisher.publish(ModelInteractionStarted(model=self._model))
+        self._publisher.publish(
+            ModelInteractionStarted(
+                model_interaction_id=self._model_interaction_id, model=self._model
+            )
+        )
         return self
 
     async def __aexit__(
@@ -205,7 +211,11 @@ class PydanticAIStreamObserver:
                     self._emit_tool_requested(self._publisher, part)
                 self._pending_tool_calls.clear()
                 self._publisher.publish(
-                    ModelInteractionEnded(model=self._model, usage=self._usage)
+                    ModelInteractionEnded(
+                        model_interaction_id=self._model_interaction_id,
+                        model=self._model,
+                        usage=self._usage,
+                    )
                 )
         finally:
             if self._stack is not None:
@@ -230,10 +240,20 @@ class PydanticAIStreamObserver:
             part = event.part
             if isinstance(part, TextPart):
                 if part.content:
-                    pub.publish(ReplyDelta(text=part.content))
+                    pub.publish(
+                        ReplyDelta(
+                            model_interaction_id=self._model_interaction_id,
+                            text=part.content,
+                        )
+                    )
             elif isinstance(part, ThinkingPart):
                 if part.content:
-                    pub.publish(ThoughtSummaryDelta(delta=_dump(part)))
+                    pub.publish(
+                        ThoughtSummaryDelta(
+                            model_interaction_id=self._model_interaction_id,
+                            delta=_dump(part),
+                        )
+                    )
             elif isinstance(part, BaseToolCallPart):
                 # A tool call is opening; its args may still stream. Hold it and publish one
                 # consolidated tool_requested on the part's PartEnd.
@@ -242,11 +262,21 @@ class PydanticAIStreamObserver:
             delta = event.delta
             if isinstance(delta, TextPartDelta):
                 if delta.content_delta:
-                    pub.publish(ReplyDelta(text=delta.content_delta))
+                    pub.publish(
+                        ReplyDelta(
+                            model_interaction_id=self._model_interaction_id,
+                            text=delta.content_delta,
+                        )
+                    )
             elif isinstance(delta, ThinkingPartDelta) and (
                 delta.content_delta or delta.signature_delta
             ):
-                pub.publish(ThoughtSummaryDelta(delta=_dump(delta)))
+                pub.publish(
+                    ThoughtSummaryDelta(
+                        model_interaction_id=self._model_interaction_id,
+                        delta=_dump(delta),
+                    )
+                )
             # A ToolCallPartDelta streams arg fragments; the COMPLETE part arrives on PartEnd, so
             # there is nothing to consolidate here.
         elif isinstance(event, PartEndEvent):

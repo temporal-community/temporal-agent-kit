@@ -16,6 +16,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "First."
             ]
@@ -35,6 +36,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Second."
             ]

@@ -520,9 +520,13 @@ const EVENTS: AgentStreamItem[] = [
   { type: "message_handler_error", message: "boom" },
   { type: "turn_started" },
   { type: "turn_end" },
-  { type: "reply_delta", text: "It's sunny" },
-  { type: "thought_summary", delta: { summary: "thinking" } },
-  { type: "text_annotation", delta: { annotation: { url: "https://example.com" } } },
+  { type: "reply_delta", model_interaction_id: "mi-1", text: "It's sunny" },
+  { type: "thought_summary", model_interaction_id: "mi-1", delta: { summary: "thinking" } },
+  {
+    type: "text_annotation",
+    model_interaction_id: "mi-1",
+    delta: { annotation: { url: "https://example.com" } },
+  },
   {
     type: "tool_requested",
     tool_id: "call_1",
@@ -536,8 +540,13 @@ const EVENTS: AgentStreamItem[] = [
     tool_input: { city: "boston" },
   },
   { type: "tool_end", tool_id: "call_1", tool_name: "get_weather", tool_output: "72F sunny" },
-  { type: "model_interaction_started", model: "gpt-5.1" },
-  { type: "model_interaction_ended", model: "gpt-5.1", usage: null },
+  { type: "model_interaction_started", model_interaction_id: "mi-1", model: "gpt-5.1" },
+  {
+    type: "model_interaction_ended",
+    model_interaction_id: "mi-1",
+    model: "gpt-5.1",
+    usage: null,
+  },
   { type: "state_patch", state_id: "plan", version: 1, ops: [{ op: "remove", path: "/steps/0" }] },
 ];
 

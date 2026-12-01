@@ -33,6 +33,7 @@ from __future__ import annotations
 import inspect
 import json
 import keyword
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -171,6 +172,7 @@ class StrandsStreamObserver:
     ) -> None:
         self._context = context
         self._model = model
+        self._model_interaction_id = str(uuid.uuid4())
         self._batch_interval = batch_interval
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
@@ -185,14 +187,22 @@ class StrandsStreamObserver:
                 self._context, batch_interval=self._batch_interval
             )
         )
-        self._publisher.publish(ModelInteractionStarted(model=self._model))
+        self._publisher.publish(
+            ModelInteractionStarted(
+                model_interaction_id=self._model_interaction_id, model=self._model
+            )
+        )
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool | None:
         try:
             if self._publisher is not None:
                 self._publisher.publish(
-                    ModelInteractionEnded(model=self._model, usage=self._usage)
+                    ModelInteractionEnded(
+                        model_interaction_id=self._model_interaction_id,
+                        model=self._model,
+                        usage=self._usage,
+                    )
                 )
         finally:
             if self._stack is not None:
@@ -213,7 +223,12 @@ class StrandsStreamObserver:
         elif "contentBlockDelta" in event:
             delta = event["contentBlockDelta"].get("delta", {})
             if text := delta.get("text"):
-                pub.publish(ReplyDelta(text=text))
+                pub.publish(
+                    ReplyDelta(
+                        model_interaction_id=self._model_interaction_id,
+                        text=text,
+                    )
+                )
             if (reasoning := delta.get("reasoningContent")) is not None:
                 thought = {
                     key: value
@@ -221,7 +236,12 @@ class StrandsStreamObserver:
                     if key in ("text", "signature") and value
                 }
                 if thought:
-                    pub.publish(ThoughtSummaryDelta(delta=thought))
+                    pub.publish(
+                        ThoughtSummaryDelta(
+                            model_interaction_id=self._model_interaction_id,
+                            delta=thought,
+                        )
+                    )
             if (tool_input := delta.get("toolUse")) is not None and self._tool_use:
                 tool_id, name, buffered = self._tool_use
                 self._tool_use = (tool_id, name, buffered + tool_input.get("input", ""))

@@ -8,6 +8,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Let me add those."
             ]
@@ -23,6 +24,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "It is 5."
             ]

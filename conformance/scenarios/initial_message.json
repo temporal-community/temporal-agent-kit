@@ -7,6 +7,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Started."
             ]
@@ -28,6 +29,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Sent."
             ]

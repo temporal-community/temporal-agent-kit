@@ -108,10 +108,20 @@ async function playScript(
   for (const step of script.steps) {
     switch (step.step) {
       case "model":
-        runner.publish({ type: "model_interaction_started", model: step.model });
-        for (const chunk of step.reply) runner.publish({ type: "reply_delta", text: chunk });
+        runner.publish({
+          type: "model_interaction_started",
+          model_interaction_id: step.id,
+          model: step.model,
+        });
+        for (const chunk of step.reply)
+          runner.publish({ type: "reply_delta", model_interaction_id: step.id, text: chunk });
         reply.push(...step.reply);
-        runner.publish({ type: "model_interaction_ended", model: step.model, usage: step.usage });
+        runner.publish({
+          type: "model_interaction_ended",
+          model_interaction_id: step.id,
+          model: step.model,
+          usage: step.usage,
+        });
         break;
       case "tool":
         runner.publish({

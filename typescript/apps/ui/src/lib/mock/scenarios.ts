@@ -214,16 +214,19 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(1, 3),
     model: "gemini-3.5-flash"
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(1, 4),
     text: "Start with the session lifecycle, turn boundaries, model spans, tool spans, approvals, and streamed reply deltas. "
   }),
   frame("text_annotation", {
     type: "text_annotation",
+    model_interaction_id: "mock",
     ...meta(1, 5),
     delta: {
       annotations: [
@@ -239,6 +242,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(1, 7),
     model: "gemini-3.5-flash",
     usage: usage(4020, 210, 310, 940)
@@ -292,11 +296,13 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(1, 13),
     model: "gemini-3.5-flash"
   }),
   frame("thought_summary", {
     type: "thought_summary",
+    model_interaction_id: "mock",
     ...meta(1, 14),
     delta: {
       content: {
@@ -307,12 +313,14 @@ const frames: AgentSseFrame[] = [
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(1, 15),
     text:
       "For the first pass, build components around turns, replay offsets, model activity, tool execution, approval gates, and terminal replies."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(1, 17),
     model: "gemini-3.5-flash",
     usage: usage(2100, 360, 140, 620)
@@ -371,6 +379,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(3, 40),
     model: "gemini-3.5-flash"
   }),
@@ -403,6 +412,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(3, 44),
     model: "gemini-3.5-flash",
     usage: usage(3450, 180, 260, 1120, 40)
@@ -478,17 +488,20 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(3, 50),
     model: "gemini-3.5-flash"
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(3, 51),
     text:
       "Use signals for fire-and-forget input, updates when the caller needs accepted/rejected semantics, and queries for read-only session status. "
   }),
   frame("text_annotation", {
     type: "text_annotation",
+    model_interaction_id: "mock",
     ...meta(3, 52),
     delta: {
       annotations: [
@@ -504,12 +517,14 @@ const frames: AgentSseFrame[] = [
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(3, 53),
     text:
       "For the browser, keep that hidden behind stable HTTP endpoints and an SSE replay stream."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(3, 55),
     model: "gemini-3.5-flash",
     usage: usage(2280, 430, 120, 760)
@@ -554,6 +569,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(5, 76),
     model: "gemini-3.5-flash"
   }),
@@ -645,17 +661,20 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(5, 96),
     model: "gemini-3.5-flash",
     usage: usage(5120, 260, 420, 1480, 80)
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(5, 97),
     model: "gemini-3.5-flash"
   }),
   frame("thought_summary", {
     type: "thought_summary",
+    model_interaction_id: "mock",
     ...meta(5, 98),
     delta: {
       content: {
@@ -666,12 +685,14 @@ const frames: AgentSseFrame[] = [
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(5, 100),
     text:
       "Runbook: ship the mock UI first, shadow it against saved event streams, then enable it for a small internal group. "
   }),
   frame("text_annotation", {
     type: "text_annotation",
+    model_interaction_id: "mock",
     ...meta(5, 101),
     delta: {
       annotations: [
@@ -688,12 +709,14 @@ const frames: AgentSseFrame[] = [
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(5, 102),
     text:
       "Watch replay gaps, pending approvals, failed tool states, and resume-from-offset behavior before widening access."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(5, 104),
     model: "gemini-3.5-flash",
     usage: usage(3100, 610, 190, 920)
@@ -745,6 +768,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(7, 133),
     model: "gemini-3.1-flash-lite"
   }),
@@ -867,23 +891,27 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(7, 139),
     model: "gemini-3.1-flash-lite",
     usage: usage(2400, 120, 95, 540, 50)
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(7, 140),
     model: "gemini-3.1-flash-lite"
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(7, 141),
     text:
       "Plan for roughly 60k to 70k total tokens in the mock, with visible spikes on research and synthesis turns."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(7, 143),
     model: "gemini-3.1-flash-lite",
     usage: usage(1650, 250, 70, 410)
@@ -914,6 +942,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(8, 161),
     model: "gemini-3.1-flash-lite"
   }),
@@ -948,23 +977,27 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(8, 169),
     model: "gemini-3.1-flash-lite",
     usage: usage(1980, 90, 60, 520)
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(8, 170),
     model: "gemini-3.1-flash-lite"
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(8, 171),
     text:
       "I will keep the mock independent and use the API contract we already documented instead of reading the repo."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(8, 172),
     model: "gemini-3.1-flash-lite",
     usage: usage(1240, 150, 40, 330)
@@ -995,6 +1028,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(9, 189),
     model: "gemini-3.1-flash-lite"
   }),
@@ -1021,12 +1055,14 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(9, 194),
     model: "gemini-3.1-flash-lite",
     usage: usage(1820, 70, 70, 460, 30)
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(9, 195),
     model: "gemini-3.1-flash-lite"
   }),
@@ -1054,6 +1090,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(9, 200),
     model: "gemini-3.1-flash-lite",
     usage: usage(1640, 110, 50, 390, 20)
@@ -1084,11 +1121,13 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(10, 217),
     model: "gemini-3.1-flash-lite"
   }),
   frame("thought_summary", {
     type: "thought_summary",
+    model_interaction_id: "mock",
     ...meta(10, 218),
     delta: {
       content: {
@@ -1099,18 +1138,21 @@ const frames: AgentSseFrame[] = [
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(10, 219),
     text:
       "Use nodes for ingress, queue, agent, model, tool, approval, and egress. "
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(10, 220),
     text:
       "Edges should animate only for the currently active path so long sessions remain scannable."
   }),
   frame("text_annotation", {
     type: "text_annotation",
+    model_interaction_id: "mock",
     ...meta(10, 221),
     delta: {
       annotations: [
@@ -1126,6 +1168,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(10, 223),
     model: "gemini-3.1-flash-lite",
     usage: usage(2100, 340, 95, 580)
@@ -1156,6 +1199,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(11, 241),
     model: "gemini-3.1-flash-lite"
   }),
@@ -1166,11 +1210,13 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(11, 246),
     model: "gemini-3.1-flash-lite"
   }),
   frame("thought_summary", {
     type: "thought_summary",
+    model_interaction_id: "mock",
     ...meta(11, 247),
     delta: {
       content: {
@@ -1181,6 +1227,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(11, 249),
     model: "gemini-3.1-flash-lite",
     usage: usage(1520, 180, 80, 360)
@@ -1211,6 +1258,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(12, 269),
     model: "gemini-3.1-flash-lite"
   }),
@@ -1270,6 +1318,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(12, 282),
     model: "gemini-3.1-flash-lite",
     usage: usage(1980, 130, 70, 420, 35)
@@ -1300,23 +1349,27 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    model_interaction_id: "mock",
     ...meta(13, 301),
     model: "gemini-3.1-flash-lite"
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(13, 302),
     text:
       "Next: add empty/loading/error variants, define prop-level story fixtures, and split transcript, graph, and replay controls into reusable packages. "
   }),
   frame("reply_delta", {
     type: "reply_delta",
+    model_interaction_id: "mock",
     ...meta(13, 303),
     text:
       "Then add stress fixtures for many turns, queued turns, denied approvals, failed tools, and model retry spans."
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
+    model_interaction_id: "mock",
     ...meta(13, 305),
     model: "gemini-3.1-flash-lite",
     usage: usage(1760, 280, 65, 500)

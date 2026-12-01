@@ -16,6 +16,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Opener done."
             ]
@@ -43,6 +44,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Joined done."
             ]

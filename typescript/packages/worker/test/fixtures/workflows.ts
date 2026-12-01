@@ -943,7 +943,7 @@ export const InteropEcho = defineAgent({
   },
   create: ({ runner }) => ({
     ask: async ({ text }) => {
-      runner.publish({ type: "reply_delta", text: `echo: ${text}` });
+      runner.publish({ type: "reply_delta", model_interaction_id: "echo", text: `echo: ${text}` });
       return { text: `echo: ${text}` };
     },
   }),

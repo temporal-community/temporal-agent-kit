@@ -162,6 +162,7 @@ class OpenAIStreamObserver:
         # the request. Never read from the stream: doing so would delay `started` past the
         # first event and corrupt the measured model-call latency.
         self._model = model
+        self._model_interaction_id = str(uuid.uuid4())
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
         # Function-call item id -> (call_id, tool_name), recorded on
@@ -186,7 +187,11 @@ class OpenAIStreamObserver:
         )
         # Open the model-interaction span at dispatch, before awaiting any event, so the
         # span duration is the real call latency.
-        self._publisher.publish(ModelInteractionStarted(model=self._model))
+        self._publisher.publish(
+            ModelInteractionStarted(
+                model_interaction_id=self._model_interaction_id, model=self._model
+            )
+        )
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool | None:
@@ -196,7 +201,11 @@ class OpenAIStreamObserver:
                 # stream errored (usage then stays None). Published while the
                 # publisher/stack is still open.
                 self._publisher.publish(
-                    ModelInteractionEnded(model=self._model, usage=self._usage)
+                    ModelInteractionEnded(
+                        model_interaction_id=self._model_interaction_id,
+                        model=self._model,
+                        usage=self._usage,
+                    )
                 )
         finally:
             if self._stack is not None:
@@ -214,16 +223,27 @@ class OpenAIStreamObserver:
 
         if isinstance(event, ResponseTextDeltaEvent):
             if event.delta:
-                pub.publish(ReplyDelta(text=event.delta))
+                pub.publish(
+                    ReplyDelta(
+                        model_interaction_id=self._model_interaction_id,
+                        text=event.delta,
+                    )
+                )
         elif isinstance(event, ResponseReasoningSummaryTextDeltaEvent):
             # Reasoning *summary* text (capability-gated, spec §6). The raw
             # payload is dumped so a consumer can position it like Gemini's.
             pub.publish(
-                ThoughtSummaryDelta(delta=event.model_dump(exclude_none=True, mode="json"))
+                ThoughtSummaryDelta(
+                    model_interaction_id=self._model_interaction_id,
+                    delta=event.model_dump(exclude_none=True, mode="json"),
+                )
             )
         elif isinstance(event, ResponseOutputTextAnnotationAddedEvent):
             pub.publish(
-                TextAnnotationDelta(delta=event.model_dump(exclude_none=True, mode="json"))
+                TextAnnotationDelta(
+                    model_interaction_id=self._model_interaction_id,
+                    delta=event.model_dump(exclude_none=True, mode="json"),
+                )
             )
         elif isinstance(event, ResponseOutputItemAddedEvent):
             item = event.item

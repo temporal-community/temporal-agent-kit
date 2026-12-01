@@ -11,6 +11,7 @@
 // the toolUseId: the id `asStrandsTool` hands to `runTool`, so `tool_requested` and the call's
 // `tool_start` / `tool_end` share a `tool_id`.
 
+import { randomUUID } from "node:crypto";
 import type { ModelStreamEvent } from "@strands-agents/sdk";
 import type { Duration } from "@temporalio/common";
 import { ApplicationFailure } from "@temporalio/common";
@@ -52,6 +53,7 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
   readonly #model: string | null;
   readonly #batchInterval: Duration | undefined;
   readonly #openPublisher: OpenTurnPublisher;
+  readonly #modelInteractionId = randomUUID();
   #publisher: TurnEventPublisher | null = null;
   // The open tool-use block: its toolUseId, name and the input fragments streamed so far.
   #toolUse: { id: string; name: string; input: string } | null = null;
@@ -76,7 +78,11 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
       this.#context,
       this.#batchInterval === undefined ? {} : { batchInterval: this.#batchInterval },
     );
-    this.#publish({ type: "model_interaction_started", model: this.#model });
+    this.#publish({
+      type: "model_interaction_started",
+      model_interaction_id: this.#modelInteractionId,
+      model: this.#model,
+    });
   }
 
   onEvent(event: ModelStreamEvent): void {
@@ -89,13 +95,22 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
       case "modelContentBlockDeltaEvent": {
         const { delta } = event;
         if (delta.type === "textDelta") {
-          if (delta.text) this.#publish({ type: "reply_delta", text: delta.text });
+          if (delta.text)
+            this.#publish({
+              type: "reply_delta",
+              model_interaction_id: this.#modelInteractionId,
+              text: delta.text,
+            });
         } else if (delta.type === "reasoningContentDelta") {
           const thought: Record<string, unknown> = {};
           if (delta.text) thought.text = delta.text;
           if (delta.signature) thought.signature = delta.signature;
           if (Object.keys(thought).length > 0)
-            this.#publish({ type: "thought_summary", delta: thought });
+            this.#publish({
+              type: "thought_summary",
+              model_interaction_id: this.#modelInteractionId,
+              delta: thought,
+            });
         } else if (delta.type === "toolUseInputDelta" && this.#toolUse !== null) {
           this.#toolUse.input += delta.input;
         }
@@ -134,7 +149,12 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
     if (publisher === null) return;
     try {
       // Always close the started bracket, even when the stream failed (usage then stays null).
-      this.#publish({ type: "model_interaction_ended", model: this.#model, usage: this.#usage });
+      this.#publish({
+        type: "model_interaction_ended",
+        model_interaction_id: this.#modelInteractionId,
+        model: this.#model,
+        usage: this.#usage,
+      });
     } finally {
       this.#publisher = null;
       try {

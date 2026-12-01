@@ -22,6 +22,7 @@ const TokenUsage = z.object({
 /** One model interaction streaming `reply`. */
 const ModelStep = z.strictObject({
   step: z.literal("model"),
+  id: z.string(),
   model: z.string().default("scripted"),
   reply: z.array(z.string()).default([]),
   usage: TokenUsage.nullable().default(null),

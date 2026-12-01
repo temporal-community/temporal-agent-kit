@@ -11,6 +11,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Hello."
             ]
@@ -29,6 +30,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Never runs."
             ]

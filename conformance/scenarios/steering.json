@@ -8,6 +8,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Planning."
             ]
@@ -22,6 +23,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Booked."
             ]

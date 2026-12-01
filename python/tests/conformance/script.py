@@ -42,6 +42,7 @@ class ModelStep(_Step):
     """One model interaction streaming ``reply``."""
 
     step: Literal["model"] = "model"
+    id: str
     model: str = "scripted"
     reply: list[str] = []
     usage: TokenUsage | None = None
@@ -135,9 +136,15 @@ def integration_events(script: Script) -> list[AgentStreamItem]:
     for step in script.steps:
         match step:
             case ModelStep():
-                events.append(ModelInteractionStarted(model=step.model))
-                events.extend(ReplyDelta(text=chunk) for chunk in step.reply)
-                events.append(ModelInteractionEnded(model=step.model, usage=step.usage))
+                events.append(ModelInteractionStarted(model_interaction_id=step.id, model=step.model))
+                events.extend(
+                    ReplyDelta(model_interaction_id=step.id, text=chunk) for chunk in step.reply
+                )
+                events.append(
+                    ModelInteractionEnded(
+                        model_interaction_id=step.id, model=step.model, usage=step.usage
+                    )
+                )
             case ToolStep():
                 events.append(ToolRequested(tool_id=step.id, tool_name=step.name, tool_input=step.args))
             case RaiseStep():

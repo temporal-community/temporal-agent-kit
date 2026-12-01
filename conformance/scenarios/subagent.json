@@ -17,6 +17,7 @@
               "steps": [
                 {
                   "step": "model",
+                  "id": "model-call-1",
                   "reply": [
                     "Hi from the child."
                   ]
@@ -31,6 +32,7 @@
               "steps": [
                 {
                   "step": "model",
+                  "id": "model-call-2",
                   "reply": [
                     "Again."
                   ]
@@ -52,6 +54,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-3",
             "reply": [
               "Done."
             ]

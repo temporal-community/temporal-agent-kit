@@ -73,7 +73,7 @@ rather than by the server for a completed workflow.
   scenario (the root agent's stream, then each subagent's in start order, then the sends):
   `agent_id` and `subagent_id` (`agent-`), `turn_id` (`turn-`), `message_id` (`message-`),
   `workflow_id` (`workflow-`), `evaluation_id` (`evaluation-`), `steering_id` and each entry of
-  `steering_ids` (`steering-`). Tool ids come from the script and
+  `steering_ids` (`steering-`). Tool ids and model interaction ids come from the script and
   stay, and so does the empty `turn_id` of an event published outside a turn (a state snapshot
   at registration, `turn_number` 0).
 - `timestamp` is dropped, after checking it never decreases within a stream.

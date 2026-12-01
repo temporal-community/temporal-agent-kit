@@ -638,6 +638,8 @@
   .filter-button {
     display: inline-grid;
     place-items: center;
+    min-width: var(--target-min);
+    min-height: var(--target-min);
     padding: 1px;
     border: 1px solid transparent;
     background: transparent;

@@ -289,8 +289,8 @@
     border-bottom: 1px solid var(--border);
   }
 
-  /* The chosen scope outlined, as Setup's SDK switch is. */
-  .palette-scopes :global(.chip.bare.active) {
+  /* The chosen scope outlined, as Setup's SDK switch is, leaving focus to the chip's own ring. */
+  .palette-scopes :global(.chip.bare.active:not(:focus-visible)) {
     border-color: var(--border-strong);
     background: transparent;
     color: var(--text-1);

@@ -169,7 +169,10 @@ describe("the console with no session open", () => {
     const view = readFileSync(new URL("../src/lib/components/chat/HomeView.svelte", import.meta.url), "utf8");
     assert.equal(view.match(/\{@render sdkToggle\(/g)?.length, 1);
     assert.match(view, /<div class="row-of sdk-switch"[\s\S]*?<Chip size="xs" fill="bare" active=\{item\.key === chosen\}/, "one SDK is chosen, not filtered: bare options");
-    assert.match(view, /\.sdk-switch :global\(\.chip\.bare\.active\) \{\s*border-color: var\(--border-strong\);\s*background: transparent;/, "the chosen one outlined, as the header's toggles are when on");
+    assert.match(view, /\.sdk-switch :global\(\.chip\.bare\.active:not\(:focus-visible\)\) \{\s*border-color: var\(--border-strong\);\s*background: transparent;/, "the chosen one outlined, as the header's toggles are when on, leaving focus its ring");
+    // The search palette's scopes copy the outline, and must leave focus alone the same way.
+    const palette = readFileSync(new URL("../src/lib/components/chat/SearchPalette.svelte", import.meta.url), "utf8");
+    assert.match(palette, /\.palette-scopes :global\(\.chip\.bare\.active:not\(:focus-visible\)\) \{/, "the chosen scope's outline leaves focus its ring");
   });
 
   /* The console types in no release history: Releases names its pane, and the view never asks

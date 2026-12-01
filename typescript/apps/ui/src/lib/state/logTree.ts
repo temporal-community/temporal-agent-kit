@@ -24,6 +24,20 @@ export const STEP_GLYPHS: Record<StepState, StatusKind> = {
 };
 
 /**
+ * Kind-aware glyph for a TraceStep so live model calls, thoughts, subagents, and tools
+ * each display their distinct Ring v2 motion glyph while settled steps keep STEP_GLYPHS.
+ */
+export function stepGlyph(step: Pick<TraceStep, "kind" | "state">): StatusKind {
+  if (step.state === "running" || step.state === "requested") {
+    if (step.kind === "model") return "model";
+    if (step.kind === "subagent") return "delegating";
+    if (step.kind === "thought") return "reasoning";
+    return "tool";
+  }
+  return STEP_GLYPHS[step.state];
+}
+
+/**
  * Why a row is worth the reader's eye, strongest first. A row with none is routine and drawn dim.
  * Read from what the log already says about a row, never its words: its tone, its actor, and the
  * marker the scrubber flags it with.
@@ -191,14 +205,17 @@ function groupParallelSiblings(
   return { nodes: out, members };
 }
 
-function stepTree(rows: readonly ReplayLogRow[]): StepNode[] {
-  const hosts = codeModeHostsByRow(rows);
+function stepTree(
+  rows: readonly ReplayLogRow[],
+  { nestCodeMode = true, groupTools = true }: { nestCodeMode?: boolean; groupTools?: boolean } = {}
+): StepNode[] {
+  const hosts = nestCodeMode ? codeModeHostsByRow(rows) : new Map<string, string>();
   const nodes = traceSteps(rows).map((step) => ({ step, ordinal: step.rows[0]!.ordinal, children: [] as StepNode[] }));
   const tools = new Map<string, StepNode>();
   const subagents = new Map<string, StepNode>();
   for (const node of nodes) {
     const first = node.step.rows[0]!;
-    if (node.step.kind === "tool" && first.toolId) tools.set(`${first.workflowId ?? ""}:${first.toolId}`, node);
+    if (nestCodeMode && node.step.kind === "tool" && first.toolId) tools.set(`${first.workflowId ?? ""}:${first.toolId}`, node);
     if (node.step.kind !== "subagent") continue;
     for (const row of node.step.rows) {
       if (row.childWorkflowId && row.childWorkflowId !== row.workflowId) subagents.set(row.childWorkflowId, node);
@@ -241,7 +258,7 @@ function stepTree(rows: readonly ReplayLogRow[]): StepNode[] {
         remaining.push(node);
       }
     }
-    const { nodes: afterTools } = groupParallelSiblings(remaining, "tool");
+    const { nodes: afterTools } = groupTools ? groupParallelSiblings(remaining, "tool") : { nodes: remaining };
     const { nodes: afterSubagents } = groupParallelSiblings(afterTools, "subagent");
     for (const node of afterSubagents) {
       if (node.children.length > 0) {
@@ -254,6 +271,21 @@ function stepTree(rows: readonly ReplayLogRow[]): StepNode[] {
   };
 
   return foldParallel(roots);
+}
+
+/**
+ * The chat work summary's hierarchical step tree: groups parallel model interactions
+ * (nesting each interaction's thoughts and tools under it), parallel tools, and parallel
+ * subagents (recursively nesting each subagent's own work), while keeping Code Mode
+ * host calls as flat indented siblings matching the chat trace layout.
+ */
+export function chatStepTree(rows: readonly ReplayLogRow[]): TraceStep[] {
+  const toStep = (node: StepNode): TraceStep => ({
+    ...node.step,
+    ...(node.synthetic ? { synthetic: true } : {}),
+    ...(node.children.length > 0 ? { children: node.children.map(toStep) } : {})
+  });
+  return stepTree(rows, { nestCodeMode: false, groupTools: false }).map(toStep);
 }
 
 const strongest = (signals: Iterable<LogSignal | null>): LogSignal | null => {

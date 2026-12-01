@@ -67,7 +67,6 @@
   import { windowedFocus } from "$lib/components/primitives/windowedFocus";
   import IconButton from "$lib/components/primitives/IconButton.svelte";
   import StateGlyph from "$lib/components/primitives/StateGlyph.svelte";
-  import StatusChip from "$lib/components/primitives/StatusChip.svelte";
   import TraceImages from "$lib/components/primitives/TraceImages.svelte";
   import TraceRow from "$lib/components/primitives/TraceRow.svelte";
   import { codeModeScript } from "$lib/state/codeModeNesting";
@@ -93,7 +92,7 @@
     type ReplyPhase,
     type TraceStep
   } from "$lib/state/replyStatus";
-  import { STEP_GLYPHS } from "$lib/state/logTree";
+  import { chatStepTree, STEP_GLYPHS, stepGlyph } from "$lib/state/logTree";
   import {
     actionQueue,
     composerHandler,
@@ -1014,12 +1013,6 @@
     openThoughts = open
       ? [...openThoughts, key]
       : openThoughts.filter((item) => item !== key);
-  }
-
-  function thoughtLabel(thought: TurnThought): string {
-    return thought.seconds > 0
-      ? `Thought ${formatElapsedDuration(thought.seconds * 1000)}`
-      : "Thought";
   }
 
   function toggleStep(feedId: string, stepId: string): void {
@@ -2090,44 +2083,73 @@
               {/if}
 
               {#if expanded && activeLog}
-                <div class="activity-trace"><div class="activity-list">
-                  {#each traceSteps(activityLogs) as step (groupKey(message.id, step.id))}
-                    {#if step.kind === "thought"}
-                      {#if thought}
-                        <details
-                          class="activity-row thought"
-                          open={openThoughts.includes(groupKey(message.id, thought.turnId))}
-                          ontoggle={(event) => setThoughtOpen(groupKey(message.id, thought.turnId), event.currentTarget.open)}
-                        >
-                          <summary class="thought-summary">
-                            <span class="thought-label">{thoughtLabel(thought)}</span>
-                            {#if thought.thinking}
-                              <StatusChip label="thinking" kind="reasoning" active compact />
-                            {/if}
-                          </summary>
-                          <div class="thought-text">
-                            <MarkdownMessage text={thought.text.trim() || NO_THOUGHT_SUMMARY} streaming={thought.thinking} compact />
-                          </div>
-                        </details>
-                      {/if}
-                    {:else}
-                      {@const outputRow = step.rows.findLast((row) => row.output)}
-                      {@const images = toolImages(outputRow?.output, outputRow?.toolName)}
+                {#snippet traceStepRow(step: TraceStep, depth: number)}
+                  {#if step.kind === "thought"}
+                    {#if depth === 0 && thought}
+                      {@const thoughtKey = groupKey(message.id, thought.turnId)}
+                      {@const thoughtExpanded = openThoughts.includes(thoughtKey)}
                       <TraceRow
-                        glyph={STEP_GLYPHS[step.state]}
-                        running={working && (step.state === "running" || step.state === "requested")}
-                        prefix={step.nested && step.kind === "tool" ? "host" : undefined}
-                        name={step.name}
-                        mono={step.kind === "tool" || step.kind === "model"}
-                        status={step.status}
-                        note={step.note}
+                        glyph={thought.thinking ? "reasoning" : "complete"}
+                        running={thought.thinking}
+                        name={thought.thinking ? "Thinking" : "Thought"}
+                        meta={thought.seconds > 0 ? formatElapsedDuration(thought.seconds * 1000) : ""}
+                        expandable
+                        expanded={thoughtExpanded}
+                        onToggle={() => setThoughtOpen(thoughtKey, !thoughtExpanded)}
+                      >
+                        <div class="thought-text">
+                          <MarkdownMessage text={thought.text.trim() || NO_THOUGHT_SUMMARY} streaming={thought.thinking} compact />
+                        </div>
+                      </TraceRow>
+                    {:else}
+                      {@const thoughtText = step.rows.map((row) => row.body ?? "").join("").trim()}
+                      {@const stepKey = groupKey(message.id, step.id)}
+                      {@const stepOpen = expandedLogRows.includes(stepKey)}
+                      <TraceRow
+                        glyph={stepGlyph(step)}
+                        running={working && step.state === "running"}
+                        name="Thought"
                         meta={step.durationMs ? formatElapsedDuration(step.durationMs) : ""}
-                        tip={formatTimestamp(step.startedAt)}
-                        depth={step.nested ? 1 : 0}
-                        expandable={stepHasDetails(step)}
-                        expanded={expandedLogRows.includes(groupKey(message.id, step.id))}
+                        depth={depth}
+                        expandable={thoughtText.length > 0}
+                        expanded={stepOpen}
                         onToggle={() => toggleStep(message.id, step.id)}
                       >
+                        <div class="thought-text">
+                          <MarkdownMessage text={thoughtText || NO_THOUGHT_SUMMARY} streaming={working && step.state === "running"} compact />
+                        </div>
+                      </TraceRow>
+                    {/if}
+                  {:else}
+                    {@const outputRow = step.rows.findLast((row) => row.output)}
+                    {@const images = toolImages(outputRow?.output, outputRow?.toolName)}
+                    {@const childSteps = step.children ?? []}
+                    {@const stepNote =
+                      !step.synthetic && childSteps.length > 0
+                        ? [step.note, `${childSteps.length} ${childSteps.length === 1 ? "step" : "steps"}`]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : step.note}
+                    <TraceRow
+                      glyph={stepGlyph(step)}
+                      running={working && (step.state === "running" || step.state === "requested")}
+                      prefix={step.nested && step.kind === "tool" ? "host" : undefined}
+                      name={step.name}
+                      mono={!step.synthetic && (step.kind === "tool" || step.kind === "model")}
+                      status={step.status}
+                      note={stepNote}
+                      meta={step.durationMs ? formatElapsedDuration(step.durationMs) : ""}
+                      tip={formatTimestamp(step.startedAt)}
+                      depth={depth + (step.nested ? 1 : 0)}
+                      expandable={stepHasDetails(step)}
+                      expanded={expandedLogRows.includes(groupKey(message.id, step.id))}
+                      onToggle={() => toggleStep(message.id, step.id)}
+                    >
+                      {#if childSteps.length > 0}
+                        {#each childSteps as child (groupKey(message.id, child.id))}
+                          {@render traceStepRow(child, depth + 1)}
+                        {/each}
+                      {:else}
                         {@const ids = stepIdentifiers(step)}
                         {@const scriptDetail = stepScript(step)}
                         {@const args = stepArguments(step)}
@@ -2165,11 +2187,16 @@
                             </Copyable>
                           </LongContent>
                         </section>
-                        {#snippet media()}
-                          {#if images.length}<div class="step-images"><TraceImages {images} /></div>{/if}
-                        {/snippet}
-                      </TraceRow>
-                    {/if}
+                      {/if}
+                      {#snippet media()}
+                        {#if images.length}<div class="step-images"><TraceImages {images} /></div>{/if}
+                      {/snippet}
+                    </TraceRow>
+                  {/if}
+                {/snippet}
+                <div class="activity-trace"><div class="activity-list">
+                  {#each chatStepTree(activityLogs) as step (groupKey(message.id, step.id))}
+                    {@render traceStepRow(step, 0)}
                   {/each}
                 </div></div>
               {/if}
@@ -3000,44 +3027,8 @@
     color: var(--text-1);
   }
 
-  .activity-row {
-    min-width: 0;
-    display: grid;
-    gap: 6px;
-  }
-
-  .thought-summary {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-sm);
-    width: max-content;
-    list-style: none;
-    cursor: pointer;
-  }
-
-  .thought-summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .thought-summary:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    outline-offset: 2px;
-  }
-
-  .thought-label {
-    padding: 2px 6px;
-    border: 1px solid color-mix(in srgb, var(--reasoning) 40%, var(--border));
-    border-radius: var(--radius-sm);
-    background: var(--surface-1);
-    color: var(--reasoning);
-    font-family: var(--font-mono);
-    font-size: var(--font-2xs);
-    letter-spacing: var(--label-tracking);
-    text-transform: uppercase;
-  }
-
   .thought-text {
-    margin: 0 0 0 30px;
+    margin: 0 0 0 22px;
     color: var(--text-3);
     font-size: var(--font-sm);
     line-height: 1.5;

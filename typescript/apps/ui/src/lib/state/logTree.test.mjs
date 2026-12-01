@@ -7,7 +7,7 @@ import { describe, it } from "vitest";
 
 import { frame, meta } from "$lib/mock/scenarios.ts";
 import { buildReplayLog } from "$lib/state/replayLog.ts";
-import { logLines, logSignal } from "$lib/state/logTree.ts";
+import { chatStepTree, logLines, logSignal, stepGlyph } from "$lib/state/logTree.ts";
 
 const tool = (tool_id, tool_name, tool_input = {}) => ({ tool_id, tool_name, tool_input });
 const call = (t, dt, end = "tool_end") => [
@@ -199,5 +199,45 @@ describe("logLines", () => {
     assert.equal(group.depth, 0);
     assert.equal(group.collapsed, false);
     assert.equal(lines.filter((line) => line.kind === "step" && line.step.kind === "subagent" && line.depth === 1).length, 2);
+  });
+
+  it("chatStepTree groups parallel model interactions and subagents recursively", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const rows = buildReplayLog([
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 0), model: "gpt-5.4-mini" }), "mi-flights"),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 1), model: "gpt-5.4-mini" }), "mi-hotels"),
+      withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 2), ...tool("tf", "search_flights") }), "mi-flights"),
+      frame("tool_start", { type: "tool_start", ...meta(1, 3), ...tool("tf", "search_flights") }),
+      frame("tool_end", { type: "tool_end", ...meta(1, 4), ...tool("tf", "search_flights"), tool_output: "ok" }),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 5), model: "gpt-5.4-mini" }), "mi-flights"),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 6), model: "gpt-5.4-mini" }), "mi-hotels"),
+      { frame: frame("subagent_started", { type: "subagent_started", ...meta(1, 7), subagent_id: "s1", agent_key: "scout", workflow_id: "wf-a" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("subagent_started", { type: "subagent_started", ...meta(1, 8), subagent_id: "s2", agent_key: "auditor", workflow_id: "wf-b" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 9), model: "gpt-5.4-mini" }), workflowId: "wf-a", role: "subagent", parentTurnNumber: 1, label: "wf-a" },
+      { frame: frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 10), subagent_id: "s1", agent_key: "scout", workflow_id: "wf-a" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 11), subagent_id: "s2", agent_key: "auditor", workflow_id: "wf-b" }), workflowId: "wf-root", role: "parent" }
+    ]).rows;
+
+    const tree = chatStepTree(rows);
+    assert.equal(tree.length, 2, "parallel models group + parallel subagents group at root");
+    assert.equal(tree[0].name, "2 parallel model calls");
+    assert.equal(tree[0].synthetic, true);
+    assert.deepEqual(tree[0].children.map((c) => c.name), ["gpt-5.4-mini · mi-flights", "gpt-5.4-mini · mi-hotels"]);
+    assert.equal(tree[0].children[0].children[0].name, "search_flights");
+
+    assert.equal(tree[1].name, "2 parallel subagents");
+    assert.equal(tree[1].synthetic, true);
+    assert.equal(tree[1].children.length, 2);
+    assert.equal(tree[1].children[0].children.length, 1, "subagent internal model call nests inside scout");
+  });
+
+  it("stepGlyph maps running steps to their Ring v2 kind and settled steps to STEP_GLYPHS", () => {
+    assert.equal(stepGlyph({ kind: "model", state: "running" }), "model");
+    assert.equal(stepGlyph({ kind: "subagent", state: "running" }), "delegating");
+    assert.equal(stepGlyph({ kind: "thought", state: "running" }), "reasoning");
+    assert.equal(stepGlyph({ kind: "tool", state: "running" }), "tool");
+    assert.equal(stepGlyph({ kind: "model", state: "done" }), "complete");
+    assert.equal(stepGlyph({ kind: "tool", state: "awaiting" }), "approval");
+    assert.equal(stepGlyph({ kind: "tool", state: "failed" }), "error");
   });
 });

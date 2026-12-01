@@ -812,12 +812,9 @@ describe("activity feed disclosures", () => {
     assert.ok(!c.startsWith(" expanded"), "the other turn stays shut");
     assert.match(a, /class="activity-trace/);
     assert.doesNotMatch(c, /class="activity-trace/);
-    for (const name of ["run_travel_code", "State changed", "open_trip"]) {
+    for (const name of ["run_travel_code", "State changed", "open_trip", "Thought"]) {
       assert.match(buttonFor(a, name), /aria-expanded="false"/, name);
     }
-    const thought = a.match(/<details\b[^>]*>/)?.[0] ?? "";
-    assert.match(thought, /thought/);
-    assert.doesNotMatch(thought, /\bopen\b/, "the reasoning row stays shut");
     assert.doesNotMatch(a, /Full details|activity-script-detail/);
   });
 
@@ -839,8 +836,7 @@ describe("activity feed disclosures", () => {
     assert.match(a, /aria-label="Full details"/);
     assert.doesNotMatch(c, /Full details/);
     assert.doesNotMatch(a + c, /activity-script-detail/);
-    const thought = a.match(/<details\b[^>]*>/)?.[0] ?? "";
-    assert.doesNotMatch(thought, /\bopen\b/);
+    assert.match(buttonFor(a, "Thought"), /aria-expanded="false"/);
   });
 });
 

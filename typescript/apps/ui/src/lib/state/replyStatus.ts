@@ -156,6 +156,9 @@ export interface TraceStep {
   startedAt: number;
   durationMs: number | null;
   rows: ReplayLogRow[];
+  /** Steps emitted by a subagent workflow, nested under its parent Subagent step in Chat. */
+  children?: TraceStep[];
+  synthetic?: boolean;
 }
 
 /** "jev_evaluator" → "jev"; a qualified callable name → its last part. */
@@ -352,7 +355,7 @@ export function rowHasDetails(row: ReplayLogRow, line?: string): boolean {
 }
 
 export function stepHasDetails(step: TraceStep): boolean {
-  return step.rows.some((row) => rowHasDetails(row, step.note));
+  return (step.children?.length ?? 0) > 0 || step.rows.some((row) => rowHasDetails(row, step.note));
 }
 
 /**

@@ -121,6 +121,7 @@
   }
 
   .glyph-complete { --status-color: var(--text-3); }
+  .glyph-reasoning { --status-color: var(--reasoning); }
   .glyph-approval { --status-color: var(--live); }
   .glyph-error { --status-color: var(--error); }
 

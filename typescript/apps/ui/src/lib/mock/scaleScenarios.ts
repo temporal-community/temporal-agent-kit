@@ -1,6 +1,6 @@
 /* Dev-only fixtures for production-scale load: a session list and a transcript far longer than
    any demo. Selected with `?mock=<name>` in a dev build; see main.ts. */
-import type { AgentDescriptor, AgentInterfaceFunction, AgentSseFrame, JsonRecord, OKFConcept, OKFGraph, OKFLink, Session, SubagentUnavailableCode } from "$lib/api/types";
+import type { AgentDescriptor, AgentInterfaceFunction, AgentSseFrame, JsonRecord, JsonValue, OKFConcept, OKFGraph, OKFLink, Session, SubagentUnavailableCode } from "$lib/api/types";
 import { codeModeScenario } from "./jsonReplyScenarios";
 import { agents, frame, meta, usage, type MockScenario } from "./scenarios";
 
@@ -1859,8 +1859,497 @@ const SCALE_SCENARIOS: Record<string, ScenarioListing & { build: (name: string) 
     variants: { demo: "Demo", worst: "Worst case", empty: "Empty", one: "One", many: "Many (60)" },
     build: () => subagentScenario(dataParam("demo"))
   },
-  codemode: { label: "Code Mode", group: "Agents", build: () => codeModeScenario() }
+  codemode: { label: "Code Mode", group: "Agents", build: () => codeModeScenario() },
+  parallel: { label: "Parallel model calls", group: "Agents", build: () => parallelModelsScenario() }
 };
+
+function parallelModelsScenario(): MockScenario {
+  let clock = 0;
+  let subSeq = 0;
+  const rootId = "7f3c1a";
+  const m = (dt = 0.2) => ({ ...meta(1, (clock += dt)), message_id: "msg-parallel-1" });
+  const tok = (input_tokens: number, output_tokens: number) => ({
+    input_tokens,
+    output_tokens,
+    thought_tokens: 0,
+    cached_tokens: 0,
+    tool_use_tokens: 0,
+    total_tokens: input_tokens + output_tokens
+  });
+
+  interface ParallelSubSpec {
+    key: string;
+    handler: string;
+    prompt: string;
+    reply: string;
+    models: Array<{
+      id: string;
+      model: string;
+      input: number;
+      output: number;
+      thought?: string;
+      tools?: Array<{ id: string; name: string; input: JsonRecord; output: JsonValue }>;
+    }>;
+    directTools?: Array<{ id: string; name: string; input: JsonRecord; output: JsonValue }>;
+    children?: ParallelSubSpec[];
+  }
+
+  const frames: AgentSseFrame[] = [];
+
+  function runSubagents(specs: ParallelSubSpec[], parentId: string): void {
+    const parentMeta = (dt = 0.15) =>
+      parentId === rootId
+        ? m(dt)
+        : { ...meta(1, (clock += dt)), agent_id: parentId, turn_id: `${parentId}-turn-001`, message_id: `${parentId}-msg-1` };
+
+    const entries = specs.map((spec) => {
+      subSeq += 1;
+      const seg = (0xb00000 + subSeq).toString(16);
+      const id = `${parentId}-${seg}`;
+      const workflow_id = `agent-session-parallel-${spec.key}-${subSeq}`;
+      const ownMeta = (dt = 0.15) => ({
+        ...meta(1, (clock += dt)),
+        agent_id: id,
+        turn_id: `${id}-turn-001`,
+        message_id: `${id}-msg-1`
+      });
+      return { spec, id, workflow_id, ownMeta };
+    });
+
+    /* Start sibling subagents concurrently so they overlap in Logs, Timeline, and Latency. */
+    for (const { spec, id, workflow_id, ownMeta } of entries) {
+      frames.push(
+        frame("subagent_started", {
+          type: "subagent_started",
+          ...parentMeta(0.1),
+          subagent_id: id,
+          agent_key: spec.key,
+          workflow_id
+        }),
+        frame("subagent_message_sent", {
+          type: "subagent_message_sent",
+          ...parentMeta(0.08),
+          subagent_id: id,
+          agent_key: spec.key,
+          workflow_id,
+          handler: spec.handler,
+          subagent_turn: 1,
+          from_offset: 0
+        }),
+        frame("message_accepted", {
+          type: "message_accepted",
+          ...ownMeta(0.08),
+          handler: spec.handler,
+          payload: { text: spec.prompt },
+          disposition: "opened"
+        }),
+        frame("turn_started", { type: "turn_started", ...ownMeta(0.05) })
+      );
+    }
+
+    for (const { spec, id, ownMeta } of entries) {
+      /* Direct runner.run_tool calls (possibly parallel) before models start. */
+      if (spec.directTools?.length) {
+        for (const t of spec.directTools) {
+          frames.push(
+            frame("tool_start", {
+              type: "tool_start",
+              ...ownMeta(0.1),
+              tool_id: t.id,
+              tool_name: t.name,
+              tool_input: t.input
+            })
+          );
+        }
+        for (const t of spec.directTools) {
+          frames.push(
+            frame("tool_end", {
+              type: "tool_end",
+              ...ownMeta(0.25),
+              tool_id: t.id,
+              tool_name: t.name,
+              tool_output: t.output
+            })
+          );
+        }
+      }
+
+      /* Start all model interactions in parallel. */
+      for (const mod of spec.models) {
+        frames.push(
+          frame("model_interaction_started", {
+              type: "model_interaction_started", model_interaction_id: mod.id,
+              ...ownMeta(0.1),
+              model: mod.model
+            })
+        );
+      }
+
+      /* Emit per-model thoughts and parallel tool requests. */
+      for (const mod of spec.models) {
+        if (mod.thought) {
+          frames.push(
+            frame("thought_summary", {
+                type: "thought_summary", model_interaction_id: mod.id,
+                ...ownMeta(0.1),
+                delta: { delta: mod.thought }
+              })
+          );
+        }
+        for (const t of mod.tools ?? []) {
+          frames.push(
+            frame("tool_requested", {
+                type: "tool_requested", model_interaction_id: mod.id,
+                ...ownMeta(0.1),
+                tool_id: t.id,
+                tool_name: t.name,
+                tool_input: t.input
+              })
+          );
+        }
+      }
+
+      /* Start and finish all requested tools concurrently. */
+      const allTools = spec.models.flatMap((mod) => mod.tools ?? []);
+      for (const t of allTools) {
+        frames.push(
+          frame("tool_start", {
+            type: "tool_start",
+            ...ownMeta(0.1),
+            tool_id: t.id,
+            tool_name: t.name,
+            tool_input: t.input
+          })
+        );
+      }
+      for (const t of allTools) {
+        frames.push(
+          frame("tool_end", {
+            type: "tool_end",
+            ...ownMeta(0.25),
+            tool_id: t.id,
+            tool_name: t.name,
+            tool_output: t.output
+          })
+        );
+      }
+
+      /* Nested child subagents. */
+      if (spec.children?.length) {
+        runSubagents(spec.children, id);
+      }
+
+      /* End all model interactions. */
+      for (const mod of spec.models) {
+        frames.push(
+          frame("model_interaction_ended", {
+              type: "model_interaction_ended", model_interaction_id: mod.id,
+              ...ownMeta(0.15),
+              model: mod.model,
+              usage: tok(mod.input, mod.output)
+            })
+        );
+      }
+    }
+
+    for (const { spec, id, workflow_id, ownMeta } of entries) {
+      frames.push(
+        frame("message_handler_end", {
+          type: "message_handler_end",
+          ...ownMeta(0.1),
+          output: { text: spec.reply }
+        }),
+        frame("turn_end", { type: "turn_end", ...ownMeta(0.05) }),
+        frame("subagent_reply_received", {
+          type: "subagent_reply_received",
+          ...parentMeta(0.1),
+          subagent_id: id,
+          agent_key: spec.key,
+          workflow_id,
+          handler: spec.handler,
+          subagent_turn: 1,
+          outcome: "ok"
+        }),
+        frame("subagent_stopped", {
+          type: "subagent_stopped",
+          ...parentMeta(0.05),
+          subagent_id: id,
+          agent_key: spec.key,
+          workflow_id
+        })
+      );
+    }
+  }
+
+  frames.push(
+    frame("message_accepted", {
+      type: "message_accepted",
+      ...m(0),
+      handler: "ask",
+      payload: { text: "Compare flight, hotel, transit, dining, and weather options for Tokyo next week." },
+      disposition: "opened"
+    }),
+    frame("turn_started", { type: "turn_started", ...m(0.4) }),
+    frame("tool_start", {
+      type: "tool_start",
+      ...m(0.4),
+      tool_id: "t-profile",
+      tool_name: "load_traveler_prefs",
+      tool_input: { user_id: "u-42" }
+    }),
+    frame("tool_end", {
+      type: "tool_end",
+      ...m(0.8),
+      tool_id: "t-profile",
+      tool_name: "load_traveler_prefs",
+      tool_output: { cabin: "economy", max_stops: 1, neighborhood: "Shibuya" }
+    }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-flights", ...m(0.5), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-hotels", ...m(0.5), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-weather", ...m(0.5), model: "claude-sonnet-4-6" }),
+    frame("thought_summary", {
+        type: "thought_summary", model_interaction_id: "mi-flights",
+        ...m(0.5),
+        delta: { delta: "Checking nonstop SFO → HND fares and seat availability for next Tuesday." }
+      }),
+    frame("thought_summary", {
+        type: "thought_summary", model_interaction_id: "mi-hotels",
+        ...m(0.5),
+        delta: { delta: "Filtering Shibuya hotels with flexible cancellation and recent reviews." }
+      }),
+    frame("tool_requested", {
+        type: "tool_requested", model_interaction_id: "mi-flights",
+        ...m(0.4),
+        tool_id: "t-flights",
+        tool_name: "search_flights",
+        tool_input: { origin: "SFO", destination: "HND", nonstop: true }
+      }),
+    frame("tool_requested", {
+        type: "tool_requested", model_interaction_id: "mi-flights",
+        ...m(0.3),
+        tool_id: "t-seats",
+        tool_name: "check_seat_map",
+        tool_input: { flight: "NH7", cabin: "economy" }
+      }),
+    frame("tool_requested", {
+        type: "tool_requested", model_interaction_id: "mi-hotels",
+        ...m(0.4),
+        tool_id: "t-hotels",
+        tool_name: "search_hotels",
+        tool_input: { area: "Shibuya", nights: 5 }
+      }),
+    frame("tool_requested", {
+        type: "tool_requested", model_interaction_id: "mi-hotels",
+        ...m(0.3),
+        tool_id: "t-reviews",
+        tool_name: "check_hotel_reviews",
+        tool_input: { hotel: "Sequence Miyashita Park" }
+      }),
+    frame("tool_start", { type: "tool_start", ...m(0.4), tool_id: "t-flights", tool_name: "search_flights", tool_input: { origin: "SFO", destination: "HND", nonstop: true } }),
+    frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-seats", tool_name: "check_seat_map", tool_input: { flight: "NH7", cabin: "economy" } }),
+    frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-hotels", tool_name: "search_hotels", tool_input: { area: "Shibuya", nights: 5 } }),
+    frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-reviews", tool_name: "check_hotel_reviews", tool_input: { hotel: "Sequence Miyashita Park" } }),
+    frame("tool_end", { type: "tool_end", ...m(0.8), tool_id: "t-flights", tool_name: "search_flights", tool_output: { carrier: "ANA", price_usd: 940, nonstop: true } }),
+    frame("tool_end", { type: "tool_end", ...m(0.4), tool_id: "t-seats", tool_name: "check_seat_map", tool_output: { window_seats: ["24A", "26K"] } }),
+    frame("tool_end", { type: "tool_end", ...m(0.6), tool_id: "t-hotels", tool_name: "search_hotels", tool_output: { hotel: "Sequence Miyashita Park", nightly_usd: 215 } }),
+    frame("tool_end", { type: "tool_end", ...m(0.4), tool_id: "t-reviews", tool_name: "check_hotel_reviews", tool_output: { rating: 4.7, review_count: 1840 } })
+  );
+
+  const subagents: ParallelSubSpec[] = [
+    {
+      key: "fare_scout",
+      handler: "check",
+      prompt: "Verify ANA economy baggage, change rules, and alliance mileage accrual",
+      reply: "ANA nonstop includes 2 checked bags, 24h free hold, and 5,130 Star Alliance miles.",
+      models: [
+        {
+          id: "scout-fares",
+          model: "gpt-5.4-mini",
+          input: 340,
+          output: 95,
+          thought: "Comparing NH7 basic vs standard economy fare classes.",
+          tools: [
+            { id: "st-rules", name: "fetch_fare_rules", input: { flight: "NH7" }, output: { refund_fee_usd: 0, change_fee_usd: 0 } },
+            { id: "st-miles", name: "compare_alliance_miles", input: { carrier: "ANA", route: "SFO-HND" }, output: { miles: 5130 } }
+          ]
+        },
+        {
+          id: "scout-backup",
+          model: "gpt-5.4-mini",
+          input: 290,
+          output: 80,
+          thought: "Checking JAL JL1 as a backup nonstop."
+        }
+      ],
+      children: [
+        {
+          key: "airline_rules",
+          handler: "lookup",
+          prompt: "ANA NH7 baggage allowance and carry-on limits",
+          reply: "2 checked bags (23 kg) + 10 kg carry-on included.",
+          models: [{ id: "rules-1", model: "gpt-5.4-mini", input: 210, output: 64 }],
+          children: [
+            {
+              key: "baggage_calc",
+              handler: "calculate",
+              prompt: "Check ski/oversize bag fee for NH7",
+              reply: "Standard luggage within 158 cm linear dimensions; $0 extra fee.",
+              models: [{ id: "bag-1", model: "gpt-5.4-mini", input: 120, output: 42 }]
+            }
+          ]
+        },
+        {
+          key: "loyalty_optimizer",
+          handler: "optimize",
+          prompt: "Compare crediting NH7 to United MileagePlus vs Aeroplan",
+          reply: "Aeroplan yields 50% more redeemable points on K-class fares.",
+          models: [
+            { id: "loy-ua", model: "gpt-5.4-mini", input: 195, output: 58 },
+            { id: "loy-ac", model: "claude-sonnet-4-6", input: 230, output: 72 }
+          ]
+        }
+      ]
+    },
+    {
+      key: "hotel_auditor",
+      handler: "audit",
+      prompt: "Audit Shibuya hotel cancellation policy and walking distance to Yamanote line",
+      reply: "Free cancellation until 48h prior; 3-minute walk to Shibuya Station.",
+      models: [
+        {
+          id: "aud-policy",
+          model: "gpt-5.4-mini",
+          input: 260,
+          output: 88,
+          tools: [
+            { id: "ht-cancel", name: "verify_cancellation", input: { hotel: "Sequence Miyashita Park" }, output: { free_until_hours: 48 } },
+            { id: "ht-walk", name: "check_transit_walk", input: { from: "Sequence Miyashita Park", to: "Shibuya Station" }, output: { minutes: 3 } }
+          ]
+        },
+        {
+          id: "aud-alt",
+          model: "claude-sonnet-4-6",
+          input: 310,
+          output: 92
+        }
+      ],
+      children: [
+        {
+          key: "neighborhood_scout",
+          handler: "check",
+          prompt: "Compare Shibuya vs Shinjuku evening noise levels",
+          reply: "Miyashita Park side is quieter than Center Gai.",
+          models: [{ id: "nb-1", model: "gpt-5.4-mini", input: 180, output: 54 }]
+        },
+        {
+          key: "rate_matcher",
+          handler: "check",
+          prompt: "Check corporate and direct booking rates",
+          reply: "Direct booking matches $215/night with late 2pm checkout.",
+          models: [{ id: "rm-1", model: "gpt-5.4-mini", input: 165, output: 49 }]
+        }
+      ]
+    },
+    {
+      key: "transit_planner",
+      handler: "plan",
+      prompt: "Plan Haneda → Shibuya airport transfer and daily IC card",
+      reply: "Keikyu + Yamanote (35 min, ¥520) with Apple Wallet Suica.",
+      directTools: [
+        { id: "tr-nex", name: "lookup_airport_rail", input: { from: "HND", to: "Shibuya" }, output: { minutes: 35, yen: 520 } },
+        { id: "tr-suica", name: "lookup_suica_pass", input: { device: "iOS" }, output: { supported: true } }
+      ],
+      models: [{ id: "tr-1", model: "gpt-5.4-mini", input: 205, output: 68 }],
+      children: [
+        {
+          key: "rail_pass_check",
+          handler: "check",
+          prompt: "Evaluate whether a JR Pass pays off for Tokyo-only stay",
+          reply: "Skip JR Pass; pay-as-you-go Suica is ~80% cheaper.",
+          models: [{ id: "rp-1", model: "gpt-5.4-mini", input: 145, output: 44 }]
+        }
+      ]
+    },
+    {
+      key: "dining_curator",
+      handler: "curate",
+      prompt: "Pick 3 casual Shibuya/Ebisu spots for ramen, izakaya, and coffee",
+      reply: "Afuri Ebisu, Uoshin Shibuya, and Fuglen Tokyo.",
+      models: [
+        { id: "din-ramen", model: "gpt-5.4-mini", input: 220, output: 75 },
+        { id: "din-coffee", model: "claude-sonnet-4-6", input: 245, output: 82 }
+      ],
+      children: [
+        {
+          key: "reservation_check",
+          handler: "check",
+          prompt: "Verify walk-in vs booking requirements",
+          reply: "Walk-in works for Afuri & Fuglen; book Uoshin 3 days ahead.",
+          models: [{ id: "res-1", model: "gpt-5.4-mini", input: 150, output: 48 }]
+        }
+      ]
+    },
+    {
+      key: "weather_advisor",
+      handler: "check",
+      prompt: "Check 10-day Tokyo forecast and packing list",
+      reply: "Mild 17–21°C, light rain possible Thursday; pack a light shell.",
+      models: [
+        {
+          id: "wx-1",
+          model: "claude-sonnet-4-6",
+          input: 190,
+          output: 60,
+          tools: [{ id: "wx-fc", name: "fetch_10day_forecast", input: { city: "Tokyo" }, output: { low_c: 17, high_c: 21 } }]
+        }
+      ]
+    },
+    {
+      key: "itinerary_builder",
+      handler: "draft",
+      prompt: "Draft 5-day Shibuya base itinerary across morning, afternoon, and evening blocks",
+      reply: "5-day draft ready.",
+      models: [
+        { id: "itin-am", model: "claude-sonnet-4-6", input: 380, output: 140 },
+        { id: "itin-pm", model: "claude-sonnet-4-6", input: 360, output: 135 },
+        { id: "itin-eve", model: "gpt-5.4-mini", input: 295, output: 110 }
+      ]
+    }
+  ];
+
+  runSubagents(subagents, rootId);
+
+  frames.push(
+    frame("model_interaction_ended", {
+        type: "model_interaction_ended", model_interaction_id: "mi-weather",
+        ...m(0.4),
+        model: "claude-sonnet-4-6",
+        usage: tok(410, 185)
+      }),
+    frame("model_interaction_ended", {
+        type: "model_interaction_ended", model_interaction_id: "mi-flights",
+        ...m(0.3),
+        model: "gpt-5.4-mini",
+        usage: tok(680, 240)
+      }),
+    frame("model_interaction_ended", {
+        type: "model_interaction_ended", model_interaction_id: "mi-hotels",
+        ...m(0.3),
+        model: "gpt-5.4-mini",
+        usage: tok(720, 260)
+      }),
+    frame("message_handler_end", {
+      type: "message_handler_end",
+      ...m(0.5),
+      output: {
+        text: "Here is your Tokyo summary:\n\n- **Flight:** ANA nonstop SFO → HND ($940, 2 checked bags included, window seats 24A/26K)\n- **Hotel:** Sequence Miyashita Park in Shibuya ($215/night, 4.7★, free 48h cancel, 3 min to Shibuya Station)\n- **Transit:** Haneda → Shibuya in 35 min (¥520) via Apple Wallet Suica\n- **Dining:** Afuri Ebisu, Uoshin Shibuya, Fuglen Tokyo\n- **Weather:** Mild and partly sunny, 17–21°C"
+      }
+    }),
+    frame("turn_end", { type: "turn_end", ...m(0.4) })
+  );
+  const sessions = [{ ...sessionList(1)[0]!, workflow_id: "agent-session-scale-parallel" }];
+  return { agents, sessions, frames, instantFrames: frames.length };
+}
 
 function dense(name: string, turns: number): MockScenario {
   const frames = denseTurns(turns);

@@ -47,10 +47,11 @@ describe("swim lanes for message handlers in one turn", () => {
     assert.equal(byId(graph, "output"), undefined, "the joined handler's reply is not the opener's Output");
   });
 
-  it("draws no outline while one handler runs, and wires Input to its first card", () => {
+  it("draws no outline while one handler runs, and wires Input to Agent runtime", () => {
     const graph = buildAgentGraph(openerStart);
     assert.deepEqual(lanes(graph), []);
-    assert.ok(edgeBetween(graph, "input", "model"));
+    assert.ok(edgeBetween(graph, "input", "agent-runtime"));
+    assert.equal(edgeBetween(graph, "input", "model"), undefined);
   });
 
   it("outlines every lane once a second handler joins, without moving the opener's cards inside the box", () => {

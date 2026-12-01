@@ -328,6 +328,7 @@ js_library(
     deps = [
         ":historyGap",
         ":inboundMessageText",
+        ":replayLog",
     ],
 )
 
@@ -369,6 +370,7 @@ js_library(
     deps = [
         ":handlerReply",
         ":inboundMessageText",
+        ":replayLog",
         ":thoughtSummary",
         ":toolOutput",
     ],
@@ -1070,5 +1072,18 @@ vitest_test(
     src = "outputTone.test.mjs",
     deps = [
         ":flowProjection",
+    ],
+)
+
+vitest_test(
+    name = "parallelModelInteractions_test",
+    src = "parallelModelInteractions.test.mjs",
+    deps = [
+        ":flowProjection",
+        ":nodeLogRows",
+        ":replayLog",
+        ":stepTimeline",
+        ":thoughtSummary",
+        ":transcript",
     ],
 )

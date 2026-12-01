@@ -40,6 +40,12 @@ export type ReplayTone =
 
 export type ReplayMarkerTone = "approval" | "error" | "queue";
 
+export function modelInteractionIdOf(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const value = (data as { model_interaction_id?: unknown }).model_interaction_id;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 export interface ReplayLogRow {
   id: string;
   index: number;
@@ -67,6 +73,7 @@ export interface ReplayLogRow {
   sourceLabel?: string;
   turnId: string;
   messageId?: string;
+  modelInteractionId?: string;
   /** The `steering_id` a `steering_enqueued` minted, or the ones a claim or drop settles. */
   steeringIds?: string[];
   evaluationId?: string;
@@ -252,6 +259,7 @@ function rowFromFrame(
     sourceLabel: entry.label,
     turnId: frame.data.turn_id,
     messageId: frame.data.message_id ?? undefined,
+    modelInteractionId: modelInteractionIdOf(frame.data) ?? undefined,
     evaluationId: "evaluation_id" in frame.data ? frame.data.evaluation_id : undefined,
     evaluator: "evaluator" in frame.data ? frame.data.evaluator : undefined,
     eventOffset:

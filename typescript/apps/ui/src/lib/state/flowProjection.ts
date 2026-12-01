@@ -20,7 +20,7 @@ import {
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { handlerReply, outputSchemaTracker, streamingIsData, stripJsonFence } from "$lib/state/handlerReply";
 import { UNKNOWN_TOOL_INPUT } from "$lib/state/logValue";
-import { formatDuration } from "$lib/state/replayLog";
+import { formatDuration, modelInteractionIdOf } from "$lib/state/replayLog";
 import { NO_THOUGHT_SUMMARY, thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
 
@@ -217,8 +217,28 @@ interface ToolRuntime {
   script?: string;
   parentToolId?: ToolId;
   flowGroup?: number;
+  /** True when a `tool_requested` frame preceded execution; false for direct `runner.run_tool` calls. */
+  wasRequested?: boolean;
+  /** The `model_interaction_id` on `tool_requested`, when the model requested this tool. */
+  requestedByModelId?: string;
   /** Consecutive identical failures stacked onto this node. Absent / 1 = not stacked. */
   retryCount?: number;
+}
+
+/** One model interaction tracked by `model_interaction_id`. Scalar fields only for checkpoint copies. */
+interface ModelInteractionRuntime {
+  id: string;
+  model: string;
+  state: "running" | "finished" | "idle";
+  reasoningState: "idle" | "waiting" | "running" | "captured";
+  reasoningDetail: string;
+  reasoningStartTs: number | null;
+  reasoningEndTs: number | null;
+  replyText: string;
+  inputTokens: number;
+  outputTokens: number;
+  unreportedTokens: boolean;
+  flowGroup: number;
 }
 
 /**
@@ -306,14 +326,19 @@ type RuntimeNodeId =
   | "input"
   | "model"
   | "reasoning"
+  | "mi-summary"
   | "tool-container"
   | "subagent"
   | "output"
+  | ModelInteractionNodeId
+  | ModelInteractionReasoningNodeId
   | ToolRuntimeNodeId
   | ApprovalEvaluationNodeId
   | LaneScopedNodeId
   | SteerNodeId;
 
+type ModelInteractionNodeId = `mi:${string}`;
+type ModelInteractionReasoningNodeId = `mi-reasoning:${string}`;
 type ToolRuntimeNodeId = `tool:${ToolId}`;
 
 /* A joined message handler's own cards. The opener's keep the bare ids above, so a turn
@@ -594,7 +619,19 @@ function markEdgeCues(
   edges: Edge[],
   reducedMotion: boolean
 ): Pick<AgentGraph, "nodes" | "edges"> {
-  const states = new Map(nodes.map((item) => [item.id, edgeStateOf(item.data)]));
+  const hasRuntimeActivity = nodes.some(
+    (item) => item.type !== "agentWorkflow" && item.id !== "input"
+  );
+  const states = new Map(
+    nodes.map((item) => {
+      if (item.type === "agentWorkflow") {
+        const tone = STATUS_TONES[kindFromState(item.data.state, item.data.statusTone ?? item.data.tone)];
+        if (tone === "error") return [item.id, "failed" as EdgeState];
+        return [item.id, (item.data.state !== "idle" || hasRuntimeActivity ? "delivered" : "unreached") as EdgeState];
+      }
+      return [item.id, edgeStateOf(item.data)];
+    })
+  );
   /* Repeated until nothing changes, so a pass costs edges × chain length. */
   for (let changed = true; changed; ) {
     changed = false;
@@ -680,10 +717,43 @@ function isSteerNodeId(id: string): id is SteerNodeId {
   return id.startsWith("steer:");
 }
 
+function modelInteractionNodeId(id: string): ModelInteractionNodeId {
+  return `mi:${id}`;
+}
+
+function modelInteractionReasoningNodeId(id: string): ModelInteractionReasoningNodeId {
+  return `mi-reasoning:${id}`;
+}
+
+function isModelInteractionNodeId(id: string): id is ModelInteractionNodeId {
+  return id.startsWith("mi:");
+}
+
+function isModelInteractionReasoningNodeId(id: string): id is ModelInteractionReasoningNodeId {
+  return id.startsWith("mi-reasoning:");
+}
+
+function shortInteractionSuffix(id: string): string {
+  return id.length <= 10 ? id : id.slice(-6);
+}
+
 function modelPairFor(messageId: MessageId | null): ModelPair {
   return messageId == null
     ? openerModelPair
     : { model: laneScopedNodeId("model", messageId), reasoning: laneScopedNodeId("reasoning", messageId) };
+}
+
+function modelPairsFor(order: RuntimeNodeId[], messageId: MessageId | null): ModelPair[] {
+  const pairs: ModelPair[] = [modelPairFor(messageId)];
+  for (const id of order) {
+    if (isModelInteractionNodeId(id)) {
+      pairs.push({
+        model: id,
+        reasoning: modelInteractionReasoningNodeId(id.slice("mi:".length))
+      });
+    }
+  }
+  return pairs;
 }
 
 /* The opener's lane has no message id of its own in the fold (a frame without one still
@@ -834,11 +904,18 @@ function columnLefts(widths: readonly number[], columns: number, gap: number): n
 function runtimeLayoutFor(
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>,
-  pair: ModelPair = openerModelPair
+  pairs: ModelPair[] = [openerModelPair]
 ): RuntimeLayout {
-  const attachReasoning = order.includes(pair.model) && order.includes(pair.reasoning);
-  const flowOrder = attachReasoning
-    ? order.filter((id) => id !== pair.reasoning)
+  const attachedByModel = new Map<RuntimeNodeId, RuntimeNodeId>();
+  const attachedReasonings = new Set<RuntimeNodeId>();
+  for (const pair of pairs) {
+    if (order.includes(pair.model) && order.includes(pair.reasoning)) {
+      attachedByModel.set(pair.model, pair.reasoning);
+      attachedReasonings.add(pair.reasoning);
+    }
+  }
+  const flowOrder = attachedReasonings.size > 0
+    ? order.filter((id) => !attachedReasonings.has(id))
     : order;
   const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
   const sizes = flowOrder.map((id) => {
@@ -846,8 +923,9 @@ function runtimeLayoutFor(
     const dimensions = data
       ? dimensionsForData(data)
       : { width: stateNodeWidth, height: stateNodeHeight };
-    if (!(attachReasoning && id === pair.model)) return dimensions;
-    const reasoningData = dataById.get(pair.reasoning);
+    const reasoningId = attachedByModel.get(id);
+    if (!reasoningId) return dimensions;
+    const reasoningData = dataById.get(reasoningId);
     const reasoningDimensions = reasoningData
       ? dimensionsForData(reasoningData)
       : dimensions;
@@ -879,11 +957,11 @@ function runtimeLayoutFor(
     contentWidth = Math.max(contentWidth, x - layout.gridStartX + dimensions.width);
     contentHeight = Math.max(contentHeight, y - layout.gridStartY + dimensions.height);
   }
-  if (attachReasoning) {
-    const modelPosition = positions.get(pair.model);
-    const modelData = dataById.get(pair.model);
+  for (const [modelId, reasoningId] of attachedByModel) {
+    const modelPosition = positions.get(modelId);
+    const modelData = dataById.get(modelId);
     if (modelPosition && modelData) {
-      positions.set(pair.reasoning, {
+      positions.set(reasoningId, {
         x: modelPosition.x,
         y: modelPosition.y + dimensionsForData(modelData).height + modelReasoningGap
       });
@@ -929,8 +1007,11 @@ function handlesFor(
     ];
   }
   if (type === "agentWorkflow") {
+    const portY = data ? numericData(data, "portY", height / 2) : height / 2;
     return [
       port("target-top", "target", "top", width / 2 - 1, -1),
+      port("target-left", "target", "left", -1, portY),
+      port("source-right", "source", "right", width + 1, portY),
       port("source-bottom", "source", "bottom", width / 2 - 1, height + 1)
     ];
   }
@@ -1128,32 +1209,109 @@ function offsetGraph(
   };
 }
 
+interface RuntimePositionIndex {
+  ysByX: Map<number, number[]>;
+  xsByY: Map<number, number[]>;
+}
+
+function buildRuntimePositionIndex(positions: ReadonlyMap<RuntimeNodeId, { x: number; y: number }>): RuntimePositionIndex {
+  const ysByX = new Map<number, number[]>();
+  const xsByY = new Map<number, number[]>();
+  for (const pos of positions.values()) {
+    let ys = ysByX.get(pos.x);
+    if (!ys) {
+      ys = [];
+      ysByX.set(pos.x, ys);
+    }
+    ys.push(pos.y);
+
+    let xs = xsByY.get(pos.y);
+    if (!xs) {
+      xs = [];
+      xsByY.set(pos.y, xs);
+    }
+    xs.push(pos.x);
+  }
+  for (const ys of ysByX.values()) ys.sort((a, b) => a - b);
+  for (const xs of xsByY.values()) xs.sort((a, b) => a - b);
+  return { ysByX, xsByY };
+}
+
+function hasValueStrictlyBetween(sorted: readonly number[] | undefined, low: number, high: number): boolean {
+  if (!sorted || sorted.length === 0 || low >= high) return false;
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] <= low) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < sorted.length && sorted[lo] < high;
+}
+
 function runtimeEdgeOptions(
   source: string,
   target: string,
-  runtimeLayout: RuntimeLayout
+  runtimeLayout: RuntimeLayout,
+  positionIndex: RuntimePositionIndex
 ): Parameters<typeof edge>[3] {
   const sourcePosition = runtimeLayout.positions.get(source as RuntimeNodeId);
   const targetPosition = runtimeLayout.positions.get(target as RuntimeNodeId);
   /* A subagent keeps its Output inside the runtime, so its last leg is built here rather
      than with the parent's external Output edges. It is the same leg, so the same kind. */
   const kind = target === "output" ? "output" : "main";
-  return sourcePosition && targetPosition && sourcePosition.y !== targetPosition.y
-    ? { sourceHandle: "source-bottom", targetHandle: "target-top", kind, wrap: true }
+  if (!sourcePosition || !targetPosition) return { kind };
+
+  if (sourcePosition.y !== targetPosition.y) {
+    const blockedBelow = hasValueStrictlyBetween(
+      positionIndex.ysByX.get(sourcePosition.x),
+      sourcePosition.y,
+      targetPosition.y
+    );
+    return {
+      sourceHandle: blockedBelow ? "source-right" : "source-bottom",
+      targetHandle: "target-top",
+      kind,
+      wrap: true
+    };
+  }
+
+  const minX = Math.min(sourcePosition.x, targetPosition.x);
+  const maxX = Math.max(sourcePosition.x, targetPosition.x);
+  const blockedBetween = hasValueStrictlyBetween(
+    positionIndex.xsByY.get(sourcePosition.y),
+    minX,
+    maxX
+  );
+  return blockedBetween
+    ? { sourceHandle: "source-top", targetHandle: "target-top", kind, wrap: true }
     : { kind };
+}
+
+function isModelFlowNode(id: string): boolean {
+  return (
+    id === "model" ||
+    isModelInteractionNodeId(id) ||
+    parseLaneScopedNodeId(id as LocalNodeId)?.kind === "model"
+  );
 }
 
 function runtimeFlowSegments(
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>
-): Array<{ kind: "single"; ids: [RuntimeNodeId] } | { kind: "tools"; ids: RuntimeNodeId[] }> {
+): Array<{ kind: "single"; ids: [RuntimeNodeId] } | { kind: "parallel"; ids: RuntimeNodeId[] }> {
   const segments: Array<
-    { kind: "single"; ids: [RuntimeNodeId] } | { kind: "tools"; ids: RuntimeNodeId[] }
+    { kind: "single"; ids: [RuntimeNodeId] } | { kind: "parallel"; ids: RuntimeNodeId[] }
   > = [];
   let index = 0;
   while (index < order.length) {
     const id = order[index];
-    if (!isToolRuntimeNodeId(id)) {
+    const groupKind = isToolRuntimeNodeId(id)
+      ? "tool"
+      : isModelInteractionNodeId(id)
+        ? "model"
+        : null;
+    if (!groupKind) {
       segments.push({ kind: "single", ids: [id] });
       index += 1;
       continue;
@@ -1170,13 +1328,15 @@ function runtimeFlowSegments(
     index += 1;
     while (
       index < order.length &&
-      isToolRuntimeNodeId(order[index]) &&
+      (groupKind === "tool"
+        ? isToolRuntimeNodeId(order[index])
+        : isModelInteractionNodeId(order[index])) &&
       dataById.get(order[index])?.flowGroup === flowGroup
     ) {
       ids.push(order[index]);
       index += 1;
     }
-    segments.push(ids.length > 1 ? { kind: "tools", ids } : { kind: "single", ids: [id] });
+    segments.push(ids.length > 1 ? { kind: "parallel", ids } : { kind: "single", ids: [id] });
   }
   return segments;
 }
@@ -1186,23 +1346,40 @@ function addRuntimeFlowEdges(
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>,
   runtimeLayout: RuntimeLayout,
-  inputSeen: boolean,
-  inputPlacement: AgentGraphOptions["inputPlacement"]
+  tools: ReadonlyMap<ToolId, ToolRuntime>
 ): void {
-  let sources: string[] = inputSeen && inputPlacement === "external" ? ["input"] : [];
+  const orderSet = new Set<string>(order);
+  const seenEdgeIds = new Set<string>();
+  const positionIndex = buildRuntimePositionIndex(runtimeLayout.positions);
+  const pushEdge = (source: string, target: string) => {
+    const id = `flow-${source}-${target}`;
+    if (seenEdgeIds.has(id)) return;
+    seenEdgeIds.add(id);
+    edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex)));
+  };
+
+  let sources: string[] = [];
   for (const segment of runtimeFlowSegments(order, dataById)) {
-    if (sources.length > 0) {
-      for (const source of sources) {
-        for (const target of segment.ids) {
-          edges.push(
-            edge(
-              `flow-${source}-${target}`,
-              source,
-              target,
-              runtimeEdgeOptions(source, target, runtimeLayout)
-            )
-          );
+    for (const target of segment.ids) {
+      if (isToolRuntimeNodeId(target)) {
+        const tool = tools.get(target.slice("tool:".length));
+        if (tool?.requestedByModelId) {
+          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
+          if (orderSet.has(modelNodeId)) {
+            pushEdge(modelNodeId, target);
+            continue;
+          }
         }
+        if (tool && !tool.wasRequested) {
+          for (const source of sources) {
+            if (isModelFlowNode(source)) continue;
+            pushEdge(source, target);
+          }
+          continue;
+        }
+      }
+      for (const source of sources) {
+        pushEdge(source, target);
       }
     }
     sources = segment.ids;
@@ -1496,6 +1673,10 @@ interface AgentFoldState {
   subagentSubtitle: string;
   subagentDetail: string;
   tools: Map<ToolId, ToolRuntime>;
+  modelInteractions: Map<string, ModelInteractionRuntime>;
+  activeModelInteractionIds: Set<string>;
+  modelInteractionFlowGroup: number;
+  replyDeltasByInteraction: Map<string, string>;
   codeModeChildren: Map<ToolId, ToolId[]>;
   /* Keyed by evaluation_id, not tool_id: an agent may chain evaluators over one call. */
   evaluations: Map<string, EvaluationRuntime>;
@@ -1562,6 +1743,10 @@ function initialState(): AgentFoldState {
     subagentSubtitle: "",
     subagentDetail: "",
     tools: new Map<ToolId, ToolRuntime>(),
+    modelInteractions: new Map<string, ModelInteractionRuntime>(),
+    activeModelInteractionIds: new Set<string>(),
+    modelInteractionFlowGroup: 0,
+    replyDeltasByInteraction: new Map<string, string>(),
     codeModeChildren: new Map<ToolId, ToolId[]>(),
     evaluations: new Map<string, EvaluationRuntime>(),
     resolvedApprovalToolIds: new Set<ToolId>(),
@@ -1663,18 +1848,43 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
    */
   function addLaneFrame(laneState: LaneState, frame: AgentSseFrame, outputSchema: unknown): boolean {
     const pair = modelPairFor(laneState.messageId);
+    const interactionId = modelInteractionIdOf(frame.data);
     switch (frame.event) {
       case "message_handler_start":
         laneState.handlerState = "running";
         return true;
       case "model_interaction_started":
-        markRuntimeNode(pair.model);
+        if (interactionId) {
+          const mi = modelInteractionRuntime(interactionId, frame.data.model);
+          mi.state = "running";
+          mi.reasoningState = "waiting";
+          mi.reasoningStartTs = frame.data.timestamp;
+          markRuntimeNode(modelInteractionNodeId(interactionId));
+        } else {
+          markRuntimeNode(pair.model);
+        }
         laneState.currentModel = frame.data.model ?? "unknown model";
         laneState.modelState = "running";
         laneState.reasoningState = "waiting";
         return true;
       case "model_interaction_ended":
-        markRuntimeNode(pair.model);
+        if (interactionId) {
+          const mi = modelInteractionRuntime(interactionId, frame.data.model);
+          mi.state = "finished";
+          s.activeModelInteractionIds.delete(interactionId);
+          if (mi.reasoningState === "running" || frame.data.usage?.thought_tokens) {
+            mi.reasoningState = "captured";
+          }
+          if (frame.data.usage) {
+            mi.inputTokens += frame.data.usage.input_tokens ?? 0;
+            mi.outputTokens += frame.data.usage.output_tokens ?? 0;
+          } else {
+            mi.unreportedTokens = true;
+          }
+          markRuntimeNode(modelInteractionNodeId(interactionId));
+        } else {
+          markRuntimeNode(pair.model);
+        }
         laneState.currentModel = frame.data.model ?? laneState.currentModel;
         laneState.modelState = "finished";
         if (laneState.reasoningState === "running" || frame.data.usage?.thought_tokens) {
@@ -1682,11 +1892,26 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         }
         return true;
       case "thought_summary":
-        markRuntimeNode(pair.reasoning);
+        if (interactionId) {
+          const mi = modelInteractionRuntime(interactionId);
+          mi.reasoningDetail += thoughtDeltaText(frame.data.delta);
+          mi.reasoningState = "running";
+          mi.reasoningStartTs ??= frame.data.timestamp;
+          mi.reasoningEndTs = frame.data.timestamp;
+          markRuntimeNode(modelInteractionNodeId(interactionId));
+          markRuntimeNode(modelInteractionReasoningNodeId(interactionId));
+        } else {
+          markRuntimeNode(pair.reasoning);
+        }
         laneState.reasoningDetail += thoughtDeltaText(frame.data.delta);
         laneState.reasoningState = "running";
         return true;
       case "reply_delta":
+        if (interactionId) {
+          const mi = modelInteractionRuntime(interactionId);
+          mi.replyText += frame.data.text;
+          markRuntimeNode(modelInteractionNodeId(interactionId));
+        }
         markLaneOutput(laneState);
         laneState.replyText += frame.data.text;
         laneState.replyIsData = streamingIsData(laneState.replyText, outputSchema);
@@ -1807,8 +2032,38 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     if (index !== -1) s.activeCodeModeToolIds.splice(index, 1);
   }
 
+  function modelInteractionRuntime(id: string, model?: string | null): ModelInteractionRuntime {
+    const existing = s.modelInteractions.get(id);
+    if (existing) {
+      if (model) existing.model = model;
+      return existing;
+    }
+    if (s.activeModelInteractionIds.size === 0) s.modelInteractionFlowGroup += 1;
+    s.activeModelInteractionIds.add(id);
+    const created: ModelInteractionRuntime = {
+      id,
+      model: model ?? "unknown model",
+      state: "running",
+      reasoningState: "waiting",
+      reasoningDetail: "",
+      reasoningStartTs: null,
+      reasoningEndTs: null,
+      replyText: "",
+      inputTokens: 0,
+      outputTokens: 0,
+      unreportedTokens: false,
+      flowGroup: s.modelInteractionFlowGroup
+    };
+    s.modelInteractions.set(id, created);
+    return created;
+  }
+
   function resetTurnTools(): void {
     s.tools.clear();
+    s.modelInteractions.clear();
+    s.activeModelInteractionIds.clear();
+    s.modelInteractionFlowGroup = 0;
+    s.replyDeltasByInteraction.clear();
     s.evaluations.clear();
     s.resolvedApprovalToolIds.clear();
     s.deniedApprovalToolIds.clear();
@@ -1819,7 +2074,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     s.runtimeToolFlowGroup = 0;
     for (let index = s.runtimeNodeOrder.length - 1; index >= 0; index -= 1) {
       const id = s.runtimeNodeOrder[index];
-      if (isToolRuntimeNodeId(id) || isSteerNodeId(id) || s.nodeLane.has(id)) {
+      if (
+        isToolRuntimeNodeId(id) ||
+        isModelInteractionNodeId(id) ||
+        isModelInteractionReasoningNodeId(id) ||
+        isSteerNodeId(id) ||
+        s.nodeLane.has(id)
+      ) {
         s.runtimeNodes.delete(s.runtimeNodeOrder[index]);
         s.runtimeNodeOrder.splice(index, 1);
       }
@@ -1829,6 +2090,8 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     for (const id of s.lastFrameByNode.keys()) {
       if (
         isToolRuntimeNodeId(id) ||
+        isModelInteractionNodeId(id) ||
+        isModelInteractionReasoningNodeId(id) ||
         isApprovalEvaluationNodeId(id) ||
         isSteerNodeId(id) ||
         parseLaneScopedNodeId(id)
@@ -1909,31 +2172,80 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       s.runtimeHeaderPrefix = undefined;
       if (s.queued > 0) s.queued -= 1;
     } else if (frame.event === "model_interaction_started") {
-      markRuntimeNode("model");
+      const interactionId = modelInteractionIdOf(frame.data);
+      if (interactionId) {
+        const mi = modelInteractionRuntime(interactionId, frame.data.model);
+        mi.state = "running";
+        mi.reasoningState = "waiting";
+        mi.reasoningStartTs = frame.data.timestamp;
+        markRuntimeNode(modelInteractionNodeId(interactionId));
+      } else {
+        markRuntimeNode("model");
+      }
       s.currentModel = frame.data.model ?? "unknown model";
       s.modelState = "running";
       s.reasoningState = "waiting";
       s.reasoningStartTs = frame.data.timestamp;
     } else if (frame.event === "model_interaction_ended") {
-      markRuntimeNode("model");
+      const interactionId = modelInteractionIdOf(frame.data);
+      if (interactionId) {
+        const mi = modelInteractionRuntime(interactionId, frame.data.model);
+        mi.state = "finished";
+        s.activeModelInteractionIds.delete(interactionId);
+        if (mi.reasoningState === "running" || frame.data.usage?.thought_tokens) {
+          mi.reasoningState = "captured";
+        }
+        if (frame.data.usage) {
+          mi.inputTokens += frame.data.usage.input_tokens ?? 0;
+          mi.outputTokens += frame.data.usage.output_tokens ?? 0;
+        } else {
+          mi.unreportedTokens = true;
+        }
+        markRuntimeNode(modelInteractionNodeId(interactionId));
+      } else {
+        markRuntimeNode("model");
+      }
       s.currentModel = frame.data.model ?? s.currentModel;
-      s.modelState = "finished";
+      s.modelState = s.activeModelInteractionIds.size > 0 ? "running" : "finished";
       if (s.reasoningState === "running" || frame.data.usage?.thought_tokens) {
         s.reasoningState = "captured";
       }
     } else if (frame.event === "thought_summary") {
-      markRuntimeNode("reasoning");
+      const interactionId = modelInteractionIdOf(frame.data);
+      const chunk = thoughtDeltaText(frame.data.delta);
+      if (interactionId) {
+        const mi = modelInteractionRuntime(interactionId);
+        mi.reasoningDetail += chunk;
+        mi.reasoningState = "running";
+        mi.reasoningStartTs ??= frame.data.timestamp;
+        mi.reasoningEndTs = frame.data.timestamp;
+        markRuntimeNode(modelInteractionNodeId(interactionId));
+        markRuntimeNode(modelInteractionReasoningNodeId(interactionId));
+      } else {
+        markRuntimeNode("reasoning");
+      }
       /* Accumulated, not assigned: every producer streams thought text in fragments, so
          the last frame holds the last few words rather than the thought. Assigning is
          what made a Gemini card look right — its mock summary arrives whole — while a
          real one showed its own tail. */
-      s.reasoningDetail += thoughtDeltaText(frame.data.delta);
+      s.reasoningDetail += chunk;
       s.reasoningState = "running";
       s.reasoningStartTs ??= frame.data.timestamp;
       s.reasoningEndTs = frame.data.timestamp;
     } else if (frame.event === "reply_delta") {
+      const interactionId = modelInteractionIdOf(frame.data);
+      if (interactionId) {
+        const mi = modelInteractionRuntime(interactionId);
+        mi.replyText += frame.data.text;
+        markRuntimeNode(modelInteractionNodeId(interactionId));
+      }
       markOutput();
-      s.replyText += frame.data.text;
+      const deltaKey = interactionId ?? "";
+      s.replyDeltasByInteraction.set(
+        deltaKey,
+        (s.replyDeltasByInteraction.get(deltaKey) ?? "") + frame.data.text
+      );
+      s.replyText = [...s.replyDeltasByInteraction.values()].join("\n\n");
       s.replyIsData = streamingIsData(s.replyText, outputSchema);
       s.replyState = "streaming";
     } else if (frame.event === "text_annotation") {
@@ -1983,6 +2295,11 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       s.activeTurn = frame.data.turn_number;
       s.status = "idle";
       s.modelState = "idle";
+      s.activeModelInteractionIds.clear();
+      for (const mi of s.modelInteractions.values()) {
+        if (mi.state === "running") mi.state = "idle";
+        mi.reasoningState = mi.reasoningDetail || mi.reasoningState === "captured" ? "captured" : "idle";
+      }
       /* A run that thought without summarizing has already been marked captured by the
          model_interaction_ended above, and downgrading it here would drop the note the
          card shows in place of the summary it never got. */
@@ -2022,6 +2339,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         runtime.input = runtime.detail;
       }
       if (frame.event === "tool_requested") {
+        runtime.wasRequested = true;
+        const requestedBy = modelInteractionIdOf(frame.data);
+        if (requestedBy) runtime.requestedByModelId = requestedBy;
         runtime.status = "requested";
         runtime.tone = "tool";
         runtime.statusTone = "queue";
@@ -2237,6 +2557,11 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       steers: new Map([...from.steers].map(([id, steer]) => [id, { ...steer }])),
       nodeLane: new Map(from.nodeLane),
       tools: new Map([...from.tools].map(([id, tool]) => [id, { ...tool }])),
+      modelInteractions: new Map(
+        [...from.modelInteractions].map(([id, mi]) => [id, { ...mi }])
+      ),
+      activeModelInteractionIds: new Set(from.activeModelInteractionIds),
+      replyDeltasByInteraction: new Map(from.replyDeltasByInteraction),
       codeModeChildren: new Map(from.codeModeChildren),
       evaluations: new Map([...from.evaluations].map(([id, evaluation]) => [id, { ...evaluation }])),
       resolvedApprovalToolIds: new Set(from.resolvedApprovalToolIds),
@@ -2318,6 +2643,24 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const at = order.indexOf(modelPairFor(laneState.messageId).reasoning);
         if (at >= 0) order.splice(at, 1);
       }
+      for (const mi of s.modelInteractions.values()) {
+        if (mi.reasoningState === "running") continue;
+        const at = order.indexOf(modelInteractionReasoningNodeId(mi.id));
+        if (at >= 0) order.splice(at, 1);
+      }
+      const finishedModelIds = order.filter(
+        (id): id is ModelInteractionNodeId =>
+          isModelInteractionNodeId(id) &&
+          s.modelInteractions.get(id.slice("mi:".length))?.state !== "running"
+      );
+      const anyRunningModel = [...s.modelInteractions.values()].some((mi) => mi.state === "running");
+      if (finishedModelIds.length >= 2 || (finishedModelIds.length >= 1 && anyRunningModel)) {
+        const firstAt = order.indexOf(finishedModelIds[0]!);
+        const dropSet = new Set<RuntimeNodeId>(finishedModelIds);
+        const kept = order.filter((id) => !dropSet.has(id));
+        order.splice(0, order.length, ...kept);
+        order.splice(Math.min(firstAt, order.length), 0, "mi-summary");
+      }
       /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the
          live card, so a turn whose last tool just settled off the canvas would
          have no active node at all. The newest survivor is where the run is. */
@@ -2392,6 +2735,36 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         if (s.currentUserEnvelope && s.currentUserEnvelope !== rendered) {
           sections.push(maybeJsonSection("Raw message", s.currentUserEnvelope));
         }
+      } else if (id === "mi-summary") {
+        const finished = [...s.modelInteractions.values()].filter((mi) => mi.state !== "running");
+        sections.push({
+          label: `Finished model interactions (${finished.length})`,
+          text: JSON.stringify(
+            finished.map((mi) => ({
+              id: mi.id,
+              model: mi.model,
+              state: mi.state,
+              input_tokens: mi.inputTokens,
+              output_tokens: mi.outputTokens
+            })),
+            null,
+            2
+          ),
+          kind: "json"
+        });
+      } else if (isModelInteractionNodeId(id)) {
+        const mi = s.modelInteractions.get(id.slice("mi:".length));
+        const miReasoning = mi?.reasoningDetail || (mi?.reasoningState === "captured" ? NO_THOUGHT_SUMMARY : "");
+        sections.push(
+          replySection("Model output", mi?.replyText ?? ""),
+          textSection("Thought summary", miReasoning, "markdown"),
+          textSection("Model", mi?.model),
+          textSection("Interaction ID", mi?.id)
+        );
+      } else if (isModelInteractionReasoningNodeId(id)) {
+        const mi = s.modelInteractions.get(id.slice("mi-reasoning:".length));
+        const miReasoning = mi?.reasoningDetail || NO_THOUGHT_SUMMARY;
+        sections.push(textSection("Thought summary", miReasoning, "markdown"));
       } else if (id === "model") {
         /* The model's own output and its thinking — the two things asked for by
            name. Both were already in this scope; nothing reached them because the
@@ -2560,6 +2933,64 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           active: activeNodeId === id
         };
       }
+      if (id === "mi-summary") {
+        const finished = [...s.modelInteractions.values()].filter((mi) => mi.state !== "running");
+        const models = [...new Set(finished.map((mi) => mi.model))];
+        const inputSum = finished.reduce((acc, mi) => acc + mi.inputTokens, 0);
+        const outputSum = finished.reduce((acc, mi) => acc + mi.outputTokens, 0);
+        const unreported = finished.filter((mi) => mi.unreportedTokens).length;
+        return {
+          tone: "neutral",
+          title: `${finished.length} model calls`,
+          state: "finished",
+          subtitle: models.length <= 2 ? models.join(", ") : `${models[0]} +${models.length - 1} models`,
+          active: activeNodeId === id,
+          size: "large",
+          metrics: [
+            tokenMetric("input", inputSum, false, unreported),
+            tokenMetric("output", outputSum, false, unreported)
+          ]
+        };
+      }
+      if (isModelInteractionNodeId(id)) {
+        const mi = s.modelInteractions.get(id.slice("mi:".length));
+        const state = mi?.state ?? "idle";
+        const unreported = mi?.unreportedTokens ? 1 : 0;
+        const modelName = mi?.model ?? "unknown model";
+        const duplicateModel =
+          mi != null &&
+          [...s.modelInteractions.values()].filter((other) => other.model === mi.model).length > 1;
+        return {
+          tone: state === "running" ? "model" : "neutral",
+          title: "Model interaction",
+          state,
+          subtitle: duplicateModel ? `${modelName} · ${shortInteractionSuffix(mi.id)}` : modelName,
+          active: activeNodeId === id,
+          size: "large",
+          flowGroup: mi?.flowGroup,
+          metrics: [
+            tokenMetric("input", mi?.inputTokens ?? 0, state === "running", unreported),
+            tokenMetric("output", mi?.outputTokens ?? 0, state === "running", unreported)
+          ]
+        };
+      }
+      if (isModelInteractionReasoningNodeId(id)) {
+        const mi = s.modelInteractions.get(id.slice("mi-reasoning:".length));
+        const state = mi?.reasoningState ?? "idle";
+        const seconds =
+          state === "captured" && mi?.reasoningStartTs != null && mi?.reasoningEndTs != null
+            ? Math.max(0, mi.reasoningEndTs - mi.reasoningStartTs)
+            : null;
+        return {
+          tone: state === "running" || state === "captured" ? "reasoning" : "neutral",
+          title: "Thought summary",
+          state,
+          subtitle: seconds != null ? `thought for ${formatDuration(seconds)}` : "thinking trace",
+          detail: mi?.reasoningDetail || NO_THOUGHT_SUMMARY,
+          nodeHeight: resultNodeHeight,
+          active: activeNodeId === id
+        };
+      }
       if (id === "model") {
         return {
           tone: s.modelState === "running" ? "model" : "neutral",
@@ -2704,7 +3135,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       order.filter((id) => (s.nodeLane.get(id) ?? null) === messageId)
     );
     const laneLayouts = laneOrders.map((laneOrder, index) =>
-      runtimeLayoutFor(laneOrder, runtimeDataById, modelPairFor(laneIds[index] ?? null))
+      runtimeLayoutFor(laneOrder, runtimeDataById, modelPairsFor(laneOrder, laneIds[index] ?? null))
     );
 
     /* How far below a lane's first card row its approval satellites reach, so the next lane
@@ -2796,6 +3227,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         headerPrefix: s.runtimeHeaderPrefix,
         boundaryWidth,
         boundaryHeight,
+        portY: Math.min(
+          boundaryHeight - 24,
+          Math.max(24, layout.input.y + resultNodeHeight / 2 - layout.runtime.y)
+        ),
         interfaces: agentInterface,
         /* The boundary is drawn from state rather than from any one frame, so it
            says what it contains: the run's status and the functions the agent
@@ -3040,31 +3475,40 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     }
     const laneFlowOrders = laneIds.map((messageId, index) => {
       const laneOrder = laneOrders[index]!;
-      const pair = modelPairFor(messageId);
-      if (!(laneOrder.includes(pair.model) && laneOrder.includes(pair.reasoning))) return laneOrder;
-      edges.push(
-        edge(`flow-${pair.model}-${pair.reasoning}`, pair.model, pair.reasoning, {
-          sourceHandle: "source-bottom",
-          targetHandle: "target-top",
-          kind: "reasoning"
-        })
-      );
-      return laneOrder.filter((id) => id !== pair.reasoning);
+      const attachedReasonings = new Set<RuntimeNodeId>();
+      for (const pair of modelPairsFor(laneOrder, messageId)) {
+        if (!(laneOrder.includes(pair.model) && laneOrder.includes(pair.reasoning))) continue;
+        attachedReasonings.add(pair.reasoning);
+        edges.push(
+          edge(`flow-${pair.model}-${pair.reasoning}`, pair.model, pair.reasoning, {
+            sourceHandle: "source-bottom",
+            targetHandle: "target-top",
+            kind: "reasoning"
+          })
+        );
+      }
+      return attachedReasonings.size > 0
+        ? laneOrder.filter((id) => !attachedReasonings.has(id))
+        : laneOrder;
     });
-    /* With outlines drawn, an Input card leads into its lane, not into the first card inside
-       it; the lane is what the message reached. Without them the opener's Input leads into
-       its first card, as it always has. */
-    laneFlowOrders.forEach((laneFlowOrder, index) => {
+    laneFlowOrders.forEach((laneFlowOrder) => {
       addRuntimeFlowEdges(
         edges,
         laneFlowOrder,
         runtimeDataById,
         runtimeLayout,
-        index === 0 && !lanesDrawn && s.inputSeen,
-        inputPlacement
+        shownTools
       );
     });
     const runtimeFlowOrder = laneFlowOrders[0]!;
+    if (!lanesDrawn && s.inputSeen && inputPlacement === "external") {
+      edges.push(
+        edge("flow-input-agent-runtime", "input", "agent-runtime", {
+          sourceHandle: "source-right",
+          targetHandle: "target-left"
+        })
+      );
+    }
     if (lanesDrawn) {
       laneIds.forEach((messageId) => {
         const laneId = laneNodeId(messageId);
@@ -3110,16 +3554,17 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
 
     if (!lanesDrawn && s.outputSeen && outputPlacement === "external") {
       const outputSources = terminalRuntimeSources(runtimeFlowOrder, runtimeDataById);
-      if (outputSources.length > 0) {
+      if (outputSources.length > 1) {
         edges.push(
-          ...outputSources.map((source) =>
-            edge(
-              `flow-${source}-output`,
-              source,
-              "output",
-              { kind: "output" }
-            )
-          )
+          edge("flow-agent-runtime-output", "agent-runtime", "output", {
+            sourceHandle: "source-right",
+            targetHandle: "target-left",
+            kind: "output"
+          })
+        );
+      } else if (outputSources.length === 1) {
+        edges.push(
+          edge(`flow-${outputSources[0]}-output`, outputSources[0]!, "output", { kind: "output" })
         );
       } else if (s.inputSeen) {
         edges.push(
@@ -3399,6 +3844,41 @@ function treeGraph(
       embeddedToolGraphs: childGraphs
     });
     const scoped = scopedGraph(agent, graph, 0, 0, delegations.get(agent.workflowId));
+    const settled =
+      agent.role === "subagent" &&
+      (Boolean(agent.stopped) || graph.status === "idle" || graph.status === "replied") &&
+      childGraphs.every((child) => child.status === "idle" || child.status === "replied");
+    if (options.focus && settled) {
+      const boundary = scoped.nodes.find((item) => item.type === "agentWorkflow");
+      if (boundary) {
+        const nestedCount = childGraphs.length;
+        const title = boundary.data.title.replace(/\s+subagent runtime$/i, "");
+        const subtitle =
+          nestedCount > 0
+            ? `${nestedCount} nested subagent${nestedCount === 1 ? "" : "s"} · finished`
+            : "finished";
+        const compactHeight = boundary.data.headerHeight ?? runtimeHeaderHeight;
+        const compact: AgentGraph = {
+          ...scoped,
+          nodes: [
+            {
+              ...boundary,
+              data: {
+                ...boundary.data,
+                title,
+                subtitle,
+                headerHeight: compactHeight,
+                boundaryWidth: 360,
+                boundaryHeight: compactHeight
+              }
+            }
+          ],
+          edges: []
+        };
+        builtGraphs.push(compact);
+        return compact;
+      }
+    }
     builtGraphs.push(scoped);
     return scoped;
   }

@@ -1,6 +1,7 @@
 import type { AgentInterfaceFunction, AgentSseFrame, FileCitationAnnotation } from "$lib/api/types";
 import { handlerReply, outputSchemaTracker, streamingIsData } from "$lib/state/handlerReply";
 import { messageKey, promptField, renderUserMessage } from "$lib/state/inboundMessageText";
+import { modelInteractionIdOf } from "$lib/state/replayLog";
 import { thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
 
@@ -152,6 +153,7 @@ export function transcriptBuilder(): TranscriptFold {
   // can be streaming under one turn_id at once — keying by turn would merge their replies into
   // one bubble and interleave their text.
   let replyIndexByMessage = new Map<string, number>();
+  let replyDeltasByMessage = new Map<string, Map<string, string>>();
   let userIndexByMessage = new Map<string, number>();
   // The message that enqueued each steering, so a claim or drop settles exactly the ids it names.
   let messageBySteering = new Map<string, string>();
@@ -174,6 +176,7 @@ export function transcriptBuilder(): TranscriptFold {
       items = [];
       schemaOf = outputSchemaTracker();
       replyIndexByMessage = new Map();
+      replyDeltasByMessage = new Map();
       userIndexByMessage = new Map();
       messageBySteering = new Map();
       toolIndexById = new Map();
@@ -298,7 +301,14 @@ export function transcriptBuilder(): TranscriptFold {
         }
         const item = editable(itemIndex);
         if (item?.kind === "agent") {
-          item.text += frame.data.text;
+          const interactionId = modelInteractionIdOf(frame.data) ?? "";
+          let byInteraction = replyDeltasByMessage.get(key);
+          if (!byInteraction) {
+            byInteraction = new Map();
+            replyDeltasByMessage.set(key, byInteraction);
+          }
+          byInteraction.set(interactionId, (byInteraction.get(interactionId) ?? "") + frame.data.text);
+          item.text = [...byInteraction.values()].join("\n\n");
           item.data = streamingIsData(item.text, schema);
         }
       }

@@ -226,7 +226,12 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
     }
     if (row.event === "model_interaction_ended") {
       const running = openModels.get(scope) ?? [];
-      const step = running.findLast((item) => item.name === (row.model ?? "Model")) ?? running.at(-1);
+      const step =
+        (row.modelInteractionId
+          ? running.find((item) => item.rows[0]?.modelInteractionId === row.modelInteractionId)
+          : undefined) ??
+        running.findLast((item) => item.name === (row.model ?? "Model")) ??
+        running.at(-1);
       if (step) {
         running.splice(running.indexOf(step), 1);
         step.rows.push(row);

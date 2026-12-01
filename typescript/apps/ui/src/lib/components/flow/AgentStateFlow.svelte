@@ -225,6 +225,50 @@
       : [{ label: "Node", text: JSON.stringify(data, null, 2), kind: "json" }];
   }
 
+  let hoveredNodeId = $state<string | null>(null);
+
+  const lineageFocusId = $derived.by(() => {
+    const candidate = hoveredNodeId ?? inspectedNode?.id ?? null;
+    if (!candidate) return null;
+    const match = nodes.find((item) => item.id === candidate);
+    if (!match || match.type === "agentWorkflow" || match.type === "agentLane") return null;
+    return candidate;
+  });
+
+  $effect(() => {
+    const root = flowWrapElement;
+    if (!root) return;
+    const focusId = lineageFocusId;
+    const connectedNodes = new Set<string>();
+    const connectedEdges = new Set<string>();
+    if (focusId) {
+      connectedNodes.add(focusId);
+      for (const item of edges) {
+        if (item.source === focusId || item.target === focusId) {
+          connectedEdges.add(item.id);
+          connectedNodes.add(item.source);
+          connectedNodes.add(item.target);
+        }
+      }
+    }
+    const boundaryIds = new Set(
+      nodes
+        .filter((item) => item.type === "agentWorkflow" || item.type === "agentLane")
+        .map((item) => item.id)
+    );
+    for (const el of root.querySelectorAll<HTMLElement>(".svelte-flow__node[data-id]")) {
+      const id = el.dataset.id ?? "";
+      el.classList.toggle(
+        "lineage-dimmed",
+        Boolean(focusId) && !boundaryIds.has(id) && !connectedNodes.has(id)
+      );
+    }
+    for (const el of root.querySelectorAll<HTMLElement>(".svelte-flow__edge[data-id]")) {
+      const id = el.dataset.id ?? "";
+      el.classList.toggle("lineage-dimmed", Boolean(focusId) && !connectedEdges.has(id));
+    }
+  });
+
   function handleNodeClick(node: Node<AgentNodeData>): void {
     inspectedNode = node;
     onNodeSelect?.(node.id);
@@ -295,6 +339,12 @@
     elementsSelectable
     elevateNodesOnSelect={false}
     onnodeclick={({ node }) => handleNodeClick(node)}
+    onnodepointerenter={({ node }) => {
+      hoveredNodeId = node.id;
+    }}
+    onnodepointerleave={({ node }) => {
+      if (hoveredNodeId === node.id) hoveredNodeId = null;
+    }}
     proOptions={{ hideAttribution: true }}
   >
     <AutoFitView
@@ -593,6 +643,22 @@
   .flow-wrap :global(.svelte-flow__node:focus-visible) {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+  }
+
+  .flow-wrap :global(.svelte-flow__node) {
+    transition: filter var(--duration-fast) var(--ease-out);
+  }
+
+  .flow-wrap :global(.svelte-flow__edge) {
+    transition: opacity var(--duration-fast) var(--ease-out);
+  }
+
+  .flow-wrap :global(.svelte-flow__node.lineage-dimmed) {
+    filter: brightness(0.5) saturate(0.6);
+  }
+
+  .flow-wrap :global(.svelte-flow__edge.lineage-dimmed) {
+    opacity: 0.2;
   }
 
   /* One color per kind of flow, read by both the stroke and its arrowhead

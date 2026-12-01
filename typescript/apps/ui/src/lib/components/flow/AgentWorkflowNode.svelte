@@ -21,6 +21,11 @@
   const headerHeight = $derived(
     typeof data.headerHeight === "number" ? `${data.headerHeight}px` : undefined
   );
+  const hasBody = $derived(
+    typeof data.boundaryHeight !== "number" ||
+      typeof data.headerHeight !== "number" ||
+      data.boundaryHeight > data.headerHeight + 2
+  );
   const interfaces = $derived(
     Array.isArray(data.interfaces) ? data.interfaces : []
   );
@@ -43,10 +48,18 @@
   const running = $derived(statusKind === "thinking" || statusKind === "delegating");
   /* Measured by length, not layout; see the same call in AgentStateNode. */
   const titleTip = $derived(data.title.length > 40 ? data.title : undefined);
+  const portTop = $derived(typeof data.portY === "number" ? `${data.portY}px` : "50%");
 </script>
 
 <div class={["workflow-boundary", runtimeRole, `status-${STATUS_TONES[statusKind]}`]}>
   <Handle id="target-top" class="workflow-handle" type="target" position={Position.Top} />
+  <Handle
+    id="target-left"
+    class="workflow-handle"
+    type="target"
+    position={Position.Left}
+    style="top: {portTop}"
+  />
   <div class="workflow-head" style:min-height={headerHeight}>
     <div class="workflow-title-group">
       <span class="workflow-title-row" data-tip={titleTip} data-tip-below>
@@ -81,7 +94,14 @@
     </span>
   </div>
   <!-- The raised floor the runtime's cards stand on (they are separate nodes, laid over it). -->
-  <div class="workflow-body"></div>
+  {#if hasBody}<div class="workflow-body"></div>{/if}
+  <Handle
+    id="source-right"
+    class="workflow-handle"
+    type="source"
+    position={Position.Right}
+    style="top: {portTop}"
+  />
   <Handle id="source-bottom" class="workflow-handle" type="source" position={Position.Bottom} />
 </div>
 

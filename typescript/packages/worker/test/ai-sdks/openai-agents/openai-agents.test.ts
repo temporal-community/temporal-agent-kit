@@ -269,9 +269,11 @@ describe("an Agents SDK turn on a dev server", () => {
     ]);
     const byType = (type: string) =>
       events.filter((e) => e.event.type === type).map((e) => e.event);
+    const [toolCall] = byType("model_interaction_started") as { model_interaction_id: string }[];
     assert.deepStrictEqual(byType("tool_requested"), [
       {
         type: "tool_requested",
+        model_interaction_id: toolCall!.model_interaction_id,
         tool_id: WEATHER_CALL_ID,
         tool_name: "get_weather",
         tool_input: { city: "Paris" },

@@ -251,7 +251,10 @@ class StrandsStreamObserver:
                 self._tool_use = None
                 pub.publish(
                     ToolRequested(
-                        tool_id=tool_id, tool_name=name, tool_input=_parse_tool_input(buffered)
+                        model_interaction_id=self._model_interaction_id,
+                        tool_id=tool_id,
+                        tool_name=name,
+                        tool_input=_parse_tool_input(buffered),
                     )
                 )
         elif "metadata" in event:

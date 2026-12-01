@@ -54,7 +54,9 @@ _EVENTS: list[AgentStreamItem] = [
     ReplyDelta(model_interaction_id="mi-1", text="It's sunny"),
     ThoughtSummaryDelta(model_interaction_id="mi-1", delta={"summary": "thinking"}),
     TextAnnotationDelta(model_interaction_id="mi-1", delta={"annotation": {"url": "https://example.com"}}),
-    ToolRequested(tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"}),
+    ToolRequested(
+        model_interaction_id="mi-1", tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"}
+    ),
     ToolStartEvent(tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"}),
     ToolEndEvent(tool_id="call_1", tool_name="get_weather", tool_output="72F sunny"),
     ModelInteractionStarted(model_interaction_id="mi-1", model="gpt-5.1"),

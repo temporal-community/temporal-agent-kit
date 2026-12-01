@@ -529,6 +529,7 @@ const EVENTS: AgentStreamItem[] = [
   },
   {
     type: "tool_requested",
+    model_interaction_id: "mi-1",
     tool_id: "call_1",
     tool_name: "get_weather",
     tool_input: { city: "boston" },

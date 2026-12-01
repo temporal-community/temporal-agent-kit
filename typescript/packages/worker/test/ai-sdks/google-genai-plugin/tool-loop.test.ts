@@ -113,6 +113,7 @@ describe("a Gemini Interactions tool loop", () => {
         { type: "reply_delta", model_interaction_id: first, text: "check." },
         {
           type: "tool_requested",
+          model_interaction_id: first,
           tool_id: "call_1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },

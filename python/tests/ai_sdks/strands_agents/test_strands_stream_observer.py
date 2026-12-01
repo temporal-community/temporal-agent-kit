@@ -122,10 +122,13 @@ async def test_a_tool_call_streamed_in_fragments_is_one_tool_requested_keyed_by_
         ]
     )
 
+    mi = fake_publisher.events[0].model_interaction_id
     requested = [e for e in fake_publisher.events if isinstance(e, ToolRequested)]
     assert requested == [
-        ToolRequested(tool_id="tu-1", tool_name="get_weather", tool_input={"city": "Paris"}),
-        ToolRequested(tool_id="tu-2", tool_name="roll", tool_input={}),
+        ToolRequested(
+            model_interaction_id=mi, tool_id="tu-1", tool_name="get_weather", tool_input={"city": "Paris"}
+        ),
+        ToolRequested(model_interaction_id=mi, tool_id="tu-2", tool_name="roll", tool_input={}),
     ]
 
 

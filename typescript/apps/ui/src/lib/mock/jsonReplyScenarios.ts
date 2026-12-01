@@ -408,7 +408,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
       reason: "**Read-only.** `search_fares` only queries prices:\n\n- no booking\n- no <script>payment</script> data",
       details: { verdict: "approve", confidence: 0.9, model: "gemini-3.5-flash" }
     }),
-    frame("tool_requested", { type: "tool_requested", ...at(), tool_id: "tool-md-ask", tool_name: "ask_user", tool_input: { question: "Book **TAP 1234** to Lisbon?\n\n- window seat\n- `€312` total" } }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(), tool_id: "tool-md-ask", tool_name: "ask_user", tool_input: { question: "Book **TAP 1234** to Lisbon?\n\n- window seat\n- `€312` total" } }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...at(), tool_id: "tool-md-ask", tool_name: "ask_user", tool_input: { question: "Book **TAP 1234** to Lisbon?\n\n- window seat\n- `€312` total" } })
   ]);
   markdown.agents = agents.map((agent) => ({ ...agent, description: `${agent.description} Uses a *durable* **workflow** per session; see \`agents.toml\`.` }));
@@ -428,7 +428,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     frame("turn_started", { type: "turn_started", ...longAt(1) }),
     frame("message_handler_start", { type: "message_handler_start", ...longAt(1) }),
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...longAt(1), model: "gpt-5.4-mini" }),
-    frame("tool_requested", { type: "tool_requested", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
     frame("tool_start", { type: "tool_start", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
     frame("tool_end", { type: "tool_end", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_output: toolOutput }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...longAt(1), text: longMarkdown }),
@@ -456,7 +456,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
   function toolTurn(n: number): AgentSseFrame[] {
     const m = (d = 0.3) => ({ ...meta(n, (clock += d)), message_id: `msg-${n}-0` });
     const tool = (id: string, name: string, input: Record<string, unknown>, output: JsonValue) => [
-      frame("tool_requested", { type: "tool_requested", ...m(), tool_id: id, tool_name: name, tool_input: input }),
+      frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...m(), tool_id: id, tool_name: name, tool_input: input }),
       frame("tool_start", { type: "tool_start", ...m(), tool_id: id, tool_name: name, tool_input: input }),
       frame("tool_end", { type: "tool_end", ...m(1.2), tool_id: id, tool_name: name, tool_output: output })
     ];
@@ -515,7 +515,7 @@ export function codeModeScenario(): MockScenario {
     const name = hostileNames[i % hostileNames.length]!;
     const input = { index: i, query: name };
     return [
-      frame("tool_requested", { type: "tool_requested", ...cm(), tool_id: id, tool_name: name, tool_input: input }),
+      frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...cm(), tool_id: id, tool_name: name, tool_input: input }),
       frame("tool_start", { type: "tool_start", ...cm(), tool_id: id, tool_name: name, tool_input: input }),
       ...(i < 23 ? [frame("tool_end", { type: "tool_end", ...cm(), tool_id: id, tool_name: name, tool_output: JSON.stringify({ ok: true, name, rows: i }) })] : [])
     ];
@@ -525,7 +525,7 @@ export function codeModeScenario(): MockScenario {
     frame("turn_started", { type: "turn_started", ...cm() }),
     frame("message_handler_start", { type: "message_handler_start", ...cm() }),
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...cm(), model: "gpt-5.4-mini" }),
-    frame("tool_requested", { type: "tool_requested", ...cm(), tool_id: "cm-host", tool_name: "run_temporal_code", tool_input: { script: hostScript } }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...cm(), tool_id: "cm-host", tool_name: "run_temporal_code", tool_input: { script: hostScript } }),
     frame("tool_start", { type: "tool_start", ...cm(), tool_id: "cm-host", tool_name: "run_temporal_code", tool_input: { script: hostScript } }),
     ...children
   ];

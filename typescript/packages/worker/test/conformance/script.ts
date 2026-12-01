@@ -19,16 +19,24 @@ const TokenUsage = z.object({
   total_tokens: count,
 });
 
-/** One model interaction streaming `reply`. */
+/** One tool call a model interaction requests. */
+const ToolCall = z.strictObject({
+  id: z.string(),
+  name: z.enum(TOOL_NAMES),
+  args: z.record(z.string(), z.json()).default({}),
+});
+
+/** One model interaction streaming `reply` and requesting `tool_calls`, which then run. */
 const ModelStep = z.strictObject({
   step: z.literal("model"),
   id: z.string(),
   model: z.string().default("scripted"),
   reply: z.array(z.string()).default([]),
+  tool_calls: z.array(ToolCall).default([]),
   usage: TokenUsage.nullable().default(null),
 });
 
-/** One tool call the model requests. */
+/** One tool call run without a model requesting it. */
 const ToolStep = z.strictObject({
   step: z.literal("tool"),
   id: z.string(),

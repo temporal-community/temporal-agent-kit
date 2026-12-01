@@ -115,6 +115,7 @@ describe("OpenAIStreamObserver", () => {
         },
         {
           type: "tool_requested",
+          model_interaction_id: mi,
           tool_id: "call_XYZ",
           tool_name: "lookup",
           tool_input: { q: "cats" },
@@ -139,9 +140,16 @@ describe("OpenAIStreamObserver", () => {
           responseDone([functionCallItem("call_BUF", "search", '{"n": 42}')]),
         ]),
       );
+      const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
       const requested = out.events.filter((e) => e.type === "tool_requested");
       assert.deepStrictEqual(requested, [
-        { type: "tool_requested", tool_id: "call_BUF", tool_name: "search", tool_input: { n: 42 } },
+        {
+          type: "tool_requested",
+          model_interaction_id: mi,
+          tool_id: "call_BUF",
+          tool_name: "search",
+          tool_input: { n: 42 },
+        },
       ]);
     },
   );
@@ -207,11 +215,13 @@ describe("OpenAIStreamObserver", () => {
         new OpenAIStreamObserver(context("t-8"), { openPublisher: out.openPublisher }),
         streamOf([responseDone([functionCallItem("call_CC", "lookup", '{"q": "dogs"}')])]),
       );
+      const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
       assert.deepStrictEqual(
         out.events.filter((e) => e.type === "tool_requested"),
         [
           {
             type: "tool_requested",
+            model_interaction_id: mi,
             tool_id: "call_CC",
             tool_name: "lookup",
             tool_input: { q: "dogs" },
@@ -227,9 +237,18 @@ describe("OpenAIStreamObserver", () => {
       new OpenAIStreamObserver(context("t-9"), { openPublisher: out.openPublisher }),
       streamOf([fnCallAdded("fc", "call_BAD", "lookup"), argsDone("fc", "lookup", "[1, 2")]),
     );
+    const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(
       out.events.filter((e) => e.type === "tool_requested"),
-      [{ type: "tool_requested", tool_id: "call_BAD", tool_name: "lookup", tool_input: {} }],
+      [
+        {
+          type: "tool_requested",
+          model_interaction_id: mi,
+          tool_id: "call_BAD",
+          tool_name: "lookup",
+          tool_input: {},
+        },
+      ],
     );
   });
 });

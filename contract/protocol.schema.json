@@ -1628,6 +1628,11 @@
           "title": "Type",
           "type": "string"
         },
+        "model_interaction_id": {
+          "description": "Identifier of the model interaction that requested this tool call.",
+          "title": "Model Interaction Id",
+          "type": "string"
+        },
         "tool_id": {
           "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
           "title": "Tool Id",
@@ -1647,6 +1652,7 @@
       },
       "required": [
         "type",
+        "model_interaction_id",
         "tool_id",
         "tool_name",
         "tool_input"

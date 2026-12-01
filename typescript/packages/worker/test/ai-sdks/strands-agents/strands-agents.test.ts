@@ -193,15 +193,20 @@ describe("a harness Strands agent's turn on a dev server", () => {
       ...MODEL_CALL_WITH_REPLY,
       ...TURN_CLOSE,
     ]);
+    const [weatherCall, celsiusCall] = byType(events, "model_interaction_started") as {
+      model_interaction_id: string;
+    }[];
     assert.deepStrictEqual(byType(events, "tool_requested"), [
       {
         type: "tool_requested",
+        model_interaction_id: weatherCall!.model_interaction_id,
         tool_id: "tu-1",
         tool_name: "get_weather",
         tool_input: { city: "Paris" },
       },
       {
         type: "tool_requested",
+        model_interaction_id: celsiusCall!.model_interaction_id,
         tool_id: "tu-2",
         tool_name: "convert_to_celsius",
         tool_input: { fahrenheit: 72 },

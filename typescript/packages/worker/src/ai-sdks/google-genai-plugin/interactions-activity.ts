@@ -290,6 +290,7 @@ export class StreamEventPublisher {
       this.#pendingToolRequests.delete(index);
       this.#publish({
         type: "tool_requested",
+        model_interaction_id: this.#modelInteractionId,
         tool_id: call.id,
         tool_name: call.name,
         tool_input: this.#consolidatedArgs(index, call),

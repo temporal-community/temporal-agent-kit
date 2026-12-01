@@ -129,16 +129,24 @@ describe("StrandsStreamObserver", () => {
       ]),
     );
 
+    const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(
       events.filter((e) => e.type === "tool_requested"),
       [
         {
           type: "tool_requested",
+          model_interaction_id: mi,
           tool_id: "tu-1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },
         },
-        { type: "tool_requested", tool_id: "tu-2", tool_name: "roll", tool_input: {} },
+        {
+          type: "tool_requested",
+          model_interaction_id: mi,
+          tool_id: "tu-2",
+          tool_name: "roll",
+          tool_input: {},
+        },
       ],
     );
   });

@@ -290,6 +290,7 @@ class OpenAIStreamObserver:
         raw = event.arguments or buffered
         pub.publish(
             ToolRequested(
+                model_interaction_id=self._model_interaction_id,
                 tool_id=call_id,
                 tool_name=name,
                 tool_input=_parse_tool_args(raw),

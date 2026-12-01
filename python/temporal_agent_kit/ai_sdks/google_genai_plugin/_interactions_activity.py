@@ -432,6 +432,7 @@ class _StreamEventPublisher:
         if call is not None:
             self._publisher.publish(
                 ToolRequested(
+                    model_interaction_id=self._model_interaction_id,
                     tool_id=call.id,
                     tool_name=call.name,
                     tool_input=self._consolidated_args(event.index, call),

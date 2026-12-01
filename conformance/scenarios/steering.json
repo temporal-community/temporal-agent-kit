@@ -11,15 +11,16 @@
             "id": "model-call-1",
             "reply": [
               "Planning."
+            ],
+            "tool_calls": [
+              {
+                "id": "call-city",
+                "name": "ask_client",
+                "args": {
+                  "question": "Which city?"
+                }
+              }
             ]
-          },
-          {
-            "step": "tool",
-            "id": "call-city",
-            "name": "ask_client",
-            "args": {
-              "question": "Which city?"
-            }
           },
           {
             "step": "model",

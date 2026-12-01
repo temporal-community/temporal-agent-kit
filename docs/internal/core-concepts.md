@@ -31,8 +31,9 @@ exist to express.
   brackets are unconstructible. Queued messages each get their own turn, one at a time.
 - Nested spans inside a turn: `model_interaction_started/ended` pairs (one per model call, with
   `TokenUsage`) and `tool_*` brackets (one per tool call). Every event of one model call,
-  its `reply_delta`, `thought_summary` and `text_annotation` deltas included, carries the same
-  `model_interaction_id`, so concurrent model calls can be told apart.
+  its `reply_delta`, `thought_summary` and `text_annotation` deltas and the `tool_requested` of
+  each call it asks for included, carries the same `model_interaction_id`, so concurrent model
+  calls, and the tool calls each one requested, can be told apart.
 
 **Do not group by `turn_id`.** Two `MidTurn.ACCEPT` handlers streaming concurrently publish under 
 one `turn_id`, and keying on the turn merges their text into one indistinguishable stream. 

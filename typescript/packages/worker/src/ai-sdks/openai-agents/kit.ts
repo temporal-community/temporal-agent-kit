@@ -222,6 +222,7 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
     this.#requested.add(callId);
     this.#publish({
       type: "tool_requested",
+      model_interaction_id: this.#modelInteractionId,
       tool_id: callId,
       tool_name: name,
       tool_input: parseToolArgs(rawArguments),

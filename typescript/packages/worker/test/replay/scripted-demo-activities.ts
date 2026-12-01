@@ -79,6 +79,7 @@ export const scriptedDemoActivities = {
     for (const c of step.toolCalls)
       pub.publish({
         type: "tool_requested",
+        model_interaction_id,
         tool_id: c.id,
         tool_name: c.name,
         tool_input: c.arguments,

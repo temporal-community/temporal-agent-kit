@@ -589,7 +589,10 @@ class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
     )
 
 
-class ToolRequested(ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]]):
+class ToolRequested(
+    ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]],
+    ModelInteractionEvent[Literal[AgentEventType.TOOL_REQUESTED]],
+):
     """The model has requested a tool call that has not begun executing yet.
 
     Precedes :class:`ToolStartEvent` in the tool lifecycle (requested → start →
@@ -599,6 +602,9 @@ class ToolRequested(ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]]):
     """
 
     type: Literal[AgentEventType.TOOL_REQUESTED] = AgentEventType.TOOL_REQUESTED
+    model_interaction_id: str = Field(
+        description="Identifier of the model interaction that requested this tool call."
+    )
     tool_input: dict[str, Any] = Field(
         default_factory=dict,
         description="The full arguments of the requested call, so a UI can render the pending "

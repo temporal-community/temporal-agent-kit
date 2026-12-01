@@ -98,6 +98,16 @@ const Entries = z.object({ values: z.record(z.string(), z.string()).default({}) 
 const play = (description: string, midTurn: MidTurn) =>
   handler({ description, input: Script, output: ScriptReply, midTurn });
 
+async function runTool(
+  runner: AgentWorkflowRunner,
+  call: { id: string; name: keyof typeof TOOLS; args: Record<string, unknown> },
+): Promise<void> {
+  // A failed call is the model's next input.
+  await runner.runTool(call.id, TOOLS[call.name], call.args).catch(() => undefined);
+  // As an AI-SDK adapter does, for the result it hands the model.
+  runner.claimSteering({ toolId: call.id });
+}
+
 async function playScript(
   runner: AgentWorkflowRunner,
   entries: { mutate(recipe: (d: { values: Record<string, string> }) => void): void },
@@ -116,24 +126,24 @@ async function playScript(
         for (const chunk of step.reply)
           runner.publish({ type: "reply_delta", model_interaction_id: step.id, text: chunk });
         reply.push(...step.reply);
+        for (const call of step.tool_calls)
+          runner.publish({
+            type: "tool_requested",
+            model_interaction_id: step.id,
+            tool_id: call.id,
+            tool_name: call.name,
+            tool_input: call.args,
+          });
         runner.publish({
           type: "model_interaction_ended",
           model_interaction_id: step.id,
           model: step.model,
           usage: step.usage,
         });
+        for (const call of step.tool_calls) await runTool(runner, call);
         break;
       case "tool":
-        runner.publish({
-          type: "tool_requested",
-          tool_id: step.id,
-          tool_name: step.name,
-          tool_input: step.args,
-        });
-        // A failed call is the model's next input.
-        await runner.runTool(step.id, TOOLS[step.name], step.args).catch(() => undefined);
-        // As an AI-SDK adapter does, for the result it hands the model.
-        runner.claimSteering({ toolId: step.id });
+        await runTool(runner, step);
         break;
       case "steer":
         runner.steer(step.text);

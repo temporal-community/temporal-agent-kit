@@ -122,6 +122,7 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
         this.#toolUse = null;
         this.#publish({
           type: "tool_requested",
+          model_interaction_id: this.#modelInteractionId,
           tool_id: toolUse.id,
           tool_name: toolUse.name,
           tool_input: parseToolInput(toolUse.input),

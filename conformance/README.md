@@ -35,8 +35,8 @@ The integration publishes only what a model integration would, and only what the
 
 | Step | Publishes, then calls |
 | --- | --- |
-| `model` | `model_interaction_started`, a `reply_delta` per `reply` chunk, `model_interaction_ended` with `usage` |
-| `tool` | `tool_requested`, then `run_tool` with the step's `id`, then `claim_steering` for that id, as an AI-SDK adapter does for the result it hands the model |
+| `model` | `model_interaction_started`, a `reply_delta` per `reply` chunk, a `tool_requested` per `tool_calls` entry, `model_interaction_ended` with `usage`; then runs each `tool_calls` entry as a `tool` step does |
+| `tool` | nothing; `run_tool` with the step's `id`, then `claim_steering` for that id, as an AI-SDK adapter does for the result it hands the model. For a tool no model requested |
 | `state_set`, `state_delete` | nothing; one `mutate()` of the agent's `entries` state |
 | `subagent_start`, `subagent_send`, `subagent_stop` | nothing; the runner's subagent calls |
 | `steer` | nothing; `steer(text)` |

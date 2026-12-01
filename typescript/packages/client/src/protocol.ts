@@ -858,6 +858,10 @@ export interface ToolProgressDelta {
 export interface ToolRequested {
   type: "tool_requested";
   /**
+   * Identifier of the model interaction that requested this tool call.
+   */
+  model_interaction_id: string;
+  /**
    * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
    */
   tool_id: string;

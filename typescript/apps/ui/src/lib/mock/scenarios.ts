@@ -249,6 +249,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(1, 8),
     tool_id: "tool-api-outline-1",
     tool_name: "get_api_outline",
@@ -392,6 +393,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(3, 42),
     tool_id: "tool-doc-search-3",
     tool_name: "search_docs",
@@ -402,6 +404,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(3, 43),
     tool_id: "tool-forum-search-3",
     tool_name: "search_forum",
@@ -575,6 +578,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(5, 77),
     tool_id: "tool-runbook-docs-5",
     tool_name: "read_docs_section",
@@ -610,6 +614,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(5, 83),
     tool_id: "tool-community-5",
     tool_name: "read_forum_thread",
@@ -774,6 +779,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(7, 134),
     tool_id: "tool-budget-7",
     tool_name: "estimate_usage_budget",
@@ -948,6 +954,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(8, 162),
     tool_id: "tool-repo-8",
     tool_name: "inspect_repo",
@@ -1034,6 +1041,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(9, 190),
     tool_id: "tool-mock-file-9a",
     tool_name: "read_mock_file",
@@ -1068,6 +1076,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(9, 196),
     tool_id: "tool-mock-file-9b",
     tool_name: "list_mock_files",
@@ -1264,6 +1273,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("tool_requested", {
     type: "tool_requested",
+    model_interaction_id: "mock",
     ...meta(12, 270),
     tool_id: "tool-export-12",
     tool_name: "write_session_note",

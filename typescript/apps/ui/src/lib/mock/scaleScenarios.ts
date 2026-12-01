@@ -49,7 +49,7 @@ function longTranscript(turns: number, tail = 400): AgentSseFrame[] {
     out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
     if (n % 50 === 0) {
       const tool = { tool_id: `tool-scale-${n}`, tool_name: "write_session_note", tool_input: { title: `Note ${n}` } };
-      out.push(frame("tool_requested", { type: "tool_requested", ...m(), ...tool }));
+      out.push(frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...m(), ...tool }));
       out.push(frame("tool_approval_requested", { type: "tool_approval_requested", ...m(), ...tool }));
     }
     const output = structured ? { records: [{ name: "Ana Souza", email: "ana@example.com", turn: n }], skipped: [] } : { text: prose(n) };
@@ -223,7 +223,7 @@ function approvalsScenario(count: number): MockScenario {
   ];
   for (let i = 0; i < count; i += 1) {
     const tool = { tool_id: `tool-approval-${i}`, tool_name: toolNames[i % toolNames.length]!, tool_input: approvalInputs[i % approvalInputs.length]! };
-    frames.push(frame("tool_requested", { type: "tool_requested", ...meta(2, 5 + i * 0.01), ...tool }));
+    frames.push(frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...meta(2, 5 + i * 0.01), ...tool }));
     frames.push(frame("tool_approval_requested", { type: "tool_approval_requested", ...meta(2, 5 + i * 0.01), ...tool }));
   }
   const sessions = [{ ...sessionList(1)[0]!, workflow_id: `agent-session-scale-approvals${count}`, agent_workflow_type: "QaAgent", label: `${count} pending approvals` }];
@@ -238,7 +238,7 @@ function approvalBurstScenario(count: number): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...meta(1, 1), handler: "ask", payload: { text: "Book flights for 10 people from Las Vegas to New York" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...meta(1, 1) }),
-    frame("tool_requested", { type: "tool_requested", ...meta(1, 2), ...host }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...meta(1, 2), ...host }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...meta(1, 2), ...host })
   ];
   const instantFrames = frames.length;
@@ -387,7 +387,7 @@ function replyScenario(stage: string): MockScenario {
   }
   if (stage === "approval") {
     const tool = { tool_id: "t-gate", tool_name: "refund_customer", tool_input: { amount: 42 } };
-    frames.push(frame("tool_requested", { type: "tool_requested", ...at(2, 2), ...tool }));
+    frames.push(frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(2, 2), ...tool }));
     frames.push(frame("tool_approval_requested", { type: "tool_approval_requested", ...at(2, 2), ...tool }));
   }
   if (stage === "callback") {
@@ -439,7 +439,7 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
   const first = script("s-1", "board = read_trip_board()\nprint(board)");
   frames.push(
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 0.1), model }),
-    frame("tool_requested", { type: "tool_requested", ...at(2, 4.4), ...first }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(2, 4.4), ...first }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 4.7), model, usage: usage(2100, 600, 0, 64) })
   );
   gate(first, 4.7);
@@ -454,7 +454,7 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
   const second = script("s-2", 'trip = open_trip({"description": "Paris, May"})\nflights = search_flights({"origin": "SFO", "destination": "CDG"})\nhotels = search_hotels({"city": "Paris", "nights": 4})');
   frames.push(
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 5.5), model }),
-    frame("tool_requested", { type: "tool_requested", ...at(2, 12.9), ...second }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(2, 12.9), ...second }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 13.0), model, usage: usage(3100, 590, 0, 62) })
   );
   gate(second, 13.0);
@@ -784,7 +784,7 @@ function sessionsBreak(data: string): MockScenario {
   const approval = [
     frame("message_accepted", { type: "message_accepted", ...meta(1, 1), handler: "ask", payload: { text: title300 }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...meta(1, 1) }),
-    frame("tool_requested", { type: "tool_requested", ...meta(1, 2), tool_id: "break-approval", tool_name: "refund_customer", tool_input: { amount: 312 } }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...meta(1, 2), tool_id: "break-approval", tool_name: "refund_customer", tool_input: { amount: 312 } }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...meta(1, 2), tool_id: "break-approval", tool_name: "refund_customer", tool_input: { amount: 312 } })
   ];
   const callback = [
@@ -915,7 +915,7 @@ function steeringScenario(): MockScenario {
     frame("message_handler_start", { type: "message_handler_start", ...ask(1) }),
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...ask(1.2), model }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...ask(2.4), model, usage: usage(1600, 80, 0, 0, 60) }),
-    frame("tool_requested", { type: "tool_requested", ...ask(2.4), ...search }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...ask(2.4), ...search }),
     frame("tool_start", { type: "tool_start", ...ask(2.5), ...search }),
     frame("message_accepted", { type: "message_accepted", ...steer("msg-steer-1", 3), handler: "steer", payload: { text: "Morning departures only" }, disposition: "joined" }),
     frame("message_handler_start", { type: "message_handler_start", ...steer("msg-steer-1", 3) }),
@@ -960,7 +960,7 @@ function mixedScenario(approvals: number, callbacks: number): MockScenario {
     const at = meta(2, 5 + i * 0.01);
     if (c >= callbacks || (a < approvals && i % 2 === 0)) {
       const tool = { tool_id: `tool-approval-${a}`, tool_name: toolNames[a % toolNames.length]!, tool_input: approvalInputs[a % approvalInputs.length]! };
-      frames.push(frame("tool_requested", { type: "tool_requested", ...at, ...tool }));
+      frames.push(frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at, ...tool }));
       frames.push(frame("tool_approval_requested", { type: "tool_approval_requested", ...at, ...tool }));
       a += 1;
     } else {
@@ -1277,7 +1277,7 @@ function usageScenario(variant: string): MockScenario | undefined {
       frames.push(
         frame("tool_start", { type: "tool_start", ...m(1), ...ask }),
         frame("callback_requested", { type: "callback_requested", ...m(0), ...ask, output_schema: { type: "string" } }),
-        frame("tool_requested", { type: "tool_requested", ...m(600), ...gate }),
+        frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...m(600), ...gate }),
         frame("tool_approval_requested", { type: "tool_approval_requested", ...m(0), ...gate })
       );
       for (const [at, id] of [[840, "t-read-1"], [1800, "t-read-2"]] as const) {
@@ -1489,7 +1489,7 @@ function logsWorst(): MockScenario {
   const at = (n: number, dt = 0.05) => meta(n, (clock += dt));
   const tool = (tool_id: string, tool_name: string, tool_input: JsonRecord = {}) => ({ tool_id, tool_name, tool_input });
   const call = (n: number, t: ReturnType<typeof tool>, output: string): AgentSseFrame[] => [
-    frame("tool_requested", { type: "tool_requested", ...at(n), ...t }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(n), ...t }),
     frame("tool_start", { type: "tool_start", ...at(n), ...t }),
     frame("tool_end", { type: "tool_end", ...at(n, 0.4), ...t, tool_output: output })
   ];
@@ -1502,7 +1502,7 @@ function logsWorst(): MockScenario {
     frame("turn_started", { type: "turn_started", ...at(1) }),
     frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(1), model: "gpt-5.4-mini" }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1, 2), model: "gpt-5.4-mini", usage: usage(2100, 600, 0, 64) }),
-    frame("tool_requested", { type: "tool_requested", ...at(1), ...host }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(1), ...host }),
     frame("tool_start", { type: "tool_start", ...at(1), ...host }),
     ...call(1, tool("lw-c1", "search_flights"), "LAS → JFK: 12 fares"),
     ...call(1, tool("lw-c2", "検索_フライト_✈️"), "東京 → 大阪"),
@@ -1520,8 +1520,8 @@ function logsWorst(): MockScenario {
     frame("auto_approval_evaluation_started", { type: "auto_approval_evaluation_started", ...at(1), tool_id: denied.tool_id, tool_name: denied.tool_name, evaluation_id: "lw-eval", evaluator: "jev_evaluator" }),
     frame("auto_approval_evaluation_ended", { type: "auto_approval_evaluation_ended", ...at(1), tool_id: denied.tool_id, tool_name: denied.tool_name, evaluation_id: "lw-eval", evaluator: "jev_evaluator", verdict: "deny", reason: "jev: deletes customer data", details: {} }),
     frame("tool_approval_resolved", { type: "tool_approval_resolved", ...at(1), tool_id: denied.tool_id, tool_name: denied.tool_name, approved: false, reason: "jev: deletes customer data", remember: false }),
-    frame("tool_requested", { type: "tool_requested", ...at(1), ...tool("lw-long", `fetch_${longToken.slice(0, 300)}`) }),
-    frame("tool_requested", { type: "tool_requested", ...at(1), ...gated }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(1), ...tool("lw-long", `fetch_${longToken.slice(0, 300)}`) }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(1), ...gated }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...at(1), ...gated })
   );
   /* Subagents six deep, each on a long workflow id; the deepest one calls a tool with large
@@ -1545,7 +1545,7 @@ function logsWorst(): MockScenario {
     token: longToken.repeat(5).slice(0, 2000)
   });
   frames.push(
-    frame("tool_requested", { type: "tool_requested", ...at(1), ...by, ...deep }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(1), ...by, ...deep }),
     frame("tool_start", { type: "tool_start", ...at(1), ...by, ...deep }),
     frame("tool_end", { type: "tool_end", ...at(1, 0.4), ...by, ...deep, tool_output: "{}" })
   );
@@ -1727,7 +1727,7 @@ function run100k(settled = false): MockScenario {
     if (n % 10 === 0) {
       const gated = { tool_id: `gate-${n}`, tool_name: "refund_customer", tool_input: { amount: n } };
       frames.push(
-        frame("tool_requested", { type: "tool_requested", ...at(), ...gated }),
+        frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(), ...gated }),
         frame("tool_approval_requested", { type: "tool_approval_requested", ...at(), ...gated }),
         frame("tool_approval_resolved", { type: "tool_approval_resolved", ...at(n % 50 === 0 ? 1_800 : 90), tool_id: gated.tool_id, tool_name: gated.tool_name, approved: true, reason: null, remember: false }),
         frame("tool_start", { type: "tool_start", ...at(), ...gated }),

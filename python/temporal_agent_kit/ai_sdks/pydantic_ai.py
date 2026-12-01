@@ -294,6 +294,7 @@ class PydanticAIStreamObserver:
         display/approval; the workflow-side reducer does the authoritative parse on its own copy."""
         pub.publish(
             ToolRequested(
+                model_interaction_id=self._model_interaction_id,
                 tool_id=part.tool_call_id,
                 tool_name=part.tool_name,
                 tool_input=_args_as_dict(part),

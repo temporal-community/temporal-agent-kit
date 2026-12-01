@@ -11,15 +11,16 @@
             "id": "model-call-1",
             "reply": [
               "Working."
+            ],
+            "tool_calls": [
+              {
+                "id": "call-hold",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
             ]
-          },
-          {
-            "step": "tool",
-            "id": "call-hold",
-            "name": "ask_client",
-            "args": {
-              "question": "Continue?"
-            }
           },
           {
             "step": "model",

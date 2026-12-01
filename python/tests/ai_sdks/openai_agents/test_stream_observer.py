@@ -181,6 +181,7 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
         ReplyDelta,
         ThoughtSummaryDelta,
         TextAnnotationDelta,
+        ToolRequested,
     )
     ids = {e.model_interaction_id for e in published if isinstance(e, model_events)}
     assert ids == {starts[0].model_interaction_id} and starts[0].model_interaction_id

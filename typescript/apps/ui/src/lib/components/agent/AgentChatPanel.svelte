@@ -3341,6 +3341,12 @@
     overscroll-behavior: contain;
   }
 
+  /* With no queue drawn the stack is 0px tall, and the banners' 1px live region overflows it:
+     a scroller with nothing focusable inside, which Chrome gives a Tab stop of its own. */
+  .pending-stack:not(:has(:global(.queue))) {
+    overflow-y: hidden;
+  }
+
   .reject-reason {
     min-width: 0;
     box-sizing: border-box;

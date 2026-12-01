@@ -295,6 +295,9 @@ describe("the attention queue", () => {
     assert.match(stack, /\.fold \{[^}]*--rise: calc\(var\(--gap-md\) \* -1\);/, "it folds up into the count, never past the queue's foot");
     assert.match(source("./AgentChatPanel.svelte"), /\.pending-stack \{[^}]*overflow-y: auto;/, "the queue scrolls only a card taller than the room");
     assert.doesNotMatch(source("./AgentChatPanel.svelte"), /\.pending-stack \{[^}]*scrollbar-gutter/, "no gutter held for a folded queue");
+    /* Empty, the 1px live region overflowed the 0px stack, and Chrome gave the empty scroller a
+       nameless Tab stop above every composer. */
+    assert.match(source("./AgentChatPanel.svelte"), /\.pending-stack:not\(:has\(:global\(\.queue\)\)\) \{\s*overflow-y: hidden;/, "no queue, no scroller to Tab to");
     assert.match(stack, /<div class="queue is-open" out:toastClose>/);
     assert.doesNotMatch(source("../../motion/toastClose.ts"), /focus/, "closing moves no focus");
     assert.match(stack, /onclick=\{\(\) => \(open = !open\)\}/, "the chip only toggles; focus stays on it");

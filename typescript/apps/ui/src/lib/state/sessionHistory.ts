@@ -234,3 +234,5 @@ export function everyMinute(tick: (nowMs: number) => void): () => void {
 /** The Session Manager's fixed row heights, px: the windowed list's estimates, and its CSS. */
 export const SESSION_ROW_HEIGHT = { fine: 28, coarse: 36 } as const;
 export const SESSION_HEADING_HEIGHT = 22;
+/** The Archived and Load older rows: headings you can press, so --target-min tall. */
+export const SESSION_HEADING_BUTTON_HEIGHT = 24;

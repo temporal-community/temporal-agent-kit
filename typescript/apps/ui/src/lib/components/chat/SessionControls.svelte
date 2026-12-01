@@ -33,6 +33,7 @@
   import {
     DEFAULT_TEMPORAL_UI,
     SESSION_GONE_TIP,
+    SESSION_HEADING_BUTTON_HEIGHT,
     SESSION_HEADING_HEIGHT,
     SESSION_ROW_HEIGHT,
     UNTITLED_SESSION,
@@ -499,9 +500,11 @@
     getItemKey: (index) => entries[index]?.key ?? index,
     /* The CSS heights below, so measuring a row moves nothing; zoomed text still gets measured. */
     estimateSize: (index) =>
-      entries[index]?.kind === "heading" || entries[index]?.kind === "archive" || entries[index]?.kind === "older"
+      entries[index]?.kind === "heading"
         ? SESSION_HEADING_HEIGHT
-        : coarsePointer.current ? SESSION_ROW_HEIGHT.coarse : SESSION_ROW_HEIGHT.fine,
+        : entries[index]?.kind === "archive" || entries[index]?.kind === "older"
+          ? SESSION_HEADING_BUTTON_HEIGHT
+          : coarsePointer.current ? SESSION_ROW_HEIGHT.coarse : SESSION_ROW_HEIGHT.fine,
     getScrollElement: () => sessionListElement,
     /* A screenful before the list is measured, so the first paint (and SSR) has rows. */
     initialRect: { width: 0, height: 800 },
@@ -1201,9 +1204,11 @@
     }
   }
 
+  /* SESSION_HEADING_BUTTON_HEIGHT: a heading you can press is a full target. */
   .archive-toggle,
   .load-older {
     width: 100%;
+    min-height: var(--target-min);
     border: 0;
     background: transparent;
     font-family: inherit;

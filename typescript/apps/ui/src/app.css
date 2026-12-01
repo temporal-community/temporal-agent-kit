@@ -214,8 +214,12 @@
   --control-height: 28px;
   /* The tallest an image in a reply or tool output draws; a graph card sets a smaller one. */
   --image-max-height: 320px;
+  /* The smallest a pointer target draws: WCAG 2.5.8's 24px square. */
+  --target-min: 24px;
   /* Bare icon toggles that sit inside a text row rather than on a control row. */
-  --icon-target: 20px;
+  --icon-target: var(--target-min);
+  /* One row of a file tree. MountTrees' window estimate is this number. */
+  --tree-row: 20px;
   /* A header row atop a pane or a drawer: one icon target between two --gap-md, and its hairline. */
   --head-height: calc(var(--icon-target) + 2 * var(--gap-md) + 1px);
   /* A folded pane. Wide enough for a sideways kind label and a status pixel. */

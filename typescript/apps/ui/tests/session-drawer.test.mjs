@@ -21,7 +21,7 @@ import {
   writeUrlList
 } from "../src/lib/state/agentRunStorage.ts";
 import { createPaneStack } from "../src/lib/state/paneStack.svelte.ts";
-import { SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT, lastSeenPending, rememberPending } from "../src/lib/state/sessionHistory.ts";
+import { SESSION_HEADING_BUTTON_HEIGHT, SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT, lastSeenPending, rememberPending } from "../src/lib/state/sessionHistory.ts";
 import { installBrowserSurface, sleep, stripComments, waitFor } from "./support/controllerHarness.mjs";
 
 const appSource = readFileSync(
@@ -128,8 +128,11 @@ describe("Session Manager rows", () => {
     assert.match(controls, /new MediaQuery\("pointer: coarse"\)/);
     assert.match(
       controls,
-      /estimateSize: \(index\) =>\s*entries\[index\]\?\.kind === "heading" \|\| entries\[index\]\?\.kind === "archive" \|\| entries\[index\]\?\.kind === "older"\s*\? SESSION_HEADING_HEIGHT\s*: coarsePointer\.current \? SESSION_ROW_HEIGHT\.coarse : SESSION_ROW_HEIGHT\.fine/
+      /estimateSize: \(index\) =>\s*entries\[index\]\?\.kind === "heading"\s*\? SESSION_HEADING_HEIGHT\s*: entries\[index\]\?\.kind === "archive" \|\| entries\[index\]\?\.kind === "older"\s*\? SESSION_HEADING_BUTTON_HEIGHT\s*: coarsePointer\.current \? SESSION_ROW_HEIGHT\.coarse : SESSION_ROW_HEIGHT\.fine/
     );
+    /* The Archived and Load older headings are buttons, so they keep WCAG 2.5.8's 24px target. */
+    assert.equal(Number(appCss.match(/--target-min: (\d+)px;/)?.[1]), SESSION_HEADING_BUTTON_HEIGHT);
+    assert.match(rule(".load-older"), /min-height: var\(--target-min\);/, "Archived and Load older are full targets");
     const row = rule(".session-row");
     assert.match(row, /min-height: var\(--session-row-height\);/);
     assert.match(row, /padding-block: 0;/);

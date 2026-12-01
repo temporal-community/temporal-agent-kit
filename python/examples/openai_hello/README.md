@@ -62,7 +62,7 @@ print(result.results["request_type"])
 ```
 
 Use the turn number returned when the request was accepted. See the
-[evaluator guide](../../../docs/guides/agent-events.md) for how capture selects a run.
+[evaluator guide](../../../docs/guides/evals.md) for how capture selects a run.
 
 ## Layout
 

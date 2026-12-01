@@ -242,7 +242,7 @@ async def test_tool_requested_degrades_when_output_item_added_missed(
     requested = [e for e in fake_publisher.events if isinstance(e, ToolRequested)]
     assert len(requested) == 1
     assert requested[0].tool_id == "fc_orphan"
-    assert requested[0].tool_name == ""
+    assert requested[0].tool_name == "<unnamed tool fc_orphan>"
     assert requested[0].tool_input == {"x": 1}
 
 

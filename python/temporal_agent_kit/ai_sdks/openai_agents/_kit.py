@@ -254,8 +254,8 @@ class OpenAIStreamObserver:
         to the buffered delta fragments. ``tool_id`` is the SDK ``call_id`` (shared
         with the execution lifecycle in ``run_tool``); if the opening
         ``output_item.added`` was somehow missed, we degrade to the item id (and the
-        done event's name, if this SDK version carries one) rather than dropping the
-        request.
+        done event's name if this SDK version carries one, else a visible
+        ``<unnamed tool {item_id}>`` placeholder) rather than dropping the request.
         """
         item_id = event.item_id
         buffered = self._arg_buffers.pop(item_id, "")
@@ -265,7 +265,7 @@ class OpenAIStreamObserver:
         # for SDKs that do carry it) when the opening item was missed.
         entry = self._fn_calls.pop(item_id, None)
         if entry is None:
-            entry = (item_id, getattr(event, "name", None) or "")
+            entry = (item_id, getattr(event, "name", None) or f"<unnamed tool {item_id}>")
         call_id, name = entry
         raw = event.arguments or buffered
         pub.publish(

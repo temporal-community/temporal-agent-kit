@@ -20,12 +20,11 @@ Both decorators accept `name=` to override the function name used as the suite r
 An Activity evaluator uses the same name as its Activity type and exposes its Activity body
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
-For a check that contributes to the suite verdict, use
-`@agent.evaluator_defn(pass_fail=True)` or `@agent.activity_evaluator_defn(pass_fail=True)`.
-Import `PassFail` from `temporal_agent_kit.evals` and set `verdict` to `PassFail.PASS` or
-`PassFail.FAIL` when the check completes. Include the measured `value` when there is
-one, and use `details` for supporting data such as the threshold.
-The Kit records `pass_fail=True` on the result even when the check skips or errors.
+Set `pass_fail=True` on either decorator to include the evaluator in the suite verdict.
+When the evaluator completes, return its own `verdict` as `PassFail.PASS` or
+`PassFail.FAIL`. Import `PassFail` from `temporal_agent_kit.evals`. Include the
+measured `value` when there is one, and use `details` for supporting data such as the threshold.
+The Kit records `pass_fail=True` on the result even when the evaluator skips or errors.
 Evaluators that provide supporting data can return a numeric or string `value` alone.
 
 The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
@@ -120,10 +119,10 @@ retry policy before becoming results. The runner still returns the other evaluat
 An execution error is final for that eval run. After deploying a fix, start the suite
 again for the same `AgentTurn` while the source stream still retains it.
 
-The suite Workflow returns an overall `verdict` alongside the individual results.
-A failed check gives `fail`. With no failed check, an errored check gives `incomplete`.
-Otherwise, at least one passing check gives `pass`, and a suite with no checks or only
-skipped checks gives `unscored`. Skipped checks represent inapplicable criteria.
+The suite Workflow returns an overall `verdict` alongside the individual results. Among
+evaluators with `pass_fail=True`, a failure gives `fail`. If none fail and at least one
+errors, the verdict is `incomplete`. Otherwise, at least one passing result gives `pass`.
+If all of those evaluators skip or there are none, the verdict is `unscored`.
 
 ## Choose the events to inspect
 

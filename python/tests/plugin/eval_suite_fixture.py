@@ -32,9 +32,12 @@ async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult:
 
 @agent.evaluator_defn(pass_fail=True)
 async def check_reply_on_tool_success(evaluation: EvaluatorInput) -> EvaluatorResult:
-    if evaluation.turn_events.of_type(ToolErrorEvent).all:
+    turn = evaluation.turn_events
+    if turn.missing_subagent_turns:
+        return EvaluatorResult(status="skipped", reasoning="Missing subagent tool evidence.")
+    if turn.of_type(ToolErrorEvent).all:
         raise RuntimeError("Cannot check a reply after a tool error.")
-    if not evaluation.turn_events.source_events.reply_text:
+    if not turn.source_events.reply_text:
         return EvaluatorResult(status="skipped", reasoning="No reply.")
     return EvaluatorResult(status="completed", verdict=PassFail.PASS)
 

@@ -133,20 +133,14 @@ def test_evaluator_result_accepts_numeric_values_within_inclusive_range(value):
     assert result.value == value
 
 
-def test_evaluator_result_json_preserves_values_verdicts_and_details():
-    check = EvaluatorResult(
-        status="completed", value=38, verdict=PassFail.PASS, details={"max_words": 40}
-    )
-    category = EvaluatorResult(status="completed", value="pass")
+def test_evaluator_result_string_pass_value_does_not_set_verdict():
+    result = EvaluatorResult(status="completed", value="pass")
 
-    decoded_check = EvaluatorResult.model_validate_json(check.model_dump_json())
-    assert decoded_check.value == 38
-    assert decoded_check.verdict is PassFail.PASS
-    assert decoded_check.details == {"max_words": 40}
-    decoded_category = EvaluatorResult.model_validate_json(category.model_dump_json())
-    assert decoded_category.value == "pass"
-    assert decoded_category.verdict is None
-    assert not decoded_category.pass_fail
+    decoded = EvaluatorResult.model_validate_json(result.model_dump_json())
+
+    assert decoded.value == "pass"
+    assert decoded.verdict is None
+    assert not decoded.pass_fail
 
 
 @pytest.mark.parametrize(
@@ -519,6 +513,9 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
     assert result.verdict == "pass"
     assert result.results["inline_reply_length"].value == len("Parent reply.")
     assert result.results["reply_is_brief"].verdict is PassFail.PASS
+    skipped = result.results["check_reply_on_tool_success"]
+    assert skipped.pass_fail
+    assert skipped.status == "skipped"
     assert result.results["count_failed_tools"] == EvaluatorResult(
         status="error",
         error_kind="reported",

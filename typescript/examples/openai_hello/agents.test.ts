@@ -184,9 +184,12 @@ it("answers a weather question with a get_weather call and a streamed reply", as
     ],
   );
   const ofType = (type: string) => events.filter((e) => e.type === type);
+  const mi = (ofType("model_interaction_started")[0] as { model_interaction_id: string })
+    .model_interaction_id;
   assert.deepStrictEqual(ofType("tool_requested"), [
     {
       type: "tool_requested",
+      model_interaction_id: mi,
       tool_id: CALL_ID,
       tool_name: "get_weather",
       tool_input: { city: "Paris" },

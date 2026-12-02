@@ -121,6 +121,7 @@ js_library(
         ":handlerReply",
         ":inboundMessageText",
         ":logValue",
+        ":modelCallNumbers",
         ":replayLog",
         ":thoughtSummary",
         ":toolOutput",
@@ -203,9 +204,22 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":codeModeNesting",
+        ":modelCallNumbers",
         ":replyStatus",
         "//typescript/apps/ui/src/lib/cost:pricing",
     ],
+)
+
+js_library(
+    name = "modelCallNumbers",
+    srcs = ["modelCallNumbers.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+vitest_test(
+    name = "modelCallNumbers_test",
+    src = "modelCallNumbers.test.mjs",
+    deps = [":modelCallNumbers"],
 )
 
 js_library(

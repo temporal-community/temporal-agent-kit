@@ -20,6 +20,7 @@ import {
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { handlerReply, outputSchemaTracker, streamingIsData, stripJsonFence } from "$lib/state/handlerReply";
 import { UNKNOWN_TOOL_INPUT } from "$lib/state/logValue";
+import { sameModelNumbers } from "$lib/state/modelCallNumbers";
 import { formatDuration, modelInteractionIdOf } from "$lib/state/replayLog";
 import { NO_THOUGHT_SUMMARY, thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
@@ -41,6 +42,8 @@ export interface AgentNodeData {
   title: string;
   state: string;
   subtitle?: string;
+  /** Several labels where one subtitle would run them together: a folded card's models, one each. */
+  pills?: readonly { label: string; tip: string }[];
   detail?: string;
   /** A runtime boundary's one line on why its detail is missing. */
   reason?: string;
@@ -545,6 +548,10 @@ function summarizeAgentInterface(
     .filter((item) => item.name);
 }
 
+/** What a card is called aloud. A model card's pill is its number among same-model calls, so it is part of the name. */
+const nodeName = (data: AgentNodeData): string =>
+  data.variant === "model" && data.subtitle ? `${data.title} ${data.subtitle}` : data.title;
+
 function node(
   id: string,
   position: { x: number; y: number },
@@ -557,7 +564,7 @@ function node(
     position,
     data,
     /* The whole title, which the card may have to clip, and the state it is in. */
-    ariaLabel: `${data.title}, ${data.state}`,
+    ariaLabel: `${nodeName(data)}, ${data.state}`,
     draggable: false,
     selectable: type !== "agentWorkflow",
     zIndex: type === "agentWorkflow" ? 0 : 10
@@ -740,10 +747,6 @@ function isModelInteractionNodeId(id: string): id is ModelInteractionNodeId {
 
 function isModelInteractionReasoningNodeId(id: string): id is ModelInteractionReasoningNodeId {
   return id.startsWith("mi-reasoning:");
-}
-
-function shortInteractionSuffix(id: string): string {
-  return id.length <= 10 ? id : id.slice(-6);
 }
 
 function modelPairFor(messageId: MessageId | null): ModelPair {
@@ -3106,7 +3109,14 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       if (id === "mi-summary") {
         const finished = [...s.modelInteractions.values()].filter((mi) => mi.state !== "running");
-        const models = [...new Set(finished.map((mi) => mi.model))];
+        /* One pill per model, counted, so the pills add up to the title; past two, the rest in a "+N" pill. */
+        const calls = new Map<string, number>();
+        for (const mi of finished) calls.set(mi.model, (calls.get(mi.model) ?? 0) + 1);
+        const named = [...calls].map(([model, count]) => (count > 1 ? `${model} ×${count}` : model));
+        const pills =
+          named.length <= 2
+            ? named.map((label) => ({ label, tip: label }))
+            : [...named.slice(0, 2).map((label) => ({ label, tip: label })), { label: `+${named.length - 2}`, tip: named.slice(2).join(", ") }];
         const inputSum = finished.reduce((acc, mi) => acc + mi.inputTokens, 0);
         const outputSum = finished.reduce((acc, mi) => acc + mi.outputTokens, 0);
         const unreported = finished.filter((mi) => mi.unreportedTokens).length;
@@ -3114,7 +3124,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           tone: "neutral",
           title: `${finished.length} model calls`,
           state: "finished",
-          subtitle: models.length <= 2 ? models.join(", ") : `${models[0]} +${models.length - 1} models`,
+          pills,
           active: activeNodeId === id,
           size: "large",
           metrics: [
@@ -3128,9 +3138,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const state = mi?.state ?? "idle";
         const unreported = mi?.unreportedTokens ? 1 : 0;
         const modelName = mi?.model ?? "unknown model";
-        const duplicateModel =
-          mi != null &&
-          [...s.modelInteractions.values()].filter((other) => other.model === mi.model).length > 1;
+        /* Numbered among the calls that ran together with it (its flow group), as Logs and Chat number them. */
+        const group = mi ? [...s.modelInteractions.values()].filter((other) => other.flowGroup === mi.flowGroup) : [];
+        const callNumber = mi ? (sameModelNumbers(group.map((other) => other.model))[group.indexOf(mi)] ?? null) : null;
+        const duplicateModel = callNumber != null;
         const hasThought =
           mi != null && (mi.reasoningState === "running" || mi.reasoningState === "captured");
         const thoughtSeconds =
@@ -3163,7 +3174,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           variant: "model",
           title: modelName,
           state,
-          subtitle: duplicateModel ? shortInteractionSuffix(mi.id) : undefined,
+          subtitle: callNumber != null ? `#${callNumber}` : undefined,
           detail: liveReply,
           markdown: liveReply != null ? true : undefined,
           active: activeNodeId === id,
@@ -3916,7 +3927,7 @@ function scopedGraph(
     };
     /* Rebuilt from the rewritten title and state, or every child announces itself as the
        generic "Agent runtime, idle" buildAgentGraph named it. */
-    const ariaLabel = [data.title, data.state, reason].filter(Boolean).join(", ");
+    const ariaLabel = [nodeName(data), data.state, reason].filter(Boolean).join(", ");
     return { ...item, id: scopedNodeId(item.id), position, data, ariaLabel };
   });
   const edges = graph.edges.map((item) => ({

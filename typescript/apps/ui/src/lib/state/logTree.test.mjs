@@ -120,8 +120,8 @@ describe("logLines", () => {
     assert.equal(group.collapsed, false, "parallel group opens by default so members are visible");
     assert.equal(group.step.note, "400 tok");
     assert.equal(defaultLines.find((line) => line.kind === "step" && line.step.name === "load_prefs")?.depth, 0);
-    const flights = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini · mi-flights");
-    const hotels = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini · mi-hotels");
+    const flights = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini #1");
+    const hotels = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini #2");
     assert.equal(flights?.depth, 1);
     assert.equal(hotels?.depth, 1);
 
@@ -133,7 +133,7 @@ describe("logLines", () => {
 
     /* Folding the parallel group hides every member and retains all descendant row IDs. */
     const folded = logLines(rows, { [group.step.id]: true });
-    assert.equal(folded.some((line) => line.kind === "step" && line.step.name.includes("mi-flights")), false);
+    assert.equal(folded.some((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini #1"), false);
     const foldedGroup = folded.find((line) => line.kind === "step" && line.step.id === group.step.id);
     assert.equal(foldedGroup?.rowIds.size, rows.length - 2);
   });
@@ -245,7 +245,7 @@ describe("logLines", () => {
     assert.equal(tree.length, 2, "parallel models group + parallel subagents group at root");
     assert.equal(tree[0].name, "2 parallel model calls");
     assert.equal(tree[0].synthetic, true);
-    assert.deepEqual(tree[0].children.map((c) => c.name), ["gpt-5.4-mini · mi-flights", "gpt-5.4-mini · mi-hotels"]);
+    assert.deepEqual(tree[0].children.map((c) => c.name), ["gpt-5.4-mini #1", "gpt-5.4-mini #2"]);
     assert.equal(tree[0].children[0].children[0].name, "search_flights");
 
     assert.equal(tree[1].name, "2 parallel subagents");

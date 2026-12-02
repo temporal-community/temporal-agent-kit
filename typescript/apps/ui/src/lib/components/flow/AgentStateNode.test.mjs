@@ -178,3 +178,25 @@ describe("a card's actions", () => {
     assert.match(html, /<button[^>]*aria-label="Open Input details"[^>]*data-tip="Open details"/);
   });
 });
+
+/* A folded "3 model calls" card listed its models in one comma-joined pill, so a model called twice
+   read as once and a long name cut off the one after it. */
+describe("a card with several labels", () => {
+  it("draws one pill per label, each with its own tip, instead of one comma-joined pill", () => {
+    const html = card({
+      tone: "neutral",
+      title: "3 model calls",
+      state: "finished",
+      pills: [
+        { label: "gpt-5.4-mini ×2", tip: "gpt-5.4-mini ×2" },
+        { label: "claude-sonnet-4-6", tip: "claude-sonnet-4-6" }
+      ]
+    });
+    const pills = [...html.matchAll(/<span class="kind[^"]*"[^>]*data-tip="([^"]+)"[^>]*><span class="kind-text[^"]*">([^<]+)<\/span>/g)].map((m) => [m[1], m[2]]);
+    assert.deepEqual(pills, [
+      ["gpt-5.4-mini ×2", "gpt-5.4-mini ×2"],
+      ["claude-sonnet-4-6", "claude-sonnet-4-6"]
+    ]);
+    assert.doesNotMatch(html, /gpt-5\.4-mini, claude/);
+  });
+});

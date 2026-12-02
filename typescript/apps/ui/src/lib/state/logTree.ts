@@ -11,6 +11,7 @@ import type { SubagentUnavailableCode } from "$lib/api/types";
 import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
 import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow } from "$lib/state/codeModeNesting";
+import { numberedModel, sameModelNumbers } from "$lib/state/modelCallNumbers";
 import type { ReplayLogRow, ReplayMarkerTone } from "$lib/state/replayLog";
 import { traceSteps, type StepState, type TraceStep } from "$lib/state/replyStatus";
 
@@ -88,11 +89,6 @@ interface StepNode {
   synthetic?: boolean;
 }
 
-function shortInteractionSuffix(id: string): string {
-  const trimmed = id.trim();
-  return trimmed.length <= 10 ? trimmed : trimmed.slice(-10);
-}
-
 function stepOrdinalRange(node: StepNode): { start: number; end: number } {
   const start = node.ordinal;
   if (
@@ -144,27 +140,19 @@ function groupParallelSiblings(
   const groupByFirst = new Map<StepNode, StepNode>();
   const grouped = new Set<StepNode>();
   for (const cluster of clusters) {
-    const nameCounts = new Map<string, number>();
     for (const member of cluster) {
       members.add(member);
       grouped.add(member);
-      nameCounts.set(member.step.name, (nameCounts.get(member.step.name) ?? 0) + 1);
     }
+    const numbers = kind === "model" ? sameModelNumbers(cluster.map((member) => member.step.name)) : [];
 
     let totalTokens = 0;
     let minStart = Number.POSITIVE_INFINITY;
     let maxTime = 0;
     const allRows: ReplayLogRow[] = [];
-    for (const member of cluster) {
-      if (kind === "model") {
-        const miId = member.step.rows[0]?.modelInteractionId;
-        if (miId && (nameCounts.get(member.step.name) ?? 0) > 1) {
-          member.step = {
-            ...member.step,
-            name: `${member.step.name} · ${shortInteractionSuffix(miId)}`
-          };
-        }
-      }
+    for (const [index, member] of cluster.entries()) {
+      const number = numbers[index] ?? null;
+      if (number != null) member.step = { ...member.step, name: numberedModel(member.step.name, number) };
       for (const row of member.step.rows) {
         allRows.push(row);
         if (kind === "model" && row.usage?.total) totalTokens += row.usage.total;

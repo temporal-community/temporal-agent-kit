@@ -67,8 +67,9 @@ describe("parallel model interactions", () => {
     assert.equal(byId(graph, "mi:mi-a").data.title, "gpt-5.4-mini");
     assert.equal(byId(graph, "mi:mi-b").data.title, "gpt-5.4-mini");
     assert.equal(byId(graph, "mi:mi-c").data.title, "claude-sonnet-4-6");
-    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "mi-a");
-    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "mi-b");
+    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "#1", "same-model calls are numbered by start order, as in Logs");
+    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "#2");
+    assert.equal(byId(graph, "mi:mi-b").ariaLabel?.split(",")[0], "gpt-5.4-mini #2", "said aloud too, or both read as one model");
     assert.equal(byId(graph, "mi:mi-c").data.subtitle, undefined);
     assert.equal(
       byId(graph, "mi:mi-a").data.nodeWidth,
@@ -255,6 +256,9 @@ describe("parallel model interactions", () => {
     const focused = buildAgentGraph(frames, { focus: true });
     assert.ok(byId(focused, "mi-summary"), "finished model calls collapse into mi-summary");
     assert.equal(byId(focused, "mi-summary").data.title, "2 model calls");
+    /* One comma-joined pill listed each model once, so two calls read as one model. */
+    assert.deepEqual(byId(focused, "mi-summary").data.pills, [{ label: "gpt-5.4-mini ×2", tip: "gpt-5.4-mini ×2" }], "a pill per model, counted to add up to the title");
+    assert.equal(byId(focused, "mi-summary").data.subtitle, undefined);
     assert.equal(byId(focused, "mi:mi-1"), undefined);
     assert.equal(byId(focused, "mi:mi-2"), undefined);
     assert.ok(byId(focused, "mi:mi-3"), "running model call stays expanded");

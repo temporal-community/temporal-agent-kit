@@ -211,6 +211,7 @@
   const hasBody = $derived(
     data.size === "container" ||
       Boolean(data.subtitle) ||
+      Boolean(data.pills?.length) ||
       hasResult ||
       metricsWithIcons.length > 0 ||
       Boolean(data.thought)
@@ -345,7 +346,13 @@
 
   {#if hasBody}
     <div class="body">
-      {#if data.subtitle}
+      {#if data.pills?.length}
+        <span class="kinds">
+          {#each data.pills as pill (pill.label)}
+            <span class="kind" dir="auto" data-tip={pill.tip}><span class="kind-text">{pill.label}</span></span>
+          {/each}
+        </span>
+      {:else if data.subtitle}
         <span class="kind" dir="auto">
           {#if prompt}<TextQuote size={11} aria-hidden="true" />{/if}
           <span class="kind-text">{data.subtitle}</span>
@@ -597,6 +604,19 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* One row: a long model name cuts its own pill, never the pill beside it. */
+  .kinds {
+    min-width: 0;
+    max-width: 100%;
+    display: flex;
+    gap: var(--gap-xs);
+    overflow: hidden;
+  }
+
+  .kinds > .kind {
+    flex: 0 1 auto;
   }
 
   /* The message is the point of the card, so it is set as text to be read. */

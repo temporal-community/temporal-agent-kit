@@ -50,9 +50,10 @@ export interface AgentNodeData {
   markdown?: boolean;
   active?: boolean;
   size?: "default" | "large" | "container";
-  /** A card drawn as something other than a step: "prompt" is the reader's own words. */
-  variant?: "prompt";
+  /** A card's visual kind: prompt (user message), model (Cpu), tool (Wrench), or subagent (Bot). */
+  variant?: "prompt" | "model" | "tool" | "subagent";
   runtimeRole?: "parent" | "subagent";
+  workflowId?: string;
   statusTone?: AgentNodeTone;
   /** Lit ports by handle id, each in a CSS color; set by markEdgeCues. */
   ports?: Record<string, string>;
@@ -64,6 +65,10 @@ export interface AgentNodeData {
   resultHeight?: number;
   flowGroup?: number;
   metrics?: Metric[];
+  /** Collapsible thought summary attached directly to a Model interaction card. */
+  thought?: { label: string; text: string; streaming?: boolean };
+  /** Compact icon+count summary for collapsed subagent cards. */
+  summaryCounts?: { models: number; tools: number; subagents: number };
   interfaces?: AgentInterfaceSummary[];
   /** Never empty — see contextFor(). The inspector renders these in order. */
   context?: AgentNodeContext[];
@@ -419,11 +424,12 @@ const largeStateNodeHeight = 150;
  * that reserved 210px for nodes whose detail happened to parse as a script.
  */
 const resultNodeHeight = 231;
+const toolResultNodeHeight = 156;
 const runtimeColumnGap = 45;
 const runtimeRowGap = 45;
 const modelReasoningGap = 24;
 const embeddedToolPadding = 18;
-const embeddedToolHeaderHeight = 116;
+const embeddedToolHeaderHeight = 84;
 const embeddedToolGap = 32;
 const codeModePadding = 18;
 /**
@@ -463,13 +469,16 @@ const layout = {
  * share the turn.
  *
  * Every number here fits inside the space a single-handler runtime already leaves around its
- * cards: the label row sits in the 32px between the box's 88px header and the first card row,
- * and the outline's foot in the 40px under the last one. So the opener's cards inside the box
- * stay where they are when outlines appear.
+ * cards: the label row and its gap take 31 of the 32px between the box's 88px header and the
+ * first card row, and the outline's foot sits in the 40px under the last one. So the opener's
+ * cards inside the box stay where they are when outlines appear.
  */
 const laneBox = {
   insetX: 16,
-  headerHeight: 28,
+  /** The label's row; AgentLaneNode's `.lane-head` is held at this height. */
+  labelRow: 28,
+  /** Between the label row and the lane's first cards: all the room left under the box's header band. */
+  labelGap: 3,
   padBottom: 16,
   /** Under the label row of a lane with nothing in it, which shrinks to that row. */
   emptyPadBottom: 8,
@@ -901,10 +910,26 @@ function columnLefts(widths: readonly number[], columns: number, gap: number): n
   return lefts;
 }
 
+const maxAdaptiveCardWidth = 360;
+
+/**
+ * Width a non-container card needs so its title and status chip fit on one line
+ * without ellipsis. Clamped to keep extreme names from blowing up the canvas.
+ */
+function preferredCardWidth(data: AgentNodeData): number {
+  const base = dimensionsForData(data).width;
+  if (data.size === "container" || typeof data.nodeWidth === "number") {
+    return base;
+  }
+  const estimated = Math.ceil(data.title.length * 8.2 + data.state.length * 7.2 + 78);
+  return Math.max(base, Math.min(maxAdaptiveCardWidth, estimated));
+}
+
 function runtimeLayoutFor(
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>,
-  pairs: ModelPair[] = [openerModelPair]
+  pairs: ModelPair[] = [openerModelPair],
+  tools?: ReadonlyMap<ToolId, ToolRuntime>
 ): RuntimeLayout {
   const attachedByModel = new Map<RuntimeNodeId, RuntimeNodeId>();
   const attachedReasonings = new Set<RuntimeNodeId>();
@@ -914,9 +939,123 @@ function runtimeLayoutFor(
       attachedReasonings.add(pair.reasoning);
     }
   }
+
+  /* When two or more parallel model interactions share a lane, lay each model
+     out on its own horizontal swimlane row (model -> reasoning -> its requested
+     tools) so parallel streams read left-to-right without crossing edges. */
+  const parallelModels = order.filter((id) => isModelInteractionNodeId(id));
+  if (parallelModels.length >= 2) {
+    const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
+    const dimsOf = (id: RuntimeNodeId): NodeDimensions => {
+      const data = dataById.get(id);
+      return data ? dimensionsForData(data) : { width: stateNodeWidth, height: stateNodeHeight };
+    };
+
+    const toolsByModel = new Map<string, RuntimeNodeId[]>();
+    const claimed = new Set<RuntimeNodeId>();
+    for (const modelNodeId of parallelModels) {
+      claimed.add(modelNodeId);
+      const reasoningId = attachedByModel.get(modelNodeId);
+      if (reasoningId) claimed.add(reasoningId);
+      toolsByModel.set(modelNodeId.slice("mi:".length), []);
+    }
+    if (tools) {
+      for (const id of order) {
+        if (!isToolRuntimeNodeId(id)) continue;
+        const requestedBy = tools.get(id.slice("tool:".length))?.requestedByModelId;
+        if (requestedBy && toolsByModel.has(requestedBy)) {
+          toolsByModel.get(requestedBy)!.push(id);
+          claimed.add(id);
+        }
+      }
+    }
+
+    const firstModelIdx = order.findIndex((id) => isModelInteractionNodeId(id));
+    const preNodes: RuntimeNodeId[] = [];
+    const postNodes: RuntimeNodeId[] = [];
+    for (let i = 0; i < order.length; i += 1) {
+      const id = order[i]!;
+      if (claimed.has(id)) continue;
+      if (i < firstModelIdx) preNodes.push(id);
+      else postNodes.push(id);
+    }
+
+    const rows: RuntimeNodeId[][] = [];
+    if (preNodes.length > 0) rows.push(preNodes);
+    for (const modelNodeId of parallelModels) {
+      const row: RuntimeNodeId[] = [modelNodeId];
+      const reasoningId = attachedByModel.get(modelNodeId);
+      if (reasoningId) row.push(reasoningId);
+      const requested = toolsByModel.get(modelNodeId.slice("mi:".length)) ?? [];
+      row.push(...requested);
+      rows.push(row);
+    }
+    if (postNodes.length > 0) rows.push(postNodes);
+
+    /* Align peer cards in each column to the widest non-container peer in that
+       column so titles do not truncate while swimlanes stay crisp and aligned. */
+    const columnWidths: number[] = [];
+    for (const row of rows) {
+      for (let col = 0; col < row.length; col += 1) {
+        const data = dataById.get(row[col]!);
+        if (!data || data.size === "container") continue;
+        columnWidths[col] = Math.max(columnWidths[col] ?? 0, preferredCardWidth(data));
+      }
+    }
+    for (const row of rows) {
+      for (let col = 0; col < row.length; col += 1) {
+        const data = dataById.get(row[col]!);
+        const colWidth = columnWidths[col];
+        if (data && data.size !== "container" && colWidth != null) {
+          data.nodeWidth = colWidth;
+        }
+      }
+    }
+
+    let cursorY = layout.gridStartY;
+    let contentWidth = stateNodeWidth;
+    let contentHeight = stateNodeHeight;
+    for (const row of rows) {
+      let cursorX = layout.gridStartX;
+      let rowHeight = 0;
+      for (const id of row) {
+        const dims = dimsOf(id);
+        positions.set(id, { x: cursorX, y: cursorY });
+        cursorX += dims.width + runtimeColumnGap;
+        rowHeight = Math.max(rowHeight, dims.height);
+      }
+      const rowWidth = Math.max(stateNodeWidth, cursorX - layout.gridStartX - runtimeColumnGap);
+      contentWidth = Math.max(contentWidth, rowWidth);
+      contentHeight = Math.max(contentHeight, cursorY - layout.gridStartY + rowHeight);
+      cursorY += rowHeight + runtimeRowGap;
+    }
+
+    return {
+      positions,
+      boundaryWidth: layout.runtimePaddingX + contentWidth + layout.runtimePaddingX,
+      boundaryHeight: layout.gridStartY - layout.runtime.y + contentHeight + 40,
+      contentHeight
+    };
+  }
+
   const flowOrder = attachedReasonings.size > 0
     ? order.filter((id) => !attachedReasonings.has(id))
     : order;
+  const gridColWidths: number[] = [];
+  for (let slot = 0; slot < flowOrder.length; slot += 1) {
+    const data = dataById.get(flowOrder[slot]!);
+    if (!data || data.size === "container") continue;
+    const col = slot % layout.columns;
+    gridColWidths[col] = Math.max(gridColWidths[col] ?? 0, preferredCardWidth(data));
+  }
+  for (let slot = 0; slot < flowOrder.length; slot += 1) {
+    const data = dataById.get(flowOrder[slot]!);
+    const col = slot % layout.columns;
+    const colWidth = gridColWidths[col];
+    if (data && data.size !== "container" && colWidth != null) {
+      data.nodeWidth = colWidth;
+    }
+  }
   const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
   const sizes = flowOrder.map((id) => {
     const data = dataById.get(id);
@@ -1158,7 +1297,7 @@ function codeModeContainerDimensions(childCount: number): NodeDimensions {
       Math.max(0, columns - 1) * codeModeColumnGap,
     height:
       codeModeHeaderHeight +
-      rows * resultNodeHeight +
+      rows * toolResultNodeHeight +
       Math.max(0, rows - 1) * codeModeRowGap +
       codeModePadding
   };
@@ -1169,7 +1308,7 @@ function codeModeChildPosition(index: number): { x: number; y: number } {
   const row = Math.floor(index / codeModeColumns);
   return {
     x: codeModePadding + column * (stateNodeWidth + codeModeColumnGap),
-    y: codeModeHeaderHeight + row * (resultNodeHeight + codeModeRowGap)
+    y: codeModeHeaderHeight + row * (toolResultNodeHeight + codeModeRowGap)
   };
 }
 
@@ -1623,6 +1762,7 @@ function sameFold(a: AgentGraphOptions, b: AgentGraphOptions): boolean {
 
 interface AgentGraphFold {
   add(frame: AgentSseFrame): void;
+  summaryCounts(nestedSubagents: number): AgentNodeData["summaryCounts"];
   /** The subagent lifecycle frames folded so far, in order, whether or not this graph draws them. */
   readonly delegations: readonly AgentSseFrame[];
   usage(): CostSummary;
@@ -1668,12 +1808,14 @@ interface AgentFoldState {
   nodeLane: Map<RuntimeNodeId, MessageId>;
   /* The lane of the frame being folded, so markRuntimeNode files a new node under it. */
   currentLaneId: MessageId | null;
-  runtimeHeaderPrefix: string | undefined;
   subagentState: string;
   subagentSubtitle: string;
   subagentDetail: string;
   tools: Map<ToolId, ToolRuntime>;
   modelInteractions: Map<string, ModelInteractionRuntime>;
+  seenModelIds: Set<string>;
+  anonymousModelCalls: number;
+  seenToolIds: Set<string>;
   activeModelInteractionIds: Set<string>;
   modelInteractionFlowGroup: number;
   replyDeltasByInteraction: Map<string, string>;
@@ -1738,12 +1880,14 @@ function initialState(): AgentFoldState {
     steers: new Map<string, SteerRuntime>(),
     nodeLane: new Map<RuntimeNodeId, MessageId>(),
     currentLaneId: null,
-    runtimeHeaderPrefix: undefined,
     subagentState: "idle",
     subagentSubtitle: "",
     subagentDetail: "",
     tools: new Map<ToolId, ToolRuntime>(),
     modelInteractions: new Map<string, ModelInteractionRuntime>(),
+    seenModelIds: new Set<string>(),
+    anonymousModelCalls: 0,
+    seenToolIds: new Set<string>(),
     activeModelInteractionIds: new Set<string>(),
     modelInteractionFlowGroup: 0,
     replyDeltasByInteraction: new Map<string, string>(),
@@ -2108,6 +2252,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     ledger.add(frame);
     if (!("type" in frame.data)) return;
     s.currentFrame = frame;
+    if (frame.event === "model_interaction_started") {
+      const miId = modelInteractionIdOf(frame.data);
+      if (miId) s.seenModelIds.add(miId);
+      else s.anonymousModelCalls += 1;
+    } else if (frame.event === "tool_start" && typeof frame.data.tool_id === "string") {
+      s.seenToolIds.add(frame.data.tool_id);
+    }
     if (frame.event === "message_accepted") accepted.push(frame);
     const outputSchema = schemaOf(frame, foldOptions.agentInterface);
     /* Every event is attributed by its envelope's message_id. One that belongs to a handler
@@ -2169,7 +2320,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       /* The last turn's reply was just cleared above; its card would sit empty ahead of
          this turn's tools until a reply frame puts it back after them. */
       if (s.runtimeNodes.delete("output")) s.runtimeNodeOrder.splice(s.runtimeNodeOrder.indexOf("output"), 1);
-      s.runtimeHeaderPrefix = undefined;
       if (s.queued > 0) s.queued -= 1;
     } else if (frame.event === "model_interaction_started") {
       const interactionId = modelInteractionIdOf(frame.data);
@@ -2304,7 +2454,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
          model_interaction_ended above, and downgrading it here would drop the note the
          card shows in place of the summary it never got. */
       s.reasoningState = s.reasoningDetail || s.reasoningState === "captured" ? "captured" : "idle";
-      s.runtimeHeaderPrefix = "Turn end";
       s.latestNodeId = null;
     } else if (
       frame.event === "tool_requested" ||
@@ -2560,6 +2709,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       modelInteractions: new Map(
         [...from.modelInteractions].map(([id, mi]) => [id, { ...mi }])
       ),
+      seenModelIds: new Set(from.seenModelIds),
+      anonymousModelCalls: from.anonymousModelCalls,
+      seenToolIds: new Set(from.seenToolIds),
       activeModelInteractionIds: new Set(from.activeModelInteractionIds),
       replyDeltasByInteraction: new Map(from.replyDeltasByInteraction),
       codeModeChildren: new Map(from.codeModeChildren),
@@ -2594,6 +2746,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
 
   return {
     add,
+    summaryCounts(nestedSubagents: number): AgentNodeData["summaryCounts"] {
+      const models = s.seenModelIds.size + s.anonymousModelCalls;
+      const tools = s.seenToolIds.size;
+      return models > 0 || tools > 0 || nestedSubagents > 0
+        ? { models, tools, subagents: nestedSubagents }
+        : undefined;
+    },
     get delegations() {
       return delegations;
     },
@@ -2624,6 +2783,18 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     const retryRedirect = collapseConsecutiveFailedRetries(order, shownTools);
     if (activeNodeId && retryRedirect.has(activeNodeId)) {
       activeNodeId = retryRedirect.get(activeNodeId)!;
+    }
+
+    /* Thought summaries for model_interaction_id calls render inline as a
+       collapsible drawer on the Model interaction card itself rather than
+       spawning separate Thought summary cards across the swimlane. */
+    for (const mi of s.modelInteractions.values()) {
+      const miNodeId = modelInteractionNodeId(mi.id);
+      const reasoningId = modelInteractionReasoningNodeId(mi.id);
+      if (order.includes(miNodeId)) {
+        const at = order.indexOf(reasoningId);
+        if (at >= 0) order.splice(at, 1);
+      }
     }
 
     /* Read before the focus fold, which can drop the reasoning node: the summary
@@ -2861,10 +3032,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       if (kind === "model") {
         return {
-          tone: laneState.modelState === "running" ? "model" : "neutral",
-          title: "Model interaction",
+          tone: laneState.modelState === "idle" ? "neutral" : "model",
+          variant: "model",
+          title: laneState.currentModel || "Model interaction",
           state: laneState.modelState,
-          subtitle: laneState.currentModel,
           size: "large",
           active
         };
@@ -2960,18 +3131,56 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const duplicateModel =
           mi != null &&
           [...s.modelInteractions.values()].filter((other) => other.model === mi.model).length > 1;
+        const hasThought =
+          mi != null && (mi.reasoningState === "running" || mi.reasoningState === "captured");
+        const thoughtSeconds =
+          hasThought &&
+          mi.reasoningState === "captured" &&
+          mi.reasoningStartTs != null &&
+          mi.reasoningEndTs != null
+            ? Math.max(0, mi.reasoningEndTs - mi.reasoningStartTs)
+            : null;
+        const thought = hasThought
+          ? {
+              label:
+                mi.reasoningState === "running"
+                  ? "Thinking…"
+                  : thoughtSeconds != null && thoughtSeconds >= 1
+                    ? `Thought · ${formatDuration(thoughtSeconds)}`
+                    : "Thought",
+              text: mi.reasoningDetail || NO_THOUGHT_SUMMARY,
+              streaming: mi.reasoningState === "running"
+            }
+          : undefined;
+        const hasTokens = (mi?.inputTokens ?? 0) > 0 || (mi?.outputTokens ?? 0) > 0;
+        const showMetrics = state !== "running" || hasTokens;
+        const liveReply = state === "running" && mi?.replyText ? mi.replyText : undefined;
+        const compactRunningHeight =
+          !showMetrics && !thought && !liveReply ? (duplicateModel ? 86 : 34) : undefined;
         return {
-          tone: state === "running" ? "model" : "neutral",
-          title: "Model interaction",
+          tone: state === "idle" ? "neutral" : "model",
+          statusTone: state === "running" && mi?.reasoningState === "running" ? "reasoning" : undefined,
+          variant: "model",
+          title: modelName,
           state,
-          subtitle: duplicateModel ? `${modelName} · ${shortInteractionSuffix(mi.id)}` : modelName,
+          subtitle: duplicateModel ? shortInteractionSuffix(mi.id) : undefined,
+          detail: liveReply,
+          markdown: liveReply != null ? true : undefined,
           active: activeNodeId === id,
           size: "large",
+          nodeHeight: thought?.streaming
+            ? stateNodeHeight + 44
+            : liveReply
+              ? resultNodeHeight
+              : compactRunningHeight,
           flowGroup: mi?.flowGroup,
-          metrics: [
-            tokenMetric("input", mi?.inputTokens ?? 0, state === "running", unreported),
-            tokenMetric("output", mi?.outputTokens ?? 0, state === "running", unreported)
-          ]
+          metrics: showMetrics
+            ? [
+                tokenMetric("input", mi?.inputTokens ?? 0, state === "running", unreported),
+                tokenMetric("output", mi?.outputTokens ?? 0, state === "running", unreported)
+              ]
+            : undefined,
+          thought
         };
       }
       if (isModelInteractionReasoningNodeId(id)) {
@@ -2993,10 +3202,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       if (id === "model") {
         return {
-          tone: s.modelState === "running" ? "model" : "neutral",
-          title: "Model interaction",
+          tone: s.modelState === "idle" ? "neutral" : "model",
+          variant: "model",
+          title: s.currentModel || "Model interaction",
           state: s.modelState,
-          subtitle: s.currentModel,
           active: activeNodeId === id,
           size: "large",
           metrics: [
@@ -3040,6 +3249,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const retryCount = runtime?.retryCount ?? 1;
         return {
           tone: runtime?.tone ?? "neutral",
+          variant: "tool",
           title: runtime?.name ?? "Tool",
           state: retryCount > 1 ? `${toolStatus} ×${retryCount}` : toolStatus,
           statusTone: runtime?.statusTone,
@@ -3047,7 +3257,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           detail,
           size: codeModeDimensions ? "container" : undefined,
           nodeWidth: codeModeDimensions?.width,
-          nodeHeight: codeModeDimensions?.height ?? resultNodeHeight,
+          nodeHeight: codeModeDimensions?.height ?? toolResultNodeHeight,
           /* Only for a Code Mode host: the container class otherwise squeezes the
              result body to leave room for children, which is right for the subagent
              container and wrong for a card showing a script. */
@@ -3076,6 +3286,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (id === "tool-container") {
         return {
           ...delegatedState(options.embeddedToolGraphs ?? []),
+          variant: "subagent",
           title: "Subagent activity",
           subtitle: "delegated runtimes",
           active: activeNodeId === id,
@@ -3135,7 +3346,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       order.filter((id) => (s.nodeLane.get(id) ?? null) === messageId)
     );
     const laneLayouts = laneOrders.map((laneOrder, index) =>
-      runtimeLayoutFor(laneOrder, runtimeDataById, modelPairsFor(laneOrder, laneIds[index] ?? null))
+      runtimeLayoutFor(laneOrder, runtimeDataById, modelPairsFor(laneOrder, laneIds[index] ?? null), s.tools)
     );
 
     /* How far below a lane's first card row its approval satellites reach, so the next lane
@@ -3180,12 +3391,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         : lanesDrawn
           ? Math.max(laneLayout.contentHeight, satelliteReach(laneLayout))
           : laneLayout.contentHeight;
-      const laneHeight =
-        laneBox.headerHeight + (empty ? laneBox.emptyPadBottom : contentHeight + laneBox.padBottom);
+      /* Where the cards start under the lane's top: the label row, then its gap when there are cards. */
+      const head = laneBox.labelRow + (empty ? 0 : laneBox.labelGap);
+      const laneHeight = head + (empty ? laneBox.emptyPadBottom : contentHeight + laneBox.padBottom);
       const overhang = Math.max(0, (endHeightOf(index) - laneHeight) / 2);
-      const laneTop =
-        index === 0 ? layout.gridStartY - laneBox.headerHeight : slotBottom + laneBox.gap + overhang;
-      const shift = laneTop + laneBox.headerHeight - layout.gridStartY;
+      const laneTop = index === 0 ? layout.gridStartY - head : slotBottom + laneBox.gap + overhang;
+      const shift = laneTop + head - layout.gridStartY;
       for (const [id, position] of laneLayout.positions) {
         positions.set(id, { x: position.x, y: position.y + shift });
       }
@@ -3224,7 +3435,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         title: "Agent runtime",
         state: runtimeStatus === "idle" ? "idle" : runtimeStatus,
         subtitle: "model calls, tool execution, and internal state",
-        headerPrefix: s.runtimeHeaderPrefix,
         boundaryWidth,
         boundaryHeight,
         portY: Math.min(
@@ -3479,10 +3689,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       for (const pair of modelPairsFor(laneOrder, messageId)) {
         if (!(laneOrder.includes(pair.model) && laneOrder.includes(pair.reasoning))) continue;
         attachedReasonings.add(pair.reasoning);
+        const modelPos = runtimeLayout.positions.get(pair.model);
+        const reasoningPos = runtimeLayout.positions.get(pair.reasoning);
+        const horizontal = modelPos != null && reasoningPos != null && modelPos.y === reasoningPos.y;
         edges.push(
           edge(`flow-${pair.model}-${pair.reasoning}`, pair.model, pair.reasoning, {
-            sourceHandle: "source-bottom",
-            targetHandle: "target-top",
+            sourceHandle: horizontal ? "source-right" : "source-bottom",
+            targetHandle: horizontal ? "target-left" : "target-top",
             kind: "reasoning"
           })
         );
@@ -3525,13 +3738,14 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     }
 
     /* A steer leads to the call whose result carried it to the model, normally in the opener's
-       lane above, for the one beat its claim is held. If that card has been folded away it
-       leads to the claiming lane's model, then to the lane itself, so it never points at
-       nothing. */
+       lane above. It stays bright while the claim is held and settles into a quiet dashed link
+       afterward so the settled graph still shows which call carried the steer. If that card has
+       been folded away it leads to the claiming lane's model, then to the lane itself, so it
+       never points at nothing. */
     const drawnNodeIds = new Set(nodes.map((item) => item.id));
     for (const steer of s.steers.values()) {
       const steerId = steerNodeId(steer.id);
-      if (steer.status !== "claimed" || !lingeringTools.has(steerId) || !drawnNodeIds.has(steerId)) continue;
+      if (steer.status !== "claimed" || !drawnNodeIds.has(steerId)) continue;
       const toolNodeId = steer.toolId ? toolRuntimeNodeId(steer.toolId) : null;
       const modelId = modelPairFor(steer.claimLane).model;
       const target =
@@ -3543,13 +3757,15 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
               ? laneNodeId(steer.claimLane)
               : null;
       if (!target) continue;
-      edges.push(
-        edge(`steer-${steerId}-${target}`, steerId, target, {
-          sourceHandle: "source-top",
-          targetHandle: "target-bottom",
-          kind: "steer"
-        })
-      );
+      const steerEdge = edge(`steer-${steerId}-${target}`, steerId, target, {
+        sourceHandle: "source-top",
+        targetHandle: "target-bottom",
+        kind: "steer"
+      });
+      if (!lingeringTools.has(steerId)) {
+        steerEdge.class = `${steerEdge.class} edge-settled`;
+      }
+      edges.push(steerEdge);
     }
 
     if (!lanesDrawn && s.outputSeen && outputPlacement === "external") {
@@ -3593,12 +3809,23 @@ function graphSourceLabel(agent: AgentGraphSource): string {
 }
 
 /* The parent's label is the agent name the console header already shows, so
-   repeating it here only pushes the real description off the card. */
+   repeating it here only pushes the real description off the card. For a
+   subagent, omit redundant `agentKey (subagentId)` / `stopped` boilerplate so
+   the header stays concise alongside its icon count chips. */
 function graphSourceSubtitle(agent: AgentGraphSource): string {
-  const bits = [agent.role === "parent" ? "" : agent.label];
-  if (agent.subagentId) bits.unshift(`subagent ${agent.subagentId}`);
-  if (agent.stopped) bits.push("stopped");
-  return bits.filter(Boolean).join(" · ");
+  if (agent.role === "parent") return "";
+  const id = agent.subagentId?.trim() ?? "";
+  const label = agent.label.trim();
+  const key = agent.agentKey?.trim() ?? "";
+  const labelRedundant =
+    !label ||
+    label === key ||
+    label === id ||
+    (Boolean(key) && Boolean(id) && label === `${key} (${id})`);
+  const bits: string[] = [];
+  if (!labelRedundant) bits.push(label);
+  if (id && !bits.some((b) => b.includes(id))) bits.push(id);
+  return bits.join(" · ");
 }
 
 /** What the parent's frames, and the merge's marker, say about one child. */
@@ -3657,6 +3884,7 @@ function scopedGraph(
     if (item.id !== "agent-runtime") return { ...item, id: scopedNodeId(item.id), position };
     const data: AgentNodeData = {
       ...item.data,
+      workflowId: agent.workflowId,
       ...(unreadable && delegation
         ? {
             tone: unreadableLooks[unreadable],
@@ -3677,8 +3905,12 @@ function scopedGraph(
         (emptyBoundary ? runtimeHeaderHeight : numericData(item.data, "boundaryHeight", runtimeHeaderHeight)) +
         reasonShift,
       title: `${graphSourceLabel(agent)} runtime`,
-      /* The runtime's own "model calls, tool execution…" describes cards an empty one lacks. */
-      subtitle: [graphSourceSubtitle(agent), emptyBoundary ? "" : item.data.subtitle]
+      /* The runtime's own "model calls, tool execution…" applies to the parent boundary;
+         subagents surface their concise identifier and icon count chips instead. */
+      subtitle: [
+        graphSourceSubtitle(agent),
+        agent.role === "parent" && !emptyBoundary ? item.data.subtitle : ""
+      ]
         .filter(Boolean)
         .join(" · ")
     };
@@ -3738,7 +3970,14 @@ function composeStatus(statuses: AgentGraph["status"][]): AgentGraph["status"] {
   return "idle";
 }
 
-type TreeGraphOptions = Pick<AgentGraphOptions, "focus" | "linger" | "reducedMotion">;
+type TreeGraphOptions = Pick<AgentGraphOptions, "focus" | "linger" | "reducedMotion"> & {
+  /** Drill into one workflow in the tree as the top-level stage (breadcrumbs). */
+  scopeWorkflowId?: string | null;
+  /** Render settled child subagents as compact one-level cards while auto-expanding active ones. */
+  compactSubagents?: boolean;
+  /** Per-subagent inline expand/collapse overrides (workflowId -> expanded). */
+  expandedSubagents?: ReadonlyMap<string, boolean>;
+};
 
 export function buildAgentTreeGraph(
   agents: AgentGraphSource[],
@@ -3764,22 +4003,32 @@ export function agentTreeGraphBuilder(checkpointEvery?: number): (
   return (agents, options = {}) => {
     const next = new Map<string, ReturnType<typeof agentFoldKeeper>>();
     const folds = new Map<AgentGraphSource, AgentGraphFold>();
+    const hasScopedRoot =
+      options.scopeWorkflowId != null &&
+      agents.some((agent) => agent.workflowId === options.scopeWorkflowId);
     for (const agent of agents) {
       const keep =
         next.get(agent.workflowId) ?? keepers.get(agent.workflowId) ?? agentFoldKeeper(checkpointEvery);
       next.set(agent.workflowId, keep);
-      folds.set(agent, keep(agent.frames, agentGraphOptions(agent, options)));
+      const isTopLevel = hasScopedRoot
+        ? agent.workflowId === options.scopeWorkflowId
+        : agent.role !== "subagent";
+      folds.set(agent, keep(agent.frames, agentGraphOptions(agent, options, isTopLevel)));
     }
     keepers = next;
     return treeGraph(agents, folds, options);
   };
 }
 
-function agentGraphOptions(agent: AgentGraphSource, options: TreeGraphOptions): AgentGraphOptions {
+function agentGraphOptions(
+  agent: AgentGraphSource,
+  options: TreeGraphOptions,
+  isTopLevel = agent.role !== "subagent"
+): AgentGraphOptions {
   return {
-    inputPlacement: agent.role === "subagent" ? "runtime" : "external",
+    inputPlacement: isTopLevel ? "external" : "runtime",
     showSubagentDispatch: false,
-    outputPlacement: agent.role === "subagent" ? "runtime" : "external",
+    outputPlacement: isTopLevel ? "external" : "runtime",
     agentInterface: agent.agentInterface,
     focus: options.focus,
     linger: options.linger,
@@ -3829,44 +4078,97 @@ function treeGraph(
     }
   }
 
+  const scopedRoot =
+    options.scopeWorkflowId != null ? agentByWorkflow.get(options.scopeWorkflowId) ?? null : null;
+
   const builtGraphs: AgentGraph[] = [];
   function buildNestedAgentGraph(
     agent: AgentGraphSource,
-    seen = new Set<string>()
+    seen = new Set<string>(),
+    isTopLevel = agent.role !== "subagent",
+    depth = 0
   ): AgentGraph {
     const nextSeen = new Set(seen);
     nextSeen.add(agent.workflowId);
     const childGraphs = (childrenByParent.get(agent.workflowId) ?? [])
       .filter((child) => !nextSeen.has(child.workflowId))
-      .map((child) => buildNestedAgentGraph(child, nextSeen));
+      .map((child) => buildNestedAgentGraph(child, nextSeen, false, depth + 1));
     const graph = folds.get(agent)!.render({
-      ...agentGraphOptions(agent, options),
+      ...agentGraphOptions(agent, options, isTopLevel),
       embeddedToolGraphs: childGraphs
     });
     const scoped = scopedGraph(agent, graph, 0, 0, delegations.get(agent.workflowId));
     const settled =
+      !isTopLevel &&
       agent.role === "subagent" &&
       (Boolean(agent.stopped) || graph.status === "idle" || graph.status === "replied") &&
       childGraphs.every((child) => child.status === "idle" || child.status === "replied");
-    if (options.focus && settled) {
-      const boundary = scoped.nodes.find((item) => item.type === "agentWorkflow");
+    /* In compact one-level mode, active (non-settled) direct children auto-expand
+       inline while settled children collapse into compact cards; any subagent can
+       be toggled open/closed inline via expandedSubagents, and deeper descendants
+       default to collapsed so the canvas never explodes into Russian-doll boxes. */
+    const boundaryId = scopedId(agent.workflowId, "agent-runtime");
+    const summaryCounts = folds.get(agent)!.summaryCounts(childGraphs.length);
+    const scopedWithCounts: AgentGraph = summaryCounts
+      ? {
+          ...scoped,
+          nodes: scoped.nodes.map((node) =>
+            node.id === boundaryId
+              ? { ...node, data: { ...node.data, summaryCounts } }
+              : node
+          )
+        }
+      : scoped;
+    const expandOverride = options.expandedSubagents?.get(agent.workflowId);
+    const collapseChild =
+      !isTopLevel &&
+      agent.role === "subagent" &&
+      (expandOverride !== undefined
+        ? !expandOverride
+        : options.compactSubagents
+          ? settled || depth > 1
+          : (Boolean(options.focus) || scopedRoot != null) && settled);
+    if (collapseChild) {
+      const boundary = scopedWithCounts.nodes.find((item) => item.type === "agentWorkflow");
       if (boundary) {
-        const nestedCount = childGraphs.length;
+        const hasCounts = summaryCounts != null;
+        const activeTool = graph.nodes.find(
+          (item) => item.id.startsWith("tool:") && item.data.state === "running"
+        );
+        const activeModel = graph.nodes.find(
+          (item) =>
+            (item.id === "model" || item.id.startsWith("mi:")) &&
+            item.data.state === "running"
+        );
+        const activeChild = childGraphs.find((child) => child.status === "running");
+        const activeChildTitle = activeChild?.nodes
+          .find((item) => item.type === "agentWorkflow")
+          ?.data.title.replace(/\s+subagent runtime$/i, "");
+        const liveActivity =
+          !agent.stopped && graph.status === "running"
+            ? activeTool
+              ? `Running ${activeTool.data.title}…`
+              : activeModel
+                ? `Calling ${activeModel.data.title}…`
+                : activeChildTitle
+                  ? `Delegating to ${activeChildTitle}…`
+                  : hasCounts
+                    ? undefined
+                    : "Starting…"
+            : undefined;
         const title = boundary.data.title.replace(/\s+subagent runtime$/i, "");
-        const subtitle =
-          nestedCount > 0
-            ? `${nestedCount} nested subagent${nestedCount === 1 ? "" : "s"} · finished`
-            : "finished";
         const compactHeight = boundary.data.headerHeight ?? runtimeHeaderHeight;
         const compact: AgentGraph = {
-          ...scoped,
+          ...scopedWithCounts,
           nodes: [
             {
               ...boundary,
               data: {
                 ...boundary.data,
                 title,
-                subtitle,
+                state: agent.stopped && boundary.data.state === "stopped" ? "done" : boundary.data.state,
+                subtitle: liveActivity,
+                summaryCounts,
                 headerHeight: compactHeight,
                 boundaryWidth: 360,
                 boundaryHeight: compactHeight
@@ -3879,17 +4181,19 @@ function treeGraph(
         return compact;
       }
     }
-    builtGraphs.push(scoped);
-    return scoped;
+    builtGraphs.push(scopedWithCounts);
+    return scopedWithCounts;
   }
 
-  const roots = agents.filter(
-    (agent) =>
-      agent.role === "parent" ||
-      !agent.parentWorkflowId ||
-      !agentByWorkflow.has(agent.parentWorkflowId)
-  );
-  const rootGraphs = roots.map((agent) => buildNestedAgentGraph(agent));
+  const roots = scopedRoot
+    ? [scopedRoot]
+    : agents.filter(
+        (agent) =>
+          agent.role === "parent" ||
+          !agent.parentWorkflowId ||
+          !agentByWorkflow.has(agent.parentWorkflowId)
+      );
+  const rootGraphs = roots.map((agent) => buildNestedAgentGraph(agent, new Set(), true));
   let nextX = 0;
   const positionedRoots = rootGraphs.map((graph) => {
     const bounds = graphBounds(graph);

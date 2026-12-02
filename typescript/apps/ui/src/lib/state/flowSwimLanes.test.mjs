@@ -67,6 +67,8 @@ describe("swim lanes for message handlers in one turn", () => {
     const [openerLane, steerLane] = lanes(after);
     const box = byId(after, "agent-runtime");
     assert.ok(openerLane.position.y > box.position.y + 88, "the lane sits under the runtime's header");
+    /* The cards started right at the foot of the 28px label row, touching it. */
+    assert.ok(byId(after, "model").position.y - openerLane.position.y >= 28 + 3, "a gap between the label row and the first card");
     assert.ok(steerLane.position.y >= bottom(openerLane), "lanes stack in arrival order");
     assert.ok(bottom(steerLane) <= box.position.y + box.height, "lanes are inside the runtime box");
   });
@@ -119,7 +121,9 @@ describe("swim lanes for message handlers in one turn", () => {
     const dimmed = byId(after, "steer:s1");
     assert.equal(dimmed.data.active, false, "dimmed once the run moves on");
     assert.equal(dimmed.data.tone, "neutral");
-    assert.equal(after.edges.filter((item) => item.source === "steer:s1").length, 0, "its edge is gone");
+    const settledClaim = edgeBetween(after, "steer:s1", "tool:t-search");
+    assert.ok(settledClaim, "settled claim keeps a quiet edge to the call that carried it");
+    assert.equal(settledClaim.class, "edge-steer edge-settled");
   });
 
   it("marks a dropped steer and draws no claim edge for it", () => {

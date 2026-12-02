@@ -60,8 +60,11 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":AgentStateNode",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
+        "//typescript/apps/ui/src/lib/components/primitives:IconButton",
         "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
     ],

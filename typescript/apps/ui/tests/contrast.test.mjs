@@ -124,4 +124,24 @@ describe("token contrast", () => {
     assert.equal(token("focus-ring"), "var(--accent)");
     for (const surface of surfaces) assert.ok(contrast(token("accent"), surface) >= 3, `the ring on ${surface}`);
   });
+
+  it("keeps workflow count chips at WCAG 2.1 AA on tinted boundary bands", () => {
+    const wf = readFileSync(new URL("../src/lib/components/flow/AgentWorkflowNode.svelte", import.meta.url), "utf8");
+    const share = Number(
+      wf.match(/\.workflow-boundary \{[^}]*background: color-mix\(in srgb, var\(--status-color\) (\d+)%, var\(--surface-1\)\)/)?.[1]
+    );
+    assert.ok(share, "workflow boundary tint share");
+    for (const bandHue of ["text-3", "accent", "reasoning", "success", "error", "live"]) {
+      const bg = mix(token(bandHue), token("surface-1"), share / 100);
+      for (const chipHue of ["model", "tool", "reasoning"]) {
+        assert.ok(contrast(token(chipHue), bg) >= 4.5, `--${chipHue} count chip on --${bandHue} band`);
+      }
+    }
+  });
+
+  it("keeps inline thought toggle at WCAG 2.2 AA 24px minimum target height", () => {
+    const node = readFileSync(new URL("../src/lib/components/flow/AgentStateNode.svelte", import.meta.url), "utf8");
+    assert.match(node, /\.thought-toggle \{[^}]*min-height:\s*24px;/);
+    assert.match(node, /\.thought-toggle:focus-visible \{[^}]*outline:[^;]*var\(--focus-ring\);/);
+  });
 });

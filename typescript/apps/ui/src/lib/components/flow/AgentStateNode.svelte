@@ -81,7 +81,19 @@
 </script>
 
 <script lang="ts">
-  import { ListTree, Maximize2, MessageSquareText, TextQuote } from "@lucide/svelte";
+  import {
+    ArrowDownToLine,
+    ArrowUpFromLine,
+    Bot,
+    ChevronDown,
+    ChevronRight,
+    Cpu,
+    ListTree,
+    Maximize2,
+    MessageSquareText,
+    TextQuote,
+    Wrench
+  } from "@lucide/svelte";
   import { Handle, Position } from "@xyflow/svelte";
   import { drawnPart } from "$lib/components/chat/JsonReply.svelte";
   import MarkdownMessage from "$lib/components/chat/MarkdownMessage.svelte";
@@ -102,6 +114,20 @@
   const viewInLogs = hasNodeLogViewer() ? getNodeLogViewer() : null;
 
   let resultBody = $state<HTMLElement | null>(null);
+  let thoughtOpenOverride = $state<boolean | null>(null);
+  const thoughtOpen = $derived(thoughtOpenOverride ?? Boolean(data.thought?.streaming));
+  const metricsWithIcons = $derived(
+    data.metrics?.map((metric) => {
+      if (metric.icon) return metric;
+      if (metric.label === "input") {
+        return { ...metric, icon: ArrowDownToLine, hue: "--model" };
+      }
+      if (metric.label === "output") {
+        return { ...metric, icon: ArrowUpFromLine, hue: "--text-2" };
+      }
+      return metric;
+    }) ?? []
+  );
   /**
    * Mirrors the replay transport's own following/pinned distinction rather than
    * inventing a second vocabulary for it. There, `following` is `viewIndex ===
@@ -182,20 +208,40 @@
   /* Present, not truthy. An empty reply is still a reply slot, and rendering the
      region only once text arrives is what made the card grow mid-turn. */
   const hasResult = $derived(typeof data.detail === "string");
+  const hasBody = $derived(
+    data.size === "container" ||
+      Boolean(data.subtitle) ||
+      hasResult ||
+      metricsWithIcons.length > 0 ||
+      Boolean(data.thought)
+  );
   /* Same vocabulary kindFromState reads. Only the node the cursor is on tails
      its text, so a scrub never drags a card the reader is not looking at. */
   const running = $derived(/streaming|running/.test(data.state.toLowerCase()));
   /* Input is the reader's own words rather than a step: it leads with a message mark,
      not a status glyph, and its text is set to be read. */
   const prompt = $derived(data.variant === "prompt");
+  const showKindIcon = $derived(
+    !running &&
+      statusKind !== "error" &&
+      statusKind !== "stuck" &&
+      statusKind !== "blocked" &&
+      statusKind !== "approval"
+  );
+  const showModelMark = $derived(data.variant === "model" && showKindIcon);
+  const showToolMark = $derived(data.variant === "tool" && showKindIcon);
+  const showSubagentMark = $derived(data.variant === "subagent" && showKindIcon);
   const streaming = $derived(data.active === true && running);
   /* A string, so an equal one stops here: a graph update that leaves this card's
      text alone never reaches MarkdownMessage's parse. */
   const drawnDetail = $derived(drawnPart(data.detail ?? "", streaming));
-  /* By length rather than by measuring, so no card observes its own size: about
-     this many characters fill the title's share of a 230px header. A title near
-     the line may clip without a tip. */
-  const titleTip = $derived(data.title.length > 18 ? data.title : undefined);
+  /* By length rather than by measuring, so no card observes its own size: scale
+     the tip cutoff with the card's reserved width so widened peer cards do not
+     show redundant tooltips. */
+  const titleCharBudget = $derived(
+    typeof data.nodeWidth === "number" ? Math.max(18, Math.floor((data.nodeWidth - 110) / 7.5)) : 18
+  );
+  const titleTip = $derived(data.title.length > titleCharBudget ? data.title : undefined);
 
   /* A hidden handle, drawn as a port in its edge's color only when an edge uses it. */
   function port(handle: string) {
@@ -217,7 +263,8 @@
     data.size ?? "default",
     data.active && "active",
     selected && "selected",
-    prompt && "prompt"
+    prompt && "prompt",
+    !hasBody && "head-only"
   ]}
   style={nodeStyle}
 >
@@ -246,6 +293,12 @@
     <span class="title-wrap" data-tip={titleTip} data-tip-below>
       {#if prompt}
         <MessageSquareText class="prompt-mark" size={13} aria-hidden="true" />
+      {:else if showModelMark}
+        <Cpu class="model-mark" size={13} aria-hidden="true" />
+      {:else if showToolMark}
+        <Wrench class="tool-mark" size={13} aria-hidden="true" />
+      {:else if showSubagentMark}
+        <Bot class="subagent-mark" size={13} aria-hidden="true" />
       {:else}
         <StateGlyph kind={statusKind} {running} />
       {/if}
@@ -253,81 +306,115 @@
     </span>
     <StatusChip label={data.state} kind={statusKind} plain />
   </div>
-  <div class="body">
-    {#if data.subtitle}
-      <span class="kind" dir="auto">
-        {#if prompt}<TextQuote size={11} aria-hidden="true" />{/if}
-        <span class="kind-text">{data.subtitle}</span>
-      </span>
-    {/if}
-    {#if hasResult}
-      <div
-        class={[
-          "result",
-          { code: detailScript != null, "clipped-top": clippedTop, "clipped-bottom": clippedBottom }
-        ]}
-      >
-        {#if detailScript}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller a keyboard must reach -->
-          <pre
-            class="result-body code"
-            data-language="python"
-            tabindex="0"
-            bind:this={resultBody}
-            onscroll={handleScroll}
-          ><code>{detailScript}</code></pre>
-        {:else if data.detail}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller a keyboard must reach -->
-          <div
-            class={["result-body", { markdown: data.markdown }]}
-            dir="auto"
-            tabindex="0"
-            role="group"
-            aria-label={`${data.title} result`}
-            bind:this={resultBody}
-            onscroll={handleScroll}
-          >{#if data.markdown}<MarkdownMessage text={drawnDetail} streaming={running} />{:else}{drawnDetail}{/if}</div>
-        {:else}
-          <p class="result-empty">{running ? "Waiting for output…" : "No result yet"}</p>
+  {#snippet cardActions()}
+    <!-- On hover and keyboard focus, over the foot of the body (or the top-right band
+         of a container card, above its embedded children): a fade, so the text under it
+         gives way rather than being cut, and the two ways onward from a card. Not a click on
+         the card: that opens the inspector too, so each press stops here. -->
+    {#if openNode || viewInLogs}
+      <div class="actions nodrag nopan">
+        {#if openNode}
+          <IconButton
+            class="nodrag nopan"
+            label={`Open ${data.title} details`}
+            tip="Open details"
+            onclick={(event) => {
+              event.stopPropagation();
+              openNode(id);
+            }}
+          >
+            <Maximize2 size={14} />
+          </IconButton>
+        {/if}
+        {#if viewInLogs}
+          <IconButton
+            class="nodrag nopan"
+            label={`View ${data.title} in logs`}
+            tip="View in logs"
+            onclick={(event) => {
+              event.stopPropagation();
+              viewInLogs(id);
+            }}
+          >
+            <ListTree size={14} />
+          </IconButton>
         {/if}
       </div>
     {/if}
-    {#if data.metrics?.length}
-      <MetricStrip metrics={data.metrics} dense bare />
-    {/if}
-  </div>
-  <!-- On hover and keyboard focus, over the foot of the body: a fade, so the text under it
-       gives way rather than being cut, and the two ways onward from a card. Not a click on
-       the card: that opens the inspector too, so each press stops here. -->
-  {#if openNode || viewInLogs}
-    <div class="actions nodrag nopan">
-      {#if openNode}
-        <IconButton
-          class="nodrag nopan"
-          label={`Open ${data.title} details`}
-          tip="Open details"
-          onclick={(event) => {
-            event.stopPropagation();
-            openNode(id);
-          }}
-        >
-          <Maximize2 size={14} />
-        </IconButton>
+  {/snippet}
+
+  {#if hasBody}
+    <div class="body">
+      {#if data.subtitle}
+        <span class="kind" dir="auto">
+          {#if prompt}<TextQuote size={11} aria-hidden="true" />{/if}
+          <span class="kind-text">{data.subtitle}</span>
+        </span>
       {/if}
-      {#if viewInLogs}
-        <IconButton
-          class="nodrag nopan"
-          label={`View ${data.title} in logs`}
-          tip="View in logs"
-          onclick={(event) => {
-            event.stopPropagation();
-            viewInLogs(id);
-          }}
+      {#if hasResult}
+        <div
+          class={[
+            "result",
+            { code: detailScript != null, "clipped-top": clippedTop, "clipped-bottom": clippedBottom }
+          ]}
         >
-          <ListTree size={14} />
-        </IconButton>
+          {#if detailScript}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller a keyboard must reach -->
+            <pre
+              class="result-body code"
+              data-language="python"
+              tabindex="0"
+              bind:this={resultBody}
+              onscroll={handleScroll}
+            ><code>{detailScript}</code></pre>
+          {:else if data.detail}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller a keyboard must reach -->
+            <div
+              class={["result-body", { markdown: data.markdown }]}
+              dir="auto"
+              tabindex="0"
+              role="group"
+              aria-label={`${data.title} result`}
+              bind:this={resultBody}
+              onscroll={handleScroll}
+            >{#if data.markdown}<MarkdownMessage text={drawnDetail} streaming={running} />{:else}{drawnDetail}{/if}</div>
+          {:else}
+            <p class="result-empty">{running ? "Waiting for output…" : "No result yet"}</p>
+          {/if}
+        </div>
       {/if}
+      {#if metricsWithIcons.length}
+        <MetricStrip metrics={metricsWithIcons} dense bare />
+      {/if}
+      {#if data.thought}
+        <div class="thought-disclosure nodrag nopan">
+          <button
+            type="button"
+            class="thought-toggle nodrag nopan"
+            aria-expanded={thoughtOpen}
+            onclick={(event) => {
+              event.stopPropagation();
+              thoughtOpenOverride = !thoughtOpen;
+            }}
+          >
+            {#if thoughtOpen}
+              <ChevronDown size={12} aria-hidden="true" />
+            {:else}
+              <ChevronRight size={12} aria-hidden="true" />
+            {/if}
+            <span class="thought-label">{data.thought.label}</span>
+          </button>
+          {#if thoughtOpen}
+            <div class="thought-body" dir="auto">
+              <MarkdownMessage text={data.thought.text} streaming={Boolean(data.thought.streaming)} />
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {@render cardActions()}
     </div>
+  {:else}
+    {@render cardActions()}
   {/if}
   <Handle {...port("source-right")} type="source" position={Position.Right} />
   <Handle {...port("source-top")} type="source" position={Position.Top} />
@@ -471,6 +558,7 @@
   }
 
   .body {
+    position: relative;
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
@@ -723,9 +811,10 @@
      and a solid foot buried the very text it was hovering over. */
   .actions {
     position: absolute;
-    right: 1px;
-    bottom: 1px;
-    left: 1px;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2;
     display: flex;
     justify-content: flex-end;
     gap: var(--gap-xs);
@@ -743,17 +832,58 @@
     transition: opacity var(--duration-fast) var(--ease-out);
   }
 
+  /* Embedded child nodes sit over the lower body of a container card at a higher
+     z-index, so anchor hover actions to the unobstructed top-right band beside the tag. */
+  .state-node.container .actions {
+    top: var(--gap-md);
+    right: var(--gap-md);
+    bottom: auto;
+    left: auto;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  /* A header-only running card has no body tray, so anchor hover actions over the
+     right end of the header and fade out the status word while actions are shown. */
+  .state-node.head-only .actions {
+    top: 50%;
+    right: var(--gap-xs);
+    bottom: auto;
+    left: auto;
+    transform: translateY(-50%);
+    padding: 0 0 0 18px;
+    border-radius: 0 var(--radius-card) var(--radius-card) 0;
+    background: none;
+  }
+
+  .state-node.head-only:hover .head :global(.chip),
+  .state-node.head-only:focus-within .head :global(.chip),
+  :global(.svelte-flow__node:focus-visible) .state-node.head-only .head :global(.chip),
+  :global(.svelte-flow__node.selected) .state-node.head-only .head :global(.chip) {
+    opacity: 0;
+  }
+
   .state-node:hover .actions,
   .state-node:focus-within .actions,
   :global(.svelte-flow__node:focus-visible) .actions,
   :global(.svelte-flow__node.selected) .actions {
     opacity: 1;
+  }
+
+  .state-node:hover .actions :global(button),
+  .state-node:focus-within .actions :global(button),
+  :global(.svelte-flow__node:focus-visible) .actions :global(button),
+  :global(.svelte-flow__node.selected) .actions :global(button) {
     pointer-events: auto;
   }
 
   @media (hover: none) {
     .actions {
       opacity: 1;
+    }
+
+    .actions :global(button) {
       pointer-events: auto;
     }
   }
@@ -762,5 +892,73 @@
     .actions {
       transition: none;
     }
+  }
+
+  .title-wrap :global(.model-mark) {
+    flex: 0 0 auto;
+    color: var(--model);
+  }
+
+  .title-wrap :global(.tool-mark) {
+    flex: 0 0 auto;
+    color: var(--tool);
+  }
+
+  .title-wrap :global(.subagent-mark) {
+    flex: 0 0 auto;
+    color: var(--accent);
+  }
+
+  .thought-disclosure {
+    border-top: 1px solid var(--color-border-primary);
+    padding-top: var(--gap-sm);
+  }
+
+  .thought-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-xs);
+    max-width: 100%;
+    min-height: 24px;
+    margin: -2px -4px;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--reasoning);
+    font: inherit;
+    font-size: var(--font-sm);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .thought-toggle:hover {
+    color: var(--color-content-primary);
+  }
+
+  .thought-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .thought-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .thought-body {
+    --markdown-block-gap: 4px;
+    --markdown-list-gap: 1px;
+    margin-top: var(--gap-sm);
+    max-height: 120px;
+    overflow-y: auto;
+    color: var(--color-content-secondary);
+    font-size: var(--font-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
   }
 </style>

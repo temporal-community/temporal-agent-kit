@@ -15,6 +15,7 @@ vitest_test(
     src = "contrast.test.mjs",
     deps = [
         "//typescript/apps/ui/src:app",
+        "//typescript/apps/ui/src/lib/components/flow:AgentStateNode",
         "//typescript/apps/ui/src/lib/components/flow:AgentWorkflowNode",
         "//typescript/apps/ui/src/lib/components/flow:WorkflowTimeline",
         "//typescript/apps/ui/src/lib/components/flow:usageChart",

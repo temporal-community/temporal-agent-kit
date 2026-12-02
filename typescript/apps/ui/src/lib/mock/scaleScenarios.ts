@@ -900,10 +900,6 @@ function questionsScenario(): MockScenario {
    model; a second arrives after the last tool call, so the turn ends with it still queued and the
    harness drops it. */
 function steeringScenario(): MockScenario {
-  const steerInterface: AgentInterfaceFunction[] = [
-    { name: "ask", description: "Ask the agent anything.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, output: textOutput, mid_turn: "enqueue", model_callable: true },
-    { name: "steer", description: "Redirect the running turn.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, output: textOutput, mid_turn: "accept", model_callable: false }
-  ];
   const ask = (t: number) => meta(1, t);
   const steer = (id: string, t: number) => ({ ...meta(1, t), message_id: id });
   const search = { tool_id: "tool-steer-search", tool_name: "search_flights", tool_input: { from: "SFO", to: "CDG", month: "May" } };
@@ -1041,6 +1037,10 @@ function actionsBusyScenario(): MockScenario {
 }
 
 const textOutput = { type: "object", properties: { text: { type: "string", title: "Text" } } };
+const steerInterface: AgentInterfaceFunction[] = [
+  { name: "ask", description: "Ask the agent anything.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, output: textOutput, mid_turn: "enqueue", model_callable: true },
+  { name: "steer", description: "Redirect the running turn.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, output: textOutput, mid_turn: "accept", model_callable: false }
+];
 /* Handlers whose arguments the composer draws as a form: the two auto_mode/Monty settings, and
    one that asks for every field kind the schema form has. */
 const handlerInterface: AgentInterfaceFunction[] = [
@@ -2149,7 +2149,35 @@ function parallelModelsScenario(): MockScenario {
     frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-seats", tool_name: "check_seat_map", tool_input: { flight: "NH7", cabin: "economy" } }),
     frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-hotels", tool_name: "search_hotels", tool_input: { area: "Shibuya", nights: 5 } }),
     frame("tool_start", { type: "tool_start", ...m(0.2), tool_id: "t-reviews", tool_name: "check_hotel_reviews", tool_input: { hotel: "Sequence Miyashita Park" } }),
+    frame("message_accepted", {
+      type: "message_accepted",
+      ...m(0.3),
+      message_id: "msg-steer-1",
+      handler: "steer",
+      payload: { text: "Window seat and Shibuya near Yamanote line, please." },
+      disposition: "joined"
+    }),
+    frame("message_handler_start", { type: "message_handler_start", ...m(0.05), message_id: "msg-steer-1" }),
+    frame("steering_enqueued", {
+      type: "steering_enqueued",
+      ...m(0.05),
+      message_id: "msg-steer-1",
+      steering_id: "steering-1",
+      text: "Window seat and Shibuya near Yamanote line, please."
+    }),
+    frame("message_handler_end", {
+      type: "message_handler_end",
+      ...m(0.1),
+      message_id: "msg-steer-1",
+      output: { text: "Noted, passing that on." }
+    }),
     frame("tool_end", { type: "tool_end", ...m(0.8), tool_id: "t-flights", tool_name: "search_flights", tool_output: { carrier: "ANA", price_usd: 940, nonstop: true } }),
+    frame("steering_claimed", {
+      type: "steering_claimed",
+      ...m(0.05),
+      steering_ids: ["steering-1"],
+      tool_id: "t-flights"
+    }),
     frame("tool_end", { type: "tool_end", ...m(0.4), tool_id: "t-seats", tool_name: "check_seat_map", tool_output: { window_seats: ["24A", "26K"] } }),
     frame("tool_end", { type: "tool_end", ...m(0.6), tool_id: "t-hotels", tool_name: "search_hotels", tool_output: { hotel: "Sequence Miyashita Park", nightly_usd: 215 } }),
     frame("tool_end", { type: "tool_end", ...m(0.4), tool_id: "t-reviews", tool_name: "check_hotel_reviews", tool_output: { rating: 4.7, review_count: 1840 } })
@@ -2348,7 +2376,7 @@ function parallelModelsScenario(): MockScenario {
     frame("turn_end", { type: "turn_end", ...m(0.4) })
   );
   const sessions = [{ ...sessionList(1)[0]!, workflow_id: "agent-session-scale-parallel" }];
-  return { agents, sessions, frames, instantFrames: frames.length };
+  return { agents, sessions, frames, instantFrames: frames.length, agentInterface: steerInterface };
 }
 
 function dense(name: string, turns: number): MockScenario {

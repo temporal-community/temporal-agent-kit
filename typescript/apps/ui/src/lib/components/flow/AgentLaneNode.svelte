@@ -43,7 +43,7 @@
     background: var(--lane-fill);
   }
 
-  /* Held at the height flowProjection reserves (laneBox.headerHeight). */
+  /* Held at the row flowProjection reserves for it (laneBox.labelRow); its gap to the cards is laneBox.labelGap. */
   .lane-head {
     height: 28px;
     display: flex;

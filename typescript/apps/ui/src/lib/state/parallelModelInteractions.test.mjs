@@ -64,19 +64,30 @@ describe("parallel model interactions", () => {
     assert.ok(byId(graph, "mi:mi-a"), "first model interaction card exists");
     assert.ok(byId(graph, "mi:mi-b"), "second same-model interaction card exists");
     assert.ok(byId(graph, "mi:mi-c"), "third model interaction card exists");
-    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "gpt-5.4-mini · mi-a");
-    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "gpt-5.4-mini · mi-b");
-    assert.equal(byId(graph, "mi:mi-c").data.subtitle, "claude-sonnet-4-6");
-
+    assert.equal(byId(graph, "mi:mi-a").data.title, "gpt-5.4-mini");
+    assert.equal(byId(graph, "mi:mi-b").data.title, "gpt-5.4-mini");
+    assert.equal(byId(graph, "mi:mi-c").data.title, "claude-sonnet-4-6");
+    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "mi-a");
+    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "mi-b");
+    assert.equal(byId(graph, "mi:mi-c").data.subtitle, undefined);
     assert.equal(
-      byId(graph, "mi-reasoning:mi-a")?.data.detail,
+      byId(graph, "mi:mi-a").data.nodeWidth,
+      byId(graph, "mi:mi-c").data.nodeWidth,
+      "peer model cards in the same swimlane column share a uniform width"
+    );
+
+    assert.equal(byId(graph, "mi-reasoning:mi-a"), undefined, "thought summary attaches to model card instead of a separate node");
+    assert.equal(byId(graph, "mi-reasoning:mi-b"), undefined);
+    assert.equal(byId(graph, "mi-reasoning:mi-c"), undefined);
+    assert.equal(
+      byId(graph, "mi:mi-a")?.data.thought?.text,
       "Checking flight prices. Found 3 flights."
     );
     assert.equal(
-      byId(graph, "mi-reasoning:mi-b")?.data.detail,
+      byId(graph, "mi:mi-b")?.data.thought?.text,
       "Checking hotel rates. "
     );
-    assert.equal(byId(graph, "mi-reasoning:mi-c"), undefined);
+    assert.equal(byId(graph, "mi:mi-c")?.data.thought, undefined);
 
     assert.ok(edgeBetween(graph, "input", "agent-runtime"), "input connects to agent runtime");
     assert.equal(edgeBetween(graph, "input", "mi:mi-a"), undefined, "input does not connect directly to model card");
@@ -84,8 +95,6 @@ describe("parallel model interactions", () => {
     assert.equal(edgeBetween(graph, "mi:mi-a", "output"), undefined);
     assert.equal(edgeBetween(graph, "mi:mi-a", "mi:mi-b"), undefined, "no sequential edge between concurrent model cards");
     assert.equal(edgeBetween(graph, "mi:mi-b", "mi:mi-c"), undefined, "no sequential edge between concurrent model cards");
-    assert.ok(edgeBetween(graph, "mi:mi-a", "mi-reasoning:mi-a"));
-    assert.ok(edgeBetween(graph, "mi:mi-b", "mi-reasoning:mi-b"));
   });
 
   it("links requested tools to their requesting model card and leaves direct runner.run_tool calls unlinked from model cards", () => {
@@ -118,7 +127,7 @@ describe("parallel model interactions", () => {
     assert.equal(edgeBetween(graph, "mi:mi-2", "tool:t-direct"), undefined, "direct runner.run_tool has no edge from mi-2");
   });
 
-  it("routes edges around intervening cards horizontally and vertically instead of crossing behind them", () => {
+  it("lays out parallel model interactions as horizontal swimlanes with inline thoughts and direct model-to-tool edges", () => {
     const frames = [
       frame("message_accepted", { handler: "ask", payload: { text: "Route cleanly" }, disposition: "opened" }),
       frame("turn_started", { user_message: "Route cleanly" }),
@@ -137,13 +146,23 @@ describe("parallel model interactions", () => {
     ];
 
     const graph = buildAgentGraph(frames);
-    const overEdge = edgeBetween(graph, "tool:t-pre", "mi:mi-2");
-    assert.equal(overEdge?.sourceHandle, "source-top", "same-row edge across an intervening card routes over the top");
-    assert.equal(overEdge?.targetHandle, "target-top");
+    const pre = byId(graph, "tool:t-pre");
+    const mi1 = byId(graph, "mi:mi-1");
+    const t1 = byId(graph, "tool:t-1");
+    const mi2 = byId(graph, "mi:mi-2");
 
-    const aroundThoughtEdge = edgeBetween(graph, "mi:mi-1", "tool:t-1");
-    assert.equal(aroundThoughtEdge?.sourceHandle, "source-right", "edge from a model with a thought card below routes around the side");
-    assert.equal(aroundThoughtEdge?.targetHandle, "target-top");
+    assert.equal(byId(graph, "mi-reasoning:mi-1"), undefined, "no separate thought card breaks the swimlane");
+    assert.equal(mi1.data.thought?.text, "Thinking 1");
+    assert.equal(mi2.data.thought?.text, "Thinking 2");
+
+    assert.ok(pre.position.y < mi1.position.y, "pre-model direct tool sits above parallel model swimlanes");
+    assert.equal(mi1.position.y, t1.position.y, "swimlane 1 places requested tool directly beside its model");
+    assert.ok(mi1.position.x < t1.position.x, "swimlane 1 flows left-to-right");
+    assert.ok(mi2.position.y > mi1.position.y, "second parallel model gets its own swimlane below the first");
+
+    const directToolEdge = edgeBetween(graph, "mi:mi-1", "tool:t-1");
+    assert.equal(directToolEdge?.sourceHandle, "source-right", "model connects straight right-to-left into its tool");
+    assert.equal(directToolEdge?.targetHandle, "target-left");
   });
 
   it("tolerates reply_delta for a model_interaction_id without a prior model_interaction_started", () => {
@@ -295,5 +314,43 @@ describe("parallel model interactions", () => {
 
     const full = buildAgentTreeGraph([parent, doneChild, liveChild], { focus: false });
     assert.ok(byId(full, "wf-done::mi:mi-sub-done"), "finished subagent expands when focus mode is off");
+
+    const compactDefault = buildAgentTreeGraph([parent, doneChild, liveChild], {
+      focus: false,
+      compactSubagents: true
+    });
+    assert.equal(byId(compactDefault, "wf-done::mi:mi-sub-done"), undefined, "compactSubagents keeps settled child as a compact card");
+    assert.ok(byId(compactDefault, "wf-live::mi:mi-sub-live"), "compactSubagents auto-expands active direct child inline");
+
+    const toggled = buildAgentTreeGraph([parent, doneChild, liveChild], {
+      focus: false,
+      compactSubagents: true,
+      expandedSubagents: new Map([
+        ["wf-done", true],
+        ["wf-live", false]
+      ])
+    });
+    assert.ok(byId(toggled, "wf-done::mi:mi-sub-done"), "expandedSubagents override expands a settled child inline");
+    assert.equal(byId(toggled, "wf-live::mi:mi-sub-live"), undefined, "expandedSubagents override collapses a live child");
+
+    const scoped = buildAgentTreeGraph([parent, doneChild, liveChild], {
+      focus: false,
+      compactSubagents: true,
+      scopeWorkflowId: "wf-done"
+    });
+    assert.equal(byId(scoped, "agent-runtime"), undefined, "drilled-in scope omits parent runtime");
+    const scopedRuntime = byId(scoped, "wf-done::agent-runtime");
+    const scopedInput = byId(scoped, "wf-done::input");
+    const scopedOutput = byId(scoped, "wf-done::output");
+    assert.ok(scopedRuntime, "drilled-in subagent renders as top-level stage");
+    assert.ok(byId(scoped, "wf-done::mi:mi-sub-done"), "drilled-in subagent expands its own model calls");
+    assert.ok(
+      scopedInput && scopedInput.position.x < scopedRuntime.position.x,
+      "drilled-in subagent places Input externally to the left of its runtime boundary"
+    );
+    assert.ok(
+      scopedOutput && scopedOutput.position.x > scopedRuntime.position.x + scopedRuntime.data.boundaryWidth,
+      "drilled-in subagent places Output externally to the right of its runtime boundary"
+    );
   });
 });

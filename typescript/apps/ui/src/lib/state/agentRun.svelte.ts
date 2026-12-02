@@ -525,6 +525,30 @@ export class AgentRunController {
    * would hand every existing operator the accumulated graph.
    */
   graphFocus = $state(readOperatorPrefs().graphFocus ?? true);
+  graphScopeWorkflowId = $state<string | null>(null);
+  graphExpandedSubagents = $state<Record<string, boolean>>({});
+  #graphExpandedSubagentsMap = $derived(new Map(Object.entries(this.graphExpandedSubagents)));
+  effectiveGraphScopeWorkflowId = $derived.by(() => {
+    const id = this.graphScopeWorkflowId;
+    if (!id) return null;
+    return this.graphAgents.some((agent) => agent.workflowId === id) ? id : null;
+  });
+  graphBreadcrumb = $derived.by((): Array<{ workflowId: string; label: string }> => {
+    const scopeId = this.effectiveGraphScopeWorkflowId;
+    if (!scopeId) return [];
+    const byId = new Map(this.graphAgents.map((agent) => [agent.workflowId, agent]));
+    const chain: Array<{ workflowId: string; label: string }> = [];
+    const seen = new Set<string>();
+    let current = byId.get(scopeId);
+    while (current && !seen.has(current.workflowId)) {
+      seen.add(current.workflowId);
+      const shortLabel =
+        current.role === "subagent" && current.agentKey ? current.agentKey : current.label;
+      chain.unshift({ workflowId: current.workflowId, label: shortLabel });
+      current = current.parentWorkflowId ? byId.get(current.parentWorkflowId) : undefined;
+    }
+    return chain.length > 1 ? chain : [];
+  });
   /**
    * Which finished tools focus view is still drawing, and why the answer has two
    * halves.
@@ -545,7 +569,10 @@ export class AgentRunController {
     this.#foldGraph(this.graphAgents, {
       focus: this.graphFocus,
       linger: this.graphLinger,
-      reducedMotion: prefersReducedMotion.current
+      reducedMotion: prefersReducedMotion.current,
+      scopeWorkflowId: this.effectiveGraphScopeWorkflowId,
+      compactSubagents: true,
+      expandedSubagents: this.#graphExpandedSubagentsMap
     })
   );
   messageTargets = $derived(this.#messageTargets());
@@ -710,6 +737,7 @@ export class AgentRunController {
     const session = this.session;
     if (!session) return [];
     const visibleSubagentWorkflowIds = new Set<string>();
+    const visibleStoppedWorkflowIds = new Set<string>();
     const visibleSubagentFrames = new Map<string, AgentSseFrame[]>();
     for (const frame of this.visibleFrames) {
       if (!("type" in frame.data)) continue;
@@ -725,6 +753,9 @@ export class AgentRunController {
       const workflowId = "workflow_id" in frame.data ? frame.data.workflow_id : null;
       if (!workflowId) continue;
       visibleSubagentWorkflowIds.add(workflowId);
+      if (frame.event === "subagent_stopped") {
+        visibleStoppedWorkflowIds.add(workflowId);
+      }
     }
     for (const entry of this.visibleReplayTimeline) {
       // The one consumer that wants "announced yet?" rather than "is this the
@@ -732,6 +763,15 @@ export class AgentRunController {
       // only exist for a subagent whose workflow id we have been told.
       if (entry.workflowId === session.workflow_id) continue;
       visibleSubagentWorkflowIds.add(entry.workflowId);
+      if (entry.frame.event === "agent_closed") {
+        visibleStoppedWorkflowIds.add(entry.workflowId);
+      } else if (
+        entry.frame.event === "subagent_stopped" &&
+        "workflow_id" in entry.frame.data &&
+        typeof entry.frame.data.workflow_id === "string"
+      ) {
+        visibleStoppedWorkflowIds.add(entry.frame.data.workflow_id);
+      }
       const frames = visibleSubagentFrames.get(entry.workflowId) ?? [];
       frames.push(entry.frame);
       visibleSubagentFrames.set(entry.workflowId, frames);
@@ -741,6 +781,7 @@ export class AgentRunController {
         visibleSubagentWorkflowIds.add(agent.workflowId);
       }
     }
+    const atLiveEdge = this.viewIndex >= this.total;
     return [
       {
         workflowId: session.workflow_id,
@@ -761,7 +802,9 @@ export class AgentRunController {
           frames: visibleSubagentFrames.get(agent.workflowId) ?? [],
           agentInterface:
             this.agentInterfaces[agent.workflowId] ?? agent.agentInterface ?? [],
-          stopped: agent.stopped || this.#isWorkflowClosed(agent.workflowId),
+          stopped: atLiveEdge
+            ? agent.stopped || this.#isWorkflowClosed(agent.workflowId)
+            : visibleStoppedWorkflowIds.has(agent.workflowId),
           executionStatus: this.executionStatuses[agent.workflowId]
         }))
     ];
@@ -2754,6 +2797,26 @@ export class AgentRunController {
   setGraphFocus(focus: boolean): void {
     this.graphFocus = focus;
     writeOperatorPrefs({ graphFocus: focus });
+  }
+
+  setGraphScope(workflowId: string | null): void {
+    if (!workflowId) {
+      this.graphScopeWorkflowId = null;
+      return;
+    }
+    const target = this.graphAgents.find((agent) => agent.workflowId === workflowId);
+    if (!target || target.role === "parent" || !target.parentWorkflowId) {
+      this.graphScopeWorkflowId = null;
+      return;
+    }
+    this.graphScopeWorkflowId = workflowId;
+  }
+
+  toggleSubagentExpanded(workflowId: string, expanded: boolean): void {
+    this.graphExpandedSubagents = {
+      ...this.graphExpandedSubagents,
+      [workflowId]: expanded
+    };
   }
 
   setPlaybackSpeed(speed: PlaybackSpeed): void {

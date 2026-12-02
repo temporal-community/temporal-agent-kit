@@ -30,7 +30,7 @@
   import { keepUnchanged, lerpNodes, nodesMovedInPlace } from "$lib/state/nodeTween";
   import AgentLaneNode from "./AgentLaneNode.svelte";
   import AgentStateNode, { kindFromState, setNodeLogViewer, setNodeOpener } from "./AgentStateNode.svelte";
-  import AgentWorkflowNode from "./AgentWorkflowNode.svelte";
+  import AgentWorkflowNode, { setWorkflowDriller } from "./AgentWorkflowNode.svelte";
   import AutoFitView from "./AutoFitView.svelte";
   import StateFlowEmpty from "./StateFlowEmpty.svelte";
 
@@ -65,6 +65,12 @@
     agentLabel?: string;
     /** Names of the handlers the agent declares, which the empty state lists. */
     accepts?: string[];
+    /** Ancestor chain when drilled into a subagent; empty at root. */
+    breadcrumbs?: Array<{ workflowId: string; label: string }>;
+    /** Switch the flow canvas scope to a subagent workflow, or null for root. */
+    onScopeChange?: (workflowId: string | null) => void;
+    /** Toggle a child subagent's inline expanded/collapsed state. */
+    onToggleSubagentExpanded?: (workflowId: string, expanded: boolean) => void;
   }
 
   let {
@@ -76,7 +82,10 @@
     onViewInLogs,
     runHasTurns = true,
     agentLabel = "",
-    accepts = []
+    accepts = [],
+    breadcrumbs = [],
+    onScopeChange,
+    onToggleSubagentExpanded
   }: Props = $props();
   let nodes = $state.raw<Node<AgentNodeData>[]>([]);
   let edges = $state.raw<Edge[]>([]);
@@ -225,54 +234,40 @@
       : [{ label: "Node", text: JSON.stringify(data, null, 2), kind: "json" }];
   }
 
-  let hoveredNodeId = $state<string | null>(null);
-
-  const lineageFocusId = $derived.by(() => {
-    const candidate = hoveredNodeId ?? inspectedNode?.id ?? null;
-    if (!candidate) return null;
-    const match = nodes.find((item) => item.id === candidate);
-    if (!match || match.type === "agentWorkflow" || match.type === "agentLane") return null;
-    return candidate;
-  });
-
-  $effect(() => {
-    const root = flowWrapElement;
-    if (!root) return;
-    const focusId = lineageFocusId;
-    const connectedNodes = new Set<string>();
-    const connectedEdges = new Set<string>();
-    if (focusId) {
-      connectedNodes.add(focusId);
-      for (const item of edges) {
-        if (item.source === focusId || item.target === focusId) {
-          connectedEdges.add(item.id);
-          connectedNodes.add(item.source);
-          connectedNodes.add(item.target);
-        }
-      }
-    }
-    const boundaryIds = new Set(
-      nodes
-        .filter((item) => item.type === "agentWorkflow" || item.type === "agentLane")
-        .map((item) => item.id)
-    );
-    for (const el of root.querySelectorAll<HTMLElement>(".svelte-flow__node[data-id]")) {
-      const id = el.dataset.id ?? "";
-      el.classList.toggle(
-        "lineage-dimmed",
-        Boolean(focusId) && !boundaryIds.has(id) && !connectedNodes.has(id)
-      );
-    }
-    for (const el of root.querySelectorAll<HTMLElement>(".svelte-flow__edge[data-id]")) {
-      const id = el.dataset.id ?? "";
-      el.classList.toggle("lineage-dimmed", Boolean(focusId) && !connectedEdges.has(id));
-    }
-  });
+  const currentScopeWorkflowId = $derived(
+    breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 1]!.workflowId : null
+  );
 
   function handleNodeClick(node: Node<AgentNodeData>): void {
+    const workflowId = typeof node.data.workflowId === "string" ? node.data.workflowId : null;
+    const isCompactSubagent =
+      node.type === "agentWorkflow" &&
+      node.data.runtimeRole === "subagent" &&
+      workflowId != null &&
+      workflowId.length > 0 &&
+      workflowId !== currentScopeWorkflowId &&
+      typeof node.data.boundaryHeight === "number" &&
+      typeof node.data.headerHeight === "number" &&
+      node.data.boundaryHeight <= node.data.headerHeight + 2;
+    if (isCompactSubagent && workflowId && onScopeChange) {
+      inspectedNode = null;
+      onScopeChange(workflowId);
+      return;
+    }
     inspectedNode = node;
     onNodeSelect?.(node.id);
   }
+
+  setWorkflowDriller({
+    drill: (workflowId) => {
+      inspectedNode = null;
+      onScopeChange?.(workflowId);
+    },
+    toggleExpand: (workflowId, expanded) => {
+      onToggleSubagentExpanded?.(workflowId, expanded);
+    },
+    currentScope: () => currentScopeWorkflowId
+  });
 
   setNodeOpener((nodeId) => {
     const node = nodes.find((item) => item.id === nodeId);
@@ -339,12 +334,6 @@
     elementsSelectable
     elevateNodesOnSelect={false}
     onnodeclick={({ node }) => handleNodeClick(node)}
-    onnodepointerenter={({ node }) => {
-      hoveredNodeId = node.id;
-    }}
-    onnodepointerleave={({ node }) => {
-      if (hoveredNodeId === node.id) hoveredNodeId = null;
-    }}
     proOptions={{ hideAttribution: true }}
   >
     <AutoFitView
@@ -355,6 +344,28 @@
       hold={tweening}
       onSettled={() => (settled = true)}
     />
+    {#if breadcrumbs.length > 1 && onScopeChange}
+      <Panel position="top-left" class="breadcrumb-panel">
+        <nav class="flow-breadcrumbs" aria-label="Agent flow scope">
+          {#each breadcrumbs as crumb, index (crumb.workflowId)}
+            {#if index > 0}
+              <span class="crumb-sep" aria-hidden="true">/</span>
+            {/if}
+            {#if index === breadcrumbs.length - 1}
+              <span class="crumb-current" aria-current="location">{crumb.label}</span>
+            {:else}
+              <button
+                type="button"
+                class="crumb-button"
+                onclick={() => onScopeChange(index === 0 ? null : crumb.workflowId)}
+              >
+                {crumb.label}
+              </button>
+            {/if}
+          {/each}
+        </nav>
+      </Panel>
+    {/if}
     <!-- No lock button: nothing on this canvas is draggable, so it only ever
          toggled selection on a pane whose single click opens an inspector.
          The tool switch takes its place rather than sitting in a bar of its own,
@@ -649,18 +660,6 @@
     transition: filter var(--duration-fast) var(--ease-out);
   }
 
-  .flow-wrap :global(.svelte-flow__edge) {
-    transition: opacity var(--duration-fast) var(--ease-out);
-  }
-
-  .flow-wrap :global(.svelte-flow__node.lineage-dimmed) {
-    filter: brightness(0.5) saturate(0.6);
-  }
-
-  .flow-wrap :global(.svelte-flow__edge.lineage-dimmed) {
-    opacity: 0.2;
-  }
-
   /* One color per kind of flow, read by both the stroke and its arrowhead
      (flowProjection passes the variable as xyflow's marker color) so the two
      cannot drift: control into the agent in the accent, the reply out in
@@ -687,17 +686,24 @@
   :global(.edge-approval .svelte-flow__edge-path) { stroke: var(--edge-approval); }
   :global(.edge-output .svelte-flow__edge-path) { stroke: var(--edge-output); }
   :global(.edge-steer .svelte-flow__edge-path) { stroke: var(--edge-steer); stroke-dasharray: 5 4; }
+  :global(.edge-steer.edge-settled .svelte-flow__edge-path) { opacity: 0.55; }
 
-  /* The turn's own path, and its last leg into Output: full weight with round caps,
-     and, while it keeps its kind's color, a soft glow of that hue. An edge recolored
-     for its state (waiting, failed, unreached) carries the color inline and no glow,
-     so a red line never wears a blue halo. */
-  .flow-wrap :global(:is(.edge-main, .edge-output) .svelte-flow__edge-path) {
+  /* Live turn paths and the final leg into Output keep full weight and a soft glow.
+     Settled internal edges slim down and drop the glow so the cards read as foreground
+     and completed wires recede into structure. */
+  .flow-wrap :global(.edge-main .svelte-flow__edge-path) {
+    stroke: color-mix(in srgb, var(--edge-main) 58%, var(--border-strong));
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+
+  .flow-wrap :global(:is(.edge-main.animated, .edge-output) .svelte-flow__edge-path) {
     stroke-width: 3;
     stroke-linecap: round;
   }
 
-  .flow-wrap :global(.edge-main .svelte-flow__edge-path:not([style*="stroke:"])) {
+  .flow-wrap :global(.edge-main.animated .svelte-flow__edge-path:not([style*="stroke:"])) {
+    stroke: var(--edge-main);
     filter: drop-shadow(0 0 3px color-mix(in srgb, var(--edge-main) 55%, transparent));
   }
 
@@ -708,6 +714,7 @@
   /* xyflow's selected rule would grey the path; selection brightens it in its own hue. */
   .flow-wrap :global(.svelte-flow__edge.edge-main:is(.selected, :focus-visible) .svelte-flow__edge-path) {
     stroke: color-mix(in srgb, var(--edge-main) 62%, var(--text-1));
+    stroke-width: 2.4;
   }
 
   .flow-wrap :global(.svelte-flow__edge.edge-output:is(.selected, :focus-visible) .svelte-flow__edge-path) {
@@ -820,5 +827,57 @@
 
   :global(.svelte-flow__minimap-node.mm-done) {
     clip-path: inset(12% round 1px);
+  }
+
+  :global(.breadcrumb-panel) {
+    margin: 12px 0 0 12px;
+  }
+
+  .flow-breadcrumbs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100vw - 80px);
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface-1);
+    font-size: var(--font-sm);
+    line-height: 1.3;
+    overflow-x: auto;
+  }
+
+  .crumb-button {
+    padding: 2px 6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .crumb-button:hover {
+    background: var(--surface-2);
+    color: var(--text-1);
+  }
+
+  .crumb-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .crumb-sep {
+    color: var(--text-3);
+    user-select: none;
+  }
+
+  .crumb-current {
+    padding: 2px 6px;
+    color: var(--text-1);
+    font-weight: 600;
+    white-space: nowrap;
   }
 </style>

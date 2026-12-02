@@ -31,7 +31,7 @@ function card(data, { opener = false } = {}) {
 }
 
 function head(html, name) {
-  const match = html.match(new RegExp(`class="${name}\\b[^"]*"([\\s\\S]*?)class="(body|workflow-title-group)\\b`));
+  const match = html.match(new RegExp(`class="${name}\\b[^"]*"([\\s\\S]*?)(?:class="(body|workflow-title-group|actions)\\b|</div>)`));
   assert.ok(match, `no ${name} in the rendered card`);
   return match[1];
 }
@@ -101,6 +101,12 @@ describe("a status is a word, not a control", () => {
     const status = head(card({ tone: "neutral", title: "Input", state: "turn 4" }), "head");
     assert.match(status, /<span [^>]*class="chip\b[^"]*\bquiet\b/);
     assert.doesNotMatch(status, /\bfilled\b|\binteractive\b|<button/);
+  });
+
+  it("omits the body tray when a running card has no body content yet", () => {
+    const html = card({ tone: "model", variant: "model", title: "gpt-5.4-mini", state: "running" });
+    assert.match(html, /class="state-node\b[^"]*\bhead-only\b/);
+    assert.doesNotMatch(html, /class="body\b/);
   });
 });
 

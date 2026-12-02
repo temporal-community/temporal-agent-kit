@@ -30,7 +30,10 @@ exist to express.
 - At most one turn is open at a time (nothing else opens one), so nested or interleaved turn
   brackets are unconstructible. Queued messages each get their own turn, one at a time.
 - Nested spans inside a turn: `model_interaction_started/ended` pairs (one per model call, with
-  `TokenUsage`) and `tool_*` brackets (one per tool call).
+  `TokenUsage`) and `tool_*` brackets (one per tool call). Every event of one model call,
+  its `reply_delta`, `thought_summary` and `text_annotation` deltas and the `tool_requested` of
+  each call it asks for included, carries the same `model_interaction_id`, so concurrent model
+  calls, and the tool calls each one requested, can be told apart.
 
 **Do not group by `turn_id`.** Two `MidTurn.ACCEPT` handlers streaming concurrently publish under 
 one `turn_id`, and keying on the turn merges their text into one indistinguishable stream. 
@@ -81,8 +84,8 @@ above (`turn_started`, `reply_delta`, `tool_*`, …).
 
 - **An `AgentEvent` is a typed record of one thing that happened** — a turn boundary, a model
   interaction, a tool call, an approval, a reply delta. It's a semantic *payload* (e.g.
-  `ReplyDelta(text=…)`, `ToolStart(…)`) wrapped in an *envelope* that stamps routing metadata the
-  harness controls: `agent_id` / `turn_id` / `turn_number` / `message_id` / `timestamp`. Producers
+  `ReplyDelta(model_interaction_id=…, text=…)`, `ToolStart(…)`) wrapped in an *envelope* that
+  stamps routing metadata the harness controls: `agent_id` / `turn_id` / `turn_number` / `message_id` / `timestamp`. Producers
   build only the payload and *cannot* set the envelope, so routing metadata is trustworthy by
   construction. `message_id` lives on the envelope rather than in bodies precisely so that
   attribution is free for every event type, present and future — the same reasoning as `turn_id`.
@@ -177,7 +180,7 @@ It's how an agent running in the cloud calls a tool that must run wherever the n
 Fulfillment is decoupled from any UI: the packaged server mirrors the update at
 `POST /api/callback-result`, but any client speaking the update works. Examples:
 `examples/react_agent` (`ask_user`) and the OpenCode coding agent. Machinery in
-`harness/agent_workflow.py` (`callback_tool_defn`, `await_callback_result`, the `_CallbackEntry`
+`agent_workflow.py` (`callback_tool_defn`, `await_callback_result`, the `_CallbackEntry`
 registry).
 
 ## Mid-turn dispatch — one door, per-handler behavior
@@ -222,7 +225,7 @@ gone with no substitute, because each already had a first-class non-command surf
 the `agent_status` query, and the `close` signal. An agent that wants any of them *as a message*
 writes its own handler.
 
-Grounded in `harness/agent_workflow.py`; see `docs/design/unified-message-dispatch.md` for the
+Grounded in `agent_workflow.py`; see `docs/design/unified-message-dispatch.md` for the
 reasoning, and `examples/monty/conversational_workflow.py` for a `set_model` handler declared
 `ACCEPT`.
 
@@ -240,13 +243,17 @@ the visible one, but not the only one):
    still apply. (For a framework with its own tool loop, this is the hardest part — interpose
    `run_tool` into the framework's loop.)
 
-Two integrations, two provenances:
+The vendored and harness-authored integrations:
 - **Gemini** (`ai_sdks/google_genai_plugin/`) — **harness-authored**; the harness wrote the
   activity-wrapping itself (not an official Temporal SDK integration).
-- **OpenAI Agents SDK** (`ai_sdks/openai_agents/` + `ai_sdks/openai_agents_harness.py`) — a
+- **OpenAI Agents SDK** (`ai_sdks/openai_agents/` + `ai_sdks/openai_agents/_kit.py`) — a
   **vendored copy** of `temporalio.contrib.openai_agents` + generic streaming seams
   (`stream_to_provider` / `observer_factory`), with harness specifics in the sibling module. (See
   `python-idioms-for-java-spring-devs.md` for decorator mechanics and the re-vendoring note.)
+- **Strands Agents** (`ai_sdks/strands_agents/` + `ai_sdks/strands_agents/_kit.py`, and the
+  TypeScript `ai-sdks/strands-agents/` in core and worker) — a **vendored copy** of
+  `temporalio/ai-integrations` Strands Agents with a `stream_route` / `observer_factory` seam,
+  harness specifics in the sibling module.
 
 ## Model output is not one blob — it's typed parts
 

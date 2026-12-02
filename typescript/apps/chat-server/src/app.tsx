@@ -20,6 +20,7 @@ import type {
   Thread,
 } from 'chat';
 
+import { AgentKeys } from './agent-keys.ts';
 import { HarnessClient, type AcceptedFunction } from './harness.ts';
 import {
   decodeModalValues,
@@ -47,7 +48,7 @@ import { TemporalState } from './state.ts';
  * caller choose the session id (`POST /api/sessions` with `session_id`), so this server never
  * keeps an external-id -> session-id table and can re-derive the session on every event.
  *
- * The prefix only namespaces these away from the manager's own `agent-session-{uuid4}`.
+ * The prefix only namespaces these away from the server's own `agent-session-{uuid4}`.
  */
 const SESSION_PREFIX = 'chat-';
 export const sessionIdForThread = (threadId: string): string => SESSION_PREFIX + threadId;
@@ -251,6 +252,7 @@ export interface ChatServerOptions {
 
 export function createChatServer(opts: ChatServerOptions): Chat {
   const { harness } = opts;
+  const agentKeys = new AgentKeys(() => harness.listAgents());
   const log = opts.logger ?? new ConsoleLogger('info', 'chat-server');
 
   /**
@@ -621,15 +623,10 @@ export function createChatServer(opts: ChatServerOptions): Chat {
    * on every inbound event with no check and no stored mapping.
    */
   async function ensureSession(sessionId: string, agentKey: string): Promise<void> {
-    const agents = await harness.listAgents();
-    const agent = agents.find((a) => a.key === agentKey);
-    if (!agent) {
-      throw new Error(
-        `No agent with key "${agentKey}". The harness offers: ${agents.map((a) => a.key).join(', ') || '(none)'}`,
-      );
-    }
-    log.debug('ensureSession', { sessionId, workflowType: agent.workflow_type });
-    await harness.ensureSession(sessionId, agent.workflow_type);
+    await agentKeys.withWorkflowType(agentKey, (workflowType) => {
+      log.debug('ensureSession', { sessionId, workflowType });
+      return harness.ensureSession(sessionId, workflowType);
+    });
   }
 
   async function openHandlerModal(

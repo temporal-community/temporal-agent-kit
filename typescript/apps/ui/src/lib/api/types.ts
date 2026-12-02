@@ -91,6 +91,24 @@ export interface AgentDescriptor {
   handlers?: AgentHandler[] | null;
   /** The ids of the states its schema document declares (`agent.state(...)`). Same caveat. */
   states?: string[] | null;
+  /** A retired agent starts no sessions, but its sessions are still listed. */
+  retired?: boolean;
+}
+
+/** One agent to register, as `POST /api/agents` takes it and the CLI sends it. */
+export interface AgentRegistration {
+  key: string;
+  workflow_type: AgentWorkflowType;
+  /** Without the server's TASK_QUEUE_PREFIX, which the server adds. */
+  task_queue: string;
+  label: string;
+  description: string;
+  /** The agent's schema document (`temporal-agent-kit schema`), or null for none. */
+  schema?: JsonRecord | null;
+}
+
+export interface RegisterAgentsResponse {
+  agents: AgentDescriptor[];
 }
 
 /** One handler an agent accepts messages on, from its schema document. */
@@ -109,10 +127,11 @@ export interface AgentRegistryResponse {
 export interface Session {
   workflow_id: WorkflowId;
   created_at: UnixEpochSeconds;
+  /** The agent's label from the server's registry. */
   label: string;
   agent_workflow_type: AgentWorkflowType;
-  is_discovered?: boolean;
-  initial_user_message?: string | null;
+  /** The agent's title (by default its first message); null before it has one. */
+  title?: string | null;
   execution_status?: string | null;
   closed?: boolean;
   /** The Temporal Web UI's workflows page for the session's namespace, e.g.
@@ -121,7 +140,12 @@ export interface Session {
   temporal_workflows_url?: string | null;
 }
 
-export type SessionsResponse = Session[];
+/** One page of sessions, newest first. */
+export interface SessionsPage {
+  sessions: Session[];
+  /** Where the next, older page starts; null on the last page. */
+  next_page_token: string | null;
+}
 
 export interface WorkflowExecutionState {
   workflow_id: WorkflowId;

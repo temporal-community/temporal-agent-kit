@@ -1,0 +1,19 @@
+load("//bazel:dev.bzl", "agent_kit_dev")
+
+EXAMPLES = [
+    "monty",
+    "openai_hello",
+    "strands_hello",
+]
+
+# `bazel run //typescript/examples:dev -- [example ...]`, every example when none are named: the
+# server over the chosen examples' registries, and their workers. The server is the one Python
+# CLI, which serves agents written with either SDK. Output lines carry their program's label;
+# Ctrl-C stops them all.
+agent_kit_dev(
+    name = "dev",
+    cli = "//python/temporal_agent_kit/web:cli",
+    examples = EXAMPLES,
+    server = True,
+    workers = True,
+)

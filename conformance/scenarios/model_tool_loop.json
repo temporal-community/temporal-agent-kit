@@ -8,21 +8,24 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Let me add those."
+            ],
+            "tool_calls": [
+              {
+                "id": "call-add",
+                "name": "add",
+                "args": {
+                  "a": 2,
+                  "b": 3
+                }
+              }
             ]
           },
           {
-            "step": "tool",
-            "id": "call-add",
-            "name": "add",
-            "args": {
-              "a": 2,
-              "b": 3
-            }
-          },
-          {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "It is 5."
             ]

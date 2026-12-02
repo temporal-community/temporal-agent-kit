@@ -1,10 +1,10 @@
-"""Bazel build for temporal-agent-harness.
+"""Bazel build for temporal-agent-kit.
 
 python/pyproject.toml and python/uv.lock stay the source of truth for Python dependencies; the uv hub
 below reads them directly. Nexus (nexus/, nexgen) is not built by Bazel.
 """
 
-module(name = "temporal_agent_harness")
+module(name = "temporal_agent_kit")
 
 bazel_dep(name = "aspect_rules_py", version = "2.0.0-alpha.8")
 bazel_dep(name = "aspect_rules_js", version = "3.5.1")
@@ -62,14 +62,6 @@ uv.override_package(
     target = "//bazel/excluded:temporal_nexus_mcp",
 )
 
-# temporalio ships native code, so rules_py cannot merge temporalio-typesafe's temporalio/typesafe
-# into it and puts that wheel on sys.path instead; extend_path makes temporalio find it there.
-uv.override_package(
-    name = "temporalio",
-    lock = "//python:uv.lock",
-    post_install_patches = ["//bazel:temporalio_extend_path.patch"],
-)
-
 # pywin32 (moto -> docker, on Windows only) has no wheel for any other platform. The hub's
 # gazelle_index_whls lists every locked wheel regardless of its environment markers, so the
 # Gazelle manifest cannot build while it is installable; this build does not target Windows.
@@ -105,6 +97,7 @@ npm.npm_translate_lock(
         "//typescript/apps/ui:package.json",
         "//typescript/examples/monty:package.json",
         "//typescript/examples/openai_hello:package.json",
+        "//typescript/examples/strands_hello:package.json",
         "//typescript/packages/client:package.json",
         "//typescript/packages/codegen:package.json",
         "//typescript/packages/core:package.json",
@@ -116,12 +109,13 @@ npm.npm_translate_lock(
     # rules_js links a workspace package with its dependencies but not its optional peers, which
     # pnpm resolves from the consumer. Node finds these at //typescript:node_modules, above the
     # package store, as it would find them beside the package in a pnpm install, so code outside
-    # the SDK packages (typescript/examples) can load the SDKs' OpenAI integration and Code Mode's
-    # Monty sandbox.
+    # the SDK packages (typescript/examples) can load the SDKs' OpenAI and Strands integrations and
+    # Code Mode's Monty sandbox.
     public_hoist_packages = {
         "@openai/agents-core": ["typescript"],
         "@openai/agents-openai": ["typescript"],
         "@pydantic/monty": ["typescript"],
+        "@strands-agents/sdk": ["typescript"],
         "@temporalio/openai-agents": ["typescript"],
         "openai": ["typescript"],
     },

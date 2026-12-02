@@ -32,15 +32,22 @@ published_npm_package(
         "LICENSE",
         "README.md",
         "package.json",
+        ":development",
+        "//typescript/packages/worker/src:agent-client",
+        "//typescript/packages/worker/src:agent-schema",
         "//typescript/packages/worker/src:index",
-        "//typescript/packages/worker/src/ai-sdks:openai-agents-harness",
         "//typescript/packages/worker/src/ai-sdks/google-genai-plugin:index",
         "//typescript/packages/worker/src/ai-sdks/openai-agents:index",
-        "//typescript/packages/worker/src/harness:agent-client",
-        "//typescript/packages/worker/src/harness:agent-schema",
-        "//typescript/packages/worker/src/harness/code-mode:monty-stepper",
+        "//typescript/packages/worker/src/ai-sdks/strands-agents:index",
+        "//typescript/packages/worker/src/code-mode:monty-stepper",
         "//typescript/packages/worker/src/utils:s3",
     ],
     replace_prefixes = {"src/": "dist/src/"},
     visibility = ["//visibility:public"],
+)
+
+js_library(
+    name = "development",
+    srcs = ["bin/agent-kit.mjs"],
+    visibility = ["//typescript/packages/worker:__subpackages__"],
 )

@@ -1,5 +1,5 @@
 // A plain, serializable picture of a session for logs and devtools, and a dev-only hook that
-// publishes it on `window.__AGENT_HARNESS__` for the browser console.
+// publishes it on `window.__AGENT_KIT__` for the browser console.
 
 import type { AgentSseFrame } from "./frames.ts";
 import type { ConnectionStatus, SessionActivity } from "./session.ts";
@@ -33,7 +33,15 @@ export interface SessionInspection {
   waitingApprovals: number;
   /** Including the calls `callbackTools` answers. */
   waitingCallbacks: number;
-  agents: Record<string, Omit<AgentView, "messages" | "states"> & { messages: number; states: string[] }>;
+  agents: Record<
+    string,
+    Omit<AgentView, "messages" | "states" | "steering"> & {
+      messages: number;
+      states: string[];
+      /** How many steers its latest turn has queued, claimed and dropped. */
+      steering: { queued: number; claimed: number; dropped: number };
+    }
+  >;
   /** Only when inspecting an AgentSessionCore. */
   activity?: Omit<SessionActivity, "framesLast10s"> & {
     /** Over the last 10 seconds. */
@@ -50,8 +58,17 @@ export function inspectSession(session: InspectableSession | InspectableCore): S
   const state = "state" in session ? session.state : session;
   const { approvals, callbacks } = waitingCalls(state.agents, () => false);
   const agents: SessionInspection["agents"] = {};
-  for (const [id, { messages, states, ...info }] of Object.entries(state.agents)) {
-    agents[id] = { ...info, messages: messages.length, states: Object.keys(states) };
+  for (const [id, { messages, states, steering, ...info }] of Object.entries(state.agents)) {
+    agents[id] = {
+      ...info,
+      messages: messages.length,
+      states: Object.keys(states),
+      steering: {
+        queued: steering.queued.length,
+        claimed: steering.claimed.length,
+        dropped: steering.dropped.length
+      }
+    };
   }
   const inspection: SessionInspection = {
     connection: state.connection,
@@ -75,10 +92,10 @@ export function inspectSession(session: InspectableSession | InspectableCore): S
   return inspection;
 }
 
-/** For development: `window.__AGENT_HARNESS__[sessionId]()` returns `inspectSession(session)`.
+/** For development: `window.__AGENT_KIT__[sessionId]()` returns `inspectSession(session)`.
  *  Returns the removal. */
 export function exposeSession(sessionId: string, session: InspectableSession | InspectableCore): () => void {
-  const hook = ((globalThis as { __AGENT_HARNESS__?: Record<string, () => SessionInspection> }).__AGENT_HARNESS__ ??= {});
+  const hook = ((globalThis as { __AGENT_KIT__?: Record<string, () => SessionInspection> }).__AGENT_KIT__ ??= {});
   hook[sessionId] = () => inspectSession(session);
   return () => delete hook[sessionId];
 }

@@ -4,7 +4,7 @@
 // states them, and leaves everything else to the harness core, through the public authoring API
 // only. A worker bundles this module as its workflows; worker.ts registers the `add` activity.
 
-import { workflowInfo } from "@temporalio/workflow";
+import { condition, workflowInfo } from "@temporalio/workflow";
 import { z } from "zod";
 import {
   MidTurn,
@@ -15,8 +15,8 @@ import {
   state,
   tool,
   type AgentWorkflowRunner,
-  type AnyHarnessTool,
-} from "@temporalio/agent-harness";
+  type AnyKitTool,
+} from "@temporalio/agent-kit";
 import { Script, ScriptReply, TOOL_NAMES } from "./script.ts";
 
 export const SCRIPTED_AGENT = "ScriptedAgent";
@@ -83,7 +83,7 @@ const askClient = tool({
   outputSchema: z.string(),
 });
 
-const TOOLS: Record<(typeof TOOL_NAMES)[number], AnyHarnessTool> = {
+const TOOLS: Record<(typeof TOOL_NAMES)[number], AnyKitTool> = {
   add,
   lookup,
   echo,
@@ -98,6 +98,14 @@ const Entries = z.object({ values: z.record(z.string(), z.string()).default({}) 
 const play = (description: string, midTurn: MidTurn) =>
   handler({ description, input: Script, output: ScriptReply, midTurn });
 
+async function runTool(
+  runner: AgentWorkflowRunner,
+  call: { id: string; name: keyof typeof TOOLS; args: Record<string, unknown> },
+): Promise<void> {
+  // A failed call is the model's next input.
+  await runner.runTool(call.id, TOOLS[call.name], call.args).catch(() => undefined);
+}
+
 async function playScript(
   runner: AgentWorkflowRunner,
   entries: { mutate(recipe: (d: { values: Record<string, string> }) => void): void },
@@ -108,20 +116,38 @@ async function playScript(
   for (const step of script.steps) {
     switch (step.step) {
       case "model":
-        runner.publish({ type: "model_interaction_started", model: step.model });
-        for (const chunk of step.reply) runner.publish({ type: "reply_delta", text: chunk });
-        reply.push(...step.reply);
-        runner.publish({ type: "model_interaction_ended", model: step.model, usage: step.usage });
-        break;
-      case "tool":
         runner.publish({
-          type: "tool_requested",
-          tool_id: step.id,
-          tool_name: step.name,
-          tool_input: step.args,
+          type: "model_interaction_started",
+          model_interaction_id: step.id,
+          model: step.model,
         });
-        // A failed call is the model's next input.
-        await runner.runTool(step.id, TOOLS[step.name], step.args).catch(() => undefined);
+        for (const chunk of step.reply)
+          runner.publish({ type: "reply_delta", model_interaction_id: step.id, text: chunk });
+        reply.push(...step.reply);
+        for (const call of step.tool_calls)
+          runner.publish({
+            type: "tool_requested",
+            model_interaction_id: step.id,
+            tool_id: call.id,
+            tool_name: call.name,
+            tool_input: call.args,
+          });
+        runner.publish({
+          type: "model_interaction_ended",
+          model_interaction_id: step.id,
+          model: step.model,
+          usage: step.usage,
+        });
+        for (const call of step.tool_calls) {
+          await runTool(runner, call);
+          runner.claimSteering({ toolId: call.id });
+        }
+        break;
+      case "standalone_tool_call":
+        await runTool(runner, step);
+        break;
+      case "steer":
+        runner.steer(step.text);
         break;
       case "state_set":
         entries.mutate((d) => {
@@ -181,6 +207,13 @@ export const ScriptedAgent = defineAgent({
   create: ({ runner, state: { entries } }) => {
     const subagents = new Map<string, string>();
     const run = (script: Script) => playScript(runner, entries, subagents, script);
-    return { run_reject: run, run_enqueue: run, run_accept: run };
+    return {
+      run_reject: run,
+      run_enqueue: run,
+      run_accept: run,
+      // Keep a closed agent's workflow running, so a message sent after close reaches the agent
+      // and is refused by it rather than by the server for a completed workflow.
+      teardown: () => condition(() => false),
+    };
   },
 });

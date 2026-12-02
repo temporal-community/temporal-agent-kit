@@ -25,10 +25,10 @@ from temporalio.contrib.workflow_streams import WorkflowStream
 with workflow.unsafe.imports_passed_through():
     from pydantic import BaseModel, Field
 
-    from temporal_agent_harness.harness import agent
-    from temporal_agent_harness.harness.agent_protocol import AgentConfig, TextReply, ToolApprovalPolicy
-    from temporal_agent_harness.harness.agent_workflow import AgentWorkflowRunner
-    from temporal_agent_harness.harness.subagent_toolset import _resolve_workflow_type
+    from temporal_agent_kit import agent
+    from temporal_agent_kit.agent_protocol import AgentConfig, TextReply, ToolApprovalPolicy
+    from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+    from temporal_agent_kit.subagent_toolset import _resolve_workflow_type
 
     from examples.monty.workflow import MontyDynamicAgentWorkflow
 
@@ -54,9 +54,8 @@ class DriveSubagent(BaseModel):
     stop: bool = Field(
         default=True,
         description="If true (default), stop the subagent at the end of the turn. Set false to "
-        "leave it alive+idle — needed by the client stream-merge test, since a stopped subagent "
-        "is a COMPLETED workflow whose stream can't yet be read post-completion (a known "
-        "workflow_streams limitation with an upstream fix in flight).",
+        "leave it alive+idle, so the live stream-merge test reads the subagent while it is still "
+        "running.",
     )
 
 

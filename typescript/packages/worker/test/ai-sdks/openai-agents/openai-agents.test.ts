@@ -16,8 +16,8 @@ import {
 } from "@temporalio/openai-agents";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { NativeConnection, Worker, type WorkerOptions } from "@temporalio/worker";
-import type { AgentEvent } from "@temporalio/agent-harness/harness/agent-protocol";
-import { AgentClient } from "../../../src/harness/agent-client.ts";
+import type { AgentEvent } from "@temporalio/agent-kit/agent-protocol";
+import { AgentClient } from "../../../src/agent-client.ts";
 import {
   INVOKE_MODEL_STREAM_ACTIVITY,
   OpenAIAgentsPlugin,
@@ -25,10 +25,10 @@ import {
 } from "../../../src/ai-sdks/openai-agents/index.ts";
 import type { ObserverFactory } from "../../../src/ai-sdks/integration-helpers/stream-observer.ts";
 import {
-  harnessObserverFactory,
-  type HarnessStreamToken,
-} from "../../../src/ai-sdks/openai-agents-harness.ts";
-import { AgentHarnessPlugin, toolActivity } from "../../../src/index.ts";
+  kitObserverFactory,
+  type KitStreamToken,
+} from "../../../src/ai-sdks/openai-agents/kit.ts";
+import { AgentKitPlugin, toolActivity } from "../../../src/index.ts";
 import { assertMatch } from "../../match.ts";
 import { collect, one, send, startServer, typesFor, type TemporalServer } from "../../support.ts";
 import {
@@ -124,14 +124,14 @@ describe("OpenAIAgentsPlugin", () => {
         ) => Promise<unknown>,
         badRouteInput,
       ),
-      (e: unknown) => e instanceof ApplicationFailure && e.type === "HarnessStreamRouteMissing",
+      (e: unknown) => e instanceof ApplicationFailure && e.type === "KitStreamRouteMissing",
     );
   });
 
-  it("keeps the harness's streamed activity beside AgentHarnessPlugin, in either order", () => {
+  it("keeps the harness's streamed activity beside AgentKitPlugin, in either order", () => {
     const plugin = new OpenAIAgentsPlugin({ modelProvider });
     const ours = registeredBy(plugin)[INVOKE_MODEL_STREAM_ACTIVITY];
-    const harness = new AgentHarnessPlugin({ largePayloadOffload: null });
+    const harness = new AgentKitPlugin({ largePayloadOffload: null });
     assert.equal(registeredBy(plugin, harness)[INVOKE_MODEL_STREAM_ACTIVITY], ours);
     assert.equal(registeredBy(harness, plugin)[INVOKE_MODEL_STREAM_ACTIVITY], ours);
   });
@@ -177,18 +177,18 @@ describe("an Agents SDK turn on a dev server", () => {
     [SCRIPTED_MCP_ERROR_MODEL]: mcpErrorScript,
   });
   const observed: {
-    token: HarnessStreamToken;
+    token: KitStreamToken;
     batchInterval: Duration | undefined;
     startToCloseTimeoutMs: number | undefined;
   }[] = [];
   // Runs in the model activity, so it reads the options the activity was scheduled with.
-  const spyingFactory: ObserverFactory<HarnessStreamToken, StreamEvent> = (token, options) => {
+  const spyingFactory: ObserverFactory<KitStreamToken, StreamEvent> = (token, options) => {
     observed.push({
       token,
       batchInterval: options.batchInterval,
       startToCloseTimeoutMs: Context.current().info.startToCloseTimeoutMs,
     });
-    return harnessObserverFactory(token, options);
+    return kitObserverFactory(token, options);
   };
 
   before(async () => {
@@ -205,7 +205,7 @@ describe("an Agents SDK turn on a dev server", () => {
           observerFactory: spyingFactory,
           mcpServerProviders: [new StatelessMCPServerProvider(PROBE_MCP_SERVER, lookupServer)],
         }),
-        new AgentHarnessPlugin({
+        new AgentKitPlugin({
           largePayloadOffload: null,
           tools: [toolActivity(getWeatherActivity, async ({ city }) => `activity: sunny in ${city}`)],
         }),
@@ -269,9 +269,11 @@ describe("an Agents SDK turn on a dev server", () => {
     ]);
     const byType = (type: string) =>
       events.filter((e) => e.event.type === type).map((e) => e.event);
+    const [toolCall] = byType("model_interaction_started") as { model_interaction_id: string }[];
     assert.deepStrictEqual(byType("tool_requested"), [
       {
         type: "tool_requested",
+        model_interaction_id: toolCall!.model_interaction_id,
         tool_id: WEATHER_CALL_ID,
         tool_name: "get_weather",
         tool_input: { city: "Paris" },
@@ -292,6 +294,7 @@ describe("an Agents SDK turn on a dev server", () => {
     for (const ended of byType("model_interaction_ended"))
       assert.deepStrictEqual(ended, {
         type: "model_interaction_ended",
+        model_interaction_id: (ended as { model_interaction_id: string }).model_interaction_id,
         model: SCRIPTED_MODEL,
         usage: {
           input_tokens: 11,
@@ -392,6 +395,36 @@ describe("an Agents SDK turn on a dev server", () => {
     });
     assert.equal(one(events, "message_handler_end").output.text, ASK_REPLY);
     assert.ok(JSON.stringify(modelProvider.requests.at(-1)!.input).includes("Lisbon"));
+  });
+
+  it("appends steering sent while a tool runs to that tool's result in the next model request", async () => {
+    const handle = await startAgent("OpenAISteeredAskUserAgent");
+    const asked = await send(handle, "ask", { text: "Plan my trip." });
+    let steerer = "";
+    const events = await collect(client, handle.workflowId, {
+      onEvent: async (e) => {
+        if (e.event.type === "callback_requested")
+          steerer = (await send(handle, "steer", { text: "Only cities by the sea." })).message_id;
+        if (e.event.type === "steering_enqueued")
+          await new AgentClient(client, handle.workflowId).provideCallbackResult(ASK_CALL_ID, {
+            result: "Lisbon",
+          });
+      },
+    });
+
+    const toolResult = JSON.stringify(modelProvider.requests.at(-1)!.input);
+    assert.ok(toolResult.includes("Lisbon\\n\\n<steering_messages>"), toolResult);
+    assert.ok(toolResult.includes("<message>Only cities by the sea.</message>"), toolResult);
+    assertMatch(one(events, "tool_end"), { tool_id: ASK_CALL_ID, tool_output: "Lisbon" });
+    const enqueued = events.find((e) => e.event.type === "steering_enqueued")!;
+    assert.equal(enqueued.message_id, steerer);
+    assertMatch(one(events, "steering_claimed"), {
+      steering_ids: [one(events, "steering_enqueued").steering_id],
+      tool_id: ASK_CALL_ID,
+    });
+    const claimed = events.find((e) => e.event.type === "steering_claimed")!;
+    assert.equal(claimed.message_id, asked.message_id);
+    assert.equal(events.filter((e) => e.event.type === "steering_dropped").length, 0);
   });
 
   it("lets a starting client's plugin modelParams win over the workflow's own", async () => {

@@ -1,4 +1,4 @@
-"""Runs the example programs a harness_dev target lists, for the examples named on the command line.
+"""Runs the example programs a agent_kit_dev target lists, for the examples named on the command line.
 
 Every output line is prefixed with the program it came from, and Ctrl-C (or SIGTERM) reaches every
 program. A program that exits on its own is reported; the others keep running.
@@ -38,7 +38,10 @@ class Program:
     def from_json(blob: dict[str, object]) -> Program:
         env = blob["env"]
         assert isinstance(env, dict)
-        return Program(path=Path(str(blob["path"])).resolve(), env={str(k): str(v) for k, v in env.items()})
+        # Absolute but not resolved: a js_binary launcher finds its runfiles from its own path, which
+        # must stay inside this runfiles tree rather than follow the symlink out to bazel-out.
+        path = Path(str(blob["path"])).absolute()
+        return Program(path=path, env={str(k): str(v) for k, v in env.items()})
 
 
 @dataclass(frozen=True)
@@ -75,8 +78,6 @@ def _launches(instructions: dict[str, object], names: list[str]) -> list[Launch]
     cli_blob = instructions.get("cli")
     if isinstance(cli_blob, dict):
         cli = Program.from_json(cli_blob)
-        if instructions["session_manager"]:
-            launches.append(Launch("session-manager", cli, ("session-manager",)))
         if instructions["server"]:
             serve = ("serve", *registries, "--host", "0.0.0.0", "--port", "8000")
             launches.append(Launch("server", cli, serve))

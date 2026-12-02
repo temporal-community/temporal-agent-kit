@@ -1,9 +1,9 @@
 {
-  "name": "@temporalio/agent-harness-client",
-  "version": "0.2.0",
+  "name": "@temporalio/agent-kit-client",
+  "version": "0.7.0",
   "license": "MIT",
   "type": "module",
-  "description": "A framework-independent client for temporal-agent-harness agents: a session over an agent's event stream, projected into messages and observable state.",
+  "description": "A framework-independent client for temporal-agent-kit agents: a session over an agent's event stream, projected into messages and observable state.",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -28,7 +28,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/temporal-community/temporal-agent-harness.git",
+    "url": "git+https://github.com/temporal-community/temporal-agent-kit.git",
     "directory": "typescript/packages/client"
   }
 }

@@ -79,14 +79,15 @@
   --accent: #6173f3;
   --accent-soft: #a9aef5;
   /* Reserved for "this needs you" — never chrome, never decoration. */
-  --live: #ffc53d;
+  --color-attention: var(--color-amber-9);
+  --live: var(--color-attention);
   --model: #a9aef5;
   --reasoning: #53dfca;
   /* Identity, not outcome: --tool says a tool is what this is, the way --model and
      --reasoning do, and it answers a different question from --success/--warning/
      --error, which say how it went. The two maps overlay — a tool that warns is
      both — so they cannot be one token. */
-  --tool: #ff9d00;
+  --tool: var(--color-pink-9);
   --success: #6ee7b7;
   --warning: #fcd34d;
   /* Retrying. Deliberately between --warning and --error, because that is what
@@ -127,6 +128,15 @@
   --radius-sm: 0;
   --radius-md: 0;
   --radius-lg: 0;
+  /* The one exception, and deliberately outside the scale above: the State flow's
+     cards and runtime frames round and lift, so the run's steps read as objects on
+     the canvas rather than as boxes ruled onto it. */
+  --radius-card: 10px;
+  --radius-card-inner: 9px;
+  --radius-pill: 999px;
+  --shadow-card-lift:
+    0 10px 24px -12px color-mix(in srgb, var(--surface-0) 92%, transparent),
+    0 2px 6px -2px color-mix(in srgb, var(--surface-0) 70%, transparent);
   /* Spacing. Five steps, taken from what the app already reaches for: 2 to
      separate two lines of the same thought, 4 inside a control, 6 between rows
      of a list, 8 between things in a box, 12 between boxes. An even 3/5/7/9/11
@@ -186,9 +196,7 @@
   /* How small and how low a thing starts before it settles into place. */
   --motion-scale: 0.97;
   --motion-rise: 4px;
-  /* A working agent: one sweep of the reply loader's pixel wave and of a shimmering label. */
-  --duration-pixel-cycle: 650ms;
-  --duration-pixel-step: 90ms;
+  /* A working agent: one sweep of a shimmering label. */
   --duration-shimmer: 1400ms;
   /* Work still open: Temporal Web UI's 3px-on, 3px-off dash scrolls one 6px period per
      cycle, on a timeline span and on a state-graph edge alike. */
@@ -206,8 +214,12 @@
   --control-height: 28px;
   /* The tallest an image in a reply or tool output draws; a graph card sets a smaller one. */
   --image-max-height: 320px;
+  /* The smallest a pointer target draws: WCAG 2.5.8's 24px square. */
+  --target-min: 24px;
   /* Bare icon toggles that sit inside a text row rather than on a control row. */
-  --icon-target: 20px;
+  --icon-target: var(--target-min);
+  /* One row of a file tree. MountTrees' window estimate is this number. */
+  --tree-row: 20px;
   /* A header row atop a pane or a drawer: one icon target between two --gap-md, and its hairline. */
   --head-height: calc(var(--icon-target) + 2 * var(--gap-md) + 1px);
   /* A folded pane. Wide enough for a sideways kind label and a status pixel. */
@@ -263,6 +275,7 @@ body {
   color: var(--text-1);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 ::-webkit-scrollbar {
@@ -293,6 +306,25 @@ body {
 ::-webkit-scrollbar-track,
 ::-webkit-scrollbar-corner {
   background: var(--scrollbar-track);
+}
+
+/* A thumb shows while the pointer is over its scroller or it is scrolling, and
+   goes two seconds after it stops (scrollActivity.ts marks the scrolling), as
+   the pane rail's overlay bar does. Hidden rather than removed: the track keeps
+   its width, so nothing reflows when it comes back. On the pseudo-element, so a
+   hover repaints that one bar rather than restyling everything inside it. */
+:not(:hover, [data-scrolling])::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :where(:not(:hover, [data-scrolling])) {
+    scrollbar-color: transparent var(--scrollbar-track);
+  }
+
+  :where(:hover, [data-scrolling]) {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
 }
 
 button,
@@ -821,9 +853,89 @@ pre[data-language]::before,
   }
 }
 
+/* A popover menu of actions or a checklist, opened from a table's column or row or a pane head
+   and placed with `placeMenu`. */
+.table-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 180px;
+  padding: var(--gap-xs);
+  border: 0;
+  background: var(--surface-3);
+  box-shadow: var(--shadow-dropdown);
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.table-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.table-menu > button,
+.menu-check {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-height: var(--control-height);
+  padding: 0 var(--gap-md) 0 var(--gap-sm);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu-check span:first-of-type {
+  flex: 1;
+}
+
+.menu-check input {
+  accent-color: var(--accent);
+}
+
+.menu-count {
+  color: var(--text-4);
+}
+
+/* One checklist of several in a menu, under the heading that names it. */
+.menu-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-group + .menu-group {
+  margin-top: var(--gap-xs);
+  border-top: 1px solid var(--border);
+}
+
+.menu-heading {
+  padding: var(--gap-sm) var(--gap-sm) var(--gap-xs);
+  color: var(--text-4);
+}
+
+.menu-clear {
+  border-top: 1px solid var(--border) !important;
+  color: var(--accent-soft) !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .table-menu > button:hover,
+  .menu-check:hover {
+    background: var(--control-hover);
+    color: var(--text-1);
+  }
+}
+
 /* The trace's glyph column: one cell for every state glyph and for the working loader, so
    they and the tree rule AgentChatPanel draws through them share one axis, 8.5px in. Odd,
-   so a 13px glyph and the 11px loader both center on whole pixels. */
+   so a 13px glyph and the 13px loader both center on whole pixels. */
 .trace-glyph {
   flex: none;
   width: 15px;

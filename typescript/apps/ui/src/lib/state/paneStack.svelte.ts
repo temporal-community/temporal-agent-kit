@@ -6,7 +6,6 @@ import {
   paneKindToken,
   parsePaneId,
   SPINE_SIZE,
-  survivesSessionChange,
   type PaneKind
 } from "$lib/panes/registry";
 import { edgeShares, SPLIT_MIN, type PaneDropEdge } from "$lib/panes/paneDrop";
@@ -103,6 +102,8 @@ const QUERY_BLEED = "b";
  * to be right by the time they let go and reach for it.
  */
 const URL_WRITE_MS = 250;
+/** How far past the window fit a drag pulls against the fit before letting go. Under `RESIZE_STEP`, so a key step still lends. */
+const LEND_DETENT = 12;
 /** Marks the frontmost tab of a column in the pane list, e.g. `chat|*logs`. */
 const ACTIVE_MARK = "*";
 /** Joins panes sharing a column: tabbed, and stacked as a split. */
@@ -118,7 +119,7 @@ const PANE_JOIN = /[|+ ]/;
 
 let touchCounter = 0;
 
-function makePane(descriptor: PaneDescriptor): Pane {
+export function makePane(descriptor: PaneDescriptor): Pane {
   return {
     id: paneIdFor(descriptor.kind, descriptor.key),
     kind: descriptor.kind,
@@ -145,17 +146,31 @@ function rememberedSize(size: unknown): number | null {
 }
 
 /**
- * Narration beside the thing it narrates.
+ * Everything a newcomer needs open at once, in a fixed place.
  *
- * The desk used to open on the chat, which made the chat the way in: a newcomer
- * arrived at a prompt and had to know what to type before the console showed them
- * anything. The example is already running by the time this renders, so the first
- * two columns are the account of that run and the run itself. The chat is one
- * gesture away, and comes forward on its own when a tool needs approving —
- * approvals are answered nowhere else.
+ * A reader who has never added a pane should not have to learn how before they
+ * can see the run, and a demo needs the same screen every time. So the desk opens
+ * on the state flow, the chat beside it at full height, and the tokens stacked
+ * over the agent state, with the logs and the latency waterfall folded to spines
+ * after them: on the desk, one click from open, without costing the width. The
+ * state flow gives up width to fit the rest; see `#fill`. The stacked pair
+ * splits evenly: a fixed height for either one squeezes the other to nothing once
+ * the drawer is opened tall.
  */
 function defaultGroups(): Pane[][] {
-  return [[makePane({ kind: "graph" })], [makePane({ kind: "chat" })]];
+  const usage = makePane({ kind: "usage" });
+  const state = makePane({ kind: "state" });
+  usage.split = state.split = true;
+  const logs = makePane({ kind: "logs" });
+  const latency = makePane({ kind: "latency" });
+  logs.collapsed = latency.collapsed = true;
+  return [
+    [makePane({ kind: "graph" })],
+    [makePane({ kind: "chat" })],
+    [usage, state],
+    [logs],
+    [latency]
+  ];
 }
 
 /**
@@ -211,6 +226,9 @@ export interface PaneStackOptions {
   single?: boolean;
   /** The other stack on the same desk. A pane id is open in one of the two, never both. */
   peer?: PaneStack;
+  /** A set of panes that stays whole: rearranged, resized and folded, never pinned or
+      closed. */
+  fixed?: boolean;
 }
 
 export function createPaneStack(options?: PaneStackOptions) {
@@ -235,12 +253,17 @@ export class PaneStack {
   /* Held rather than re-derived, so a drawer that empties stays empty instead of
      conjuring the console's default desk out of the fallback path. */
   readonly #initial: Pane[][];
+  /* The desk a session with none of its own opens on, built fresh each time: the panes
+     of #initial are the first session's, and carry whatever that session did to them. */
+  readonly #defaults: () => Pane[][];
   readonly #keys: { panes: string; collapsed: string; cursor: string; bleed: string };
   readonly single: boolean;
+  readonly fixed: boolean;
   peer: PaneStack | null = null;
 
   constructor(options?: PaneStackOptions) {
     this.single = options?.single ?? false;
+    this.fixed = options?.fixed ?? false;
     if (options?.peer) {
       this.peer = options.peer;
       options.peer.peer = this;
@@ -252,7 +275,9 @@ export class PaneStack {
       cursor: QUERY_CURSOR + suffix,
       bleed: QUERY_BLEED + suffix
     };
-    this.#initial = options?.initial ?? defaultGroups();
+    const given = options?.initial;
+    this.#defaults = given ? () => given.map((group) => group.map((pane) => ({ ...pane }))) : defaultGroups;
+    this.#initial = this.#defaults();
     this.groups = this.#initial;
     if (this.groups.length === 0) this.focusedId = null;
   }
@@ -312,8 +337,68 @@ export class PaneStack {
    */
   #desks = new Map<string, Pane[][]>();
   /** Last measured rail width. Zero means not measured yet. */
-  #railWidth = 0;
-  #fillPending = true;
+  #railWidth = $state(0);
+  /**
+   * The column that stretches over spare room, so the desk never leaves room
+   * empty after its last column: the state flow, or failing an open one, the
+   * last open column. Until the reader sizes it, it also gives width back down
+   * to its minimum so the desk fits the window; once they have, their width is
+   * its floor and a desk wider than the window scrolls. Null until the rail is
+   * measured.
+   *
+   * Room a drag leaves is lent to the last open column first (see
+   * `setGroupSize`), but only as much as is still empty, so dragging back takes
+   * it straight back.
+   */
+  #fill = $derived.by(() => {
+    if (!(this.#railWidth > 0)) return null;
+    const open = this.#openGroups();
+    const group = this.#fillGroup(open);
+    if (!group) return null;
+    const given = [...this.#given.values()].reduce((sum, px) => sum + px, 0);
+    const room = this.#railWidth - (this.#deskWidth() - this.#ownSize(group)) + given;
+    const floor = group.some((pane) => pane.size != null) ? this.#ownSize(group) : this.minOfGroup(group);
+    const last = open.at(-1);
+    const owed = this.#lent?.id === last?.[0].id && last !== group ? this.#lent?.px ?? 0 : 0;
+    const lent = Math.max(0, Math.min(owed, room - floor));
+    return { id: group[0].id, group, width: Math.max(floor, room - lent), lent: lent ? { id: last![0].id, px: lent } : null };
+  });
+  /**
+   * Width columns give up, by column id, on a window too narrow for the stretching
+   * column's own width: each column whose kinds all name a `narrowSize`, and whose width
+   * the reader hasn't set, narrows toward it, in order, until that column fits.
+   */
+  #given = $derived.by(() => {
+    const given = new Map<string, number>();
+    if (!(this.#railWidth > 0)) return given;
+    const open = this.#openGroups();
+    const fill = this.#fillGroup(open);
+    let short = this.#deskWidth() - this.#railWidth;
+    for (const group of open) {
+      if (short <= 0) break;
+      if (group === fill || group.some((pane) => pane.size != null)) continue;
+      const narrow = group.map((pane) => PANE_META[pane.kind].narrowSize);
+      if (narrow.some((size) => size == null)) continue;
+      const px = Math.min(short, this.#ownSize(group) - Math.max(...(narrow as number[])));
+      if (px <= 0) continue;
+      given.set(group[0].id, px);
+      short -= px;
+    }
+    return given;
+  });
+
+  #openGroups(): Pane[][] {
+    return this.groups.filter((group) => !group.every((pane) => pane.collapsed));
+  }
+
+  #fillGroup(open: Pane[][]): Pane[] | undefined {
+    return open.find((item) => item.some((pane) => PANE_META[pane.kind].flexible)) ?? open.at(-1);
+  }
+
+  /** Width lent to the last open column by a drag; see `setGroupSize`. */
+  #lent = $state<{ id: string; px: number } | null>(null);
+  /** Whether the address bar named this stack's desk on load. */
+  #deskFromLink = false;
 
   locate(id: string): PaneLocation | null {
     return this.locateIn(this.groups, id);
@@ -332,8 +417,18 @@ export class PaneStack {
   }
 
   /**
-   * A column's width, and the width it is drawn at: nothing grows or shrinks
-   * it to fit the rail. Tabs share it, so a width set by dragging the gutter
+   * A column's width, and the width it is drawn at: its own, plus any slack `#fill` gives
+   * it, less any it gives up to a narrow window.
+   */
+  sizeOfGroup(group: Pane[]): number {
+    const fill = this.#fill;
+    if (fill && group[0]?.id === fill.id) return fill.width;
+    const id = group[0]?.id;
+    return this.#ownSize(group) + (fill?.lent?.id === id ? fill.lent.px : 0) - ((id && this.#given.get(id)) || 0);
+  }
+
+  /**
+   * A column's own width. Tabs share it, so a width set by dragging the gutter
    * holds whichever tab is in front — the column is the thing being sized, not
    * the pane. Failing an explicit width, the frontmost tab's default decides.
    * A split column has every pane in front, so the widest default decides
@@ -341,7 +436,7 @@ export class PaneStack {
    * header, between the press that focuses it and the release that lands on
    * its buttons.
    */
-  sizeOfGroup(group: Pane[]): number {
+  #ownSize(group: Pane[]): number {
     const explicit = group.find((pane) => pane.size != null);
     if (explicit) return this.sizeOf(explicit);
     if (isSplit(group)) return Math.max(...group.map((pane) => this.sizeOf(pane)));
@@ -357,25 +452,31 @@ export class PaneStack {
    *
    * A desk describes a run, so it cannot outlive the reader's attention to that
    * run. The one they are leaving is parked whole, and coming back to it later
-   * restores it, panes, widths, folds and tabs alike. Going somewhere new keeps
-   * the shape they have been working in — the columns, their order, their widths
-   * — and drops what pointed into the run they left, which is the difference
-   * between arriving in a session and arriving in a session littered with another
-   * one's leftovers.
+   * restores it, panes, widths, folds and tabs alike. A session with no desk of its
+   * own opens on the default desk, fitted to the rail like a first visit: a new
+   * session starts from the same screen every time, not from whatever the last
+   * one was rearranged into.
    *
-   * The first session of a visit is not a switch. The address bar already built
-   * the arrangement — a shared link, or the defaults — and that arrangement has
-   * no widths. The widths remembered for this session go back on before it is
-   * recorded, or the recording replaces them with empty sizes and the rail
-   * draws every column at its minimum.
+   * The first session of a visit is not a switch. A link that names a desk wins
+   * the arrangement, but has no widths: the ones remembered for this session go
+   * back on before it is recorded, or the recording replaces them with empty sizes
+   * and the rail draws every column at its minimum. With no desk in the link, the
+   * session's own saved desk comes back whole, as a switch would bring it back:
+   * its widths on the default's columns pushed those columns off the rail.
    */
   enterSession(sessionId: string): void {
     if (this.activeSessionId === sessionId) return;
     if (this.activeSessionId == null) {
-      /* The link wins the arrangement. Widths are not in the link. */
       this.activeSessionId = sessionId;
-      this.#adoptStoredSizes(sessionId);
-      this.#fillOnce();
+      const saved = this.#deskFromLink ? null : this.#deskFromStorage(sessionId);
+      if (saved?.length) {
+        this.groups = this.#unique(saved);
+        if (!this.focusedId || !this.has(this.focusedId)) {
+          this.focusedId = (this.expandedPanes[0] ?? this.panes[0])?.id ?? null;
+        }
+      } else {
+        this.#adoptStoredSizes(sessionId);
+      }
       this.#desks.set(sessionId, this.groups);
       writeStoredDesk(sessionId, this.groups as StoredDesk);
       return;
@@ -385,9 +486,8 @@ export class PaneStack {
     writeStoredDesk(this.activeSessionId, this.groups as StoredDesk);
     /* The drawer is not per session, so whatever it holds now wins over a parked
        or stored copy of the same pane. */
-    const restored = this.#unique(
-      this.#desks.get(sessionId) ?? this.#deskFromStorage(sessionId) ?? this.#carriedOver()
-    );
+    const saved = this.#desks.get(sessionId) ?? this.#deskFromStorage(sessionId);
+    const restored = this.#unique(saved ?? this.#defaults());
     this.#desks.set(sessionId, restored);
     this.groups = restored;
     this.activeSessionId = sessionId;
@@ -429,43 +529,14 @@ export class PaneStack {
   }
 
   /**
-   * The rail's measured width: the first visit's fill, and the widest a drag
-   * can make a column. It never changes a width already set.
+   * The rail's measured width: what `#fill` stretches the desk to, and the widest a
+   * drag can make a column. It never changes a width already set.
    *
    * Zero is an unmeasured rail, reported before layout, and is ignored.
    */
   noteRailWidth(width: number): void {
     if (!Number.isFinite(width) || width <= 0) return;
     this.#railWidth = width;
-    this.#fillOnce();
-  }
-
-  /**
-   * A first visit has no saved widths, so the flexible column takes what the
-   * defaults leave of the rail, once, and keeps it as its own width. After that
-   * nothing fills the rail: a window resize changes no column, and room left
-   * over sits empty at the end of the rail.
-   *
-   * Waits for both a measured rail and the session's stored widths, so a
-   * reload never fills over a width the reader saved.
-   */
-  #fillOnce(): void {
-    if (!this.#fillPending || !(this.#railWidth > 0) || !this.activeSessionId) return;
-    this.#fillPending = false;
-    if (this.panes.some((pane) => pane.size != null)) return;
-    const group = this.groups.find(
-      (item) =>
-        !item.every((pane) => pane.collapsed) &&
-        item.some((pane) => PANE_META[pane.kind].flexible)
-    );
-    if (!group) return;
-    const used = this.groups.reduce(
-      (sum, item) => sum + (item.every((pane) => pane.collapsed) ? SPINE_SIZE : this.sizeOfGroup(item)),
-      0
-    );
-    if (used < this.#railWidth) {
-      this.setGroupSize(group[0].id, this.sizeOfGroup(group) + this.#railWidth - used);
-    }
   }
 
   #deskFromStorage(sessionId: string): Pane[][] | null {
@@ -507,34 +578,6 @@ export class PaneStack {
     pane.split = Boolean(stored.split);
     pane.share = typeof stored.share === "number" ? stored.share : null;
     return pane;
-  }
-
-  /**
-   * The desk for a session the reader has not opened yet: the one they are on,
-   * minus every pane that named something in the run they are leaving.
-   *
-   * Copies, because the desk being left is parked as it stands — panes shared
-   * between the two would mean resizing a column here quietly resized it there.
-   */
-  #carriedOver(): Pane[][] {
-    const carried: Pane[][] = [];
-    for (const group of this.groups) {
-      const kept = group.filter((pane) => survivesSessionChange(pane.id));
-      if (kept.length === 0) continue;
-      const shared = kept.length > 1;
-      carried.push(
-        kept.map((pane) => ({
-          ...pane,
-          joinedAt: ++touchCounter,
-          /* A column that lost panes is no longer the arrangement it was. */
-          split: shared && pane.split,
-          share: shared ? pane.share : null
-        }))
-      );
-    }
-    /* Closing the last drill-in must not leave the reader facing an empty rail —
-       unless empty is what this stack opens on, which is what a drawer is. */
-    return carried.length > 0 ? carried : this.#initial;
   }
 
   /**
@@ -592,7 +635,9 @@ export class PaneStack {
   /** The one close rule: a pinned pane stays until it is unpinned. */
   canClose(id: string): boolean {
     const loc = this.locate(id);
-    return loc != null && !this.groups[loc.group][loc.index].pinned;
+    if (loc == null) return false;
+    const pane = this.groups[loc.group][loc.index];
+    return !this.fixed && !pane.pinned;
   }
 
   closePane(id: string): void {
@@ -680,10 +725,23 @@ export class PaneStack {
 
   /**
    * The column's width, written to every tab in it so that pulling one out keeps
-   * the width the reader set. Only this column changes. A null returns it to its
-   * kind's default. No wider than the rail measured now, since a column wider
-   * than the window cannot be read whole; a narrower window later does not
-   * shrink it, the rail scrolls instead.
+   * the width the reader set. Only this column changes and the ones after it
+   * slide, so the edge stays under the pointer; a desk wider than the window
+   * scrolls. A null returns it to its kind's default. No wider than the rail
+   * measured now, since a column wider than the window cannot be read whole.
+   *
+   * `#fill` keeps the width it is drawn at rather than take up the change, or
+   * the dragged column would grow from its left edge. Room a narrower column
+   * leaves is lent to the last open column after it instead, so its edge still
+   * follows the pointer, and comes back as soon as a drag the other way fills
+   * it; the last open column's own width never changes. The last open column
+   * has none after it, so `#fill` stretches over the room it leaves.
+   *
+   * The fit is magnetic for `LEND_DETENT`: within it the column eases away from
+   * the fit at a fraction of the pointer, then lets go onto the pointer, the way
+   * a drawer snaps shut past its minimum. Dragging back is pulled onto the fit.
+   * Pushing the desk past the window edge pulls the same way, so the folded
+   * columns after the last open one hold at the edge before the rail scrolls.
    */
   setGroupSize(id: string, size: number | null): void {
     const loc = this.locate(id);
@@ -692,7 +750,40 @@ export class PaneStack {
     const min = this.minOfGroup(group);
     const max = this.#railWidth > 0 ? Math.max(min, this.#railWidth) : Infinity;
     const next = size == null ? null : Math.max(min, Math.min(max, Math.round(size)));
-    for (const pane of group) pane.size = next;
+    const fill = this.#fill;
+    if (next == null || !fill) {
+      for (const pane of group) pane.size = next;
+      return;
+    }
+    this.#setOwnSize(fill.group, fill.width);
+    this.#lent = fill.lent?.id === group[0].id ? null : fill.lent;
+    this.#setOwnSize(group, next);
+    const gap = this.#railWidth - this.#deskWidth() - (this.#lent?.px ?? 0);
+    const last = this.groups.slice(loc.group + 1).filter((item) => !item.every((pane) => pane.collapsed)).at(-1);
+    if (gap > 0 && last) this.#lent = { id: last[0].id, px: (this.#lent?.px ?? 0) + gap };
+    const lent = this.#fill?.lent?.px ?? 0;
+    if (lent > 0 && lent <= LEND_DETENT && this.#lent) {
+      const eased = Math.round((lent * lent) / (2 * LEND_DETENT));
+      this.#setOwnSize(group, next + lent - eased);
+      this.#lent = eased > 0 ? { id: this.#lent.id, px: eased } : null;
+    }
+    const overflow = this.#deskWidth() - this.#railWidth;
+    if (overflow > 0 && overflow <= LEND_DETENT) {
+      const eased = Math.round((overflow * overflow) / (2 * LEND_DETENT));
+      this.#setOwnSize(group, Math.max(min, this.#ownSize(group) - overflow + eased));
+    }
+  }
+
+  #setOwnSize(group: Pane[], size: number): void {
+    for (const pane of group) pane.size = size;
+  }
+
+  /** The desk's width from each column's own width, folded ones as spines. */
+  #deskWidth(): number {
+    return this.groups.reduce(
+      (sum, item) => sum + (item.every((pane) => pane.collapsed) ? SPINE_SIZE : this.#ownSize(item)),
+      0
+    );
   }
 
   /**
@@ -716,6 +807,9 @@ export class PaneStack {
     if (!from) return;
     /* Alone in its column, a pane is already where these would put it. */
     if (id === targetId && this.groups[from.group].length === 1) return;
+    /* Dropped on its own column's edge, it lands beside that column, so it is measured from a
+       pane that stays there rather than from itself, which leaves before it lands. */
+    if (id === targetId && !edgeShares(edge)) targetId = this.groups[from.group].find((pane) => pane.id !== id)!.id;
 
     /* A stacked column is moved by any of its headers, because it has no handle
        of its own: beside another column, the whole stack goes, as it stands.
@@ -851,11 +945,19 @@ export class PaneStack {
     if (!split) this.focusPane(id);
   }
 
-  /** A pane's height inside a split column. Null shares the column evenly. */
+  /** A pane's height inside a split column. Null shares the column evenly. A column keeps
+      one pane unsized, so something always takes the rest of its height: sizing the last
+      unsized pane frees another. */
   setShare(id: string, share: number | null): void {
-    const pane = this.panes.find((item) => item.id === id);
-    if (!pane) return;
+    const loc = this.locate(id);
+    if (!loc) return;
+    const group = this.groups[loc.group];
+    const pane = group[loc.index];
     pane.share = share == null ? null : Math.max(SPLIT_MIN, Math.round(share));
+    if (group.every((item) => item.share != null)) {
+      const filler = group.findLast((item) => item.id !== id);
+      if (filler) filler.share = null;
+    }
   }
 
   /**
@@ -1054,6 +1156,7 @@ export class PaneStack {
     const params = new URLSearchParams(window.location.search);
 
     const raw = params.get(this.#keys.panes);
+    this.#deskFromLink = raw != null;
     if (raw != null) {
       if (raw === "") {
         this.groups = [];
@@ -1081,7 +1184,7 @@ export class PaneStack {
              asking for something that is not there. */
           if (!id || seen.has(id)) continue;
           const parsed = parsePaneId(id);
-          if (!parsed) {
+          if (!parsed || PANE_META[parsed.kind].home) {
             unknown.push(id);
             continue;
           }
@@ -1181,7 +1284,7 @@ export function dockFocusedPane(from: PaneStack, to: PaneStack): void {
 /**
  * Open the timeline when a visit names no desk.
  *
- * The rail already opens on the state flow and the chat. This is the other
+ * The rail already opens on its own default desk. This is the other
  * half: the pane the drawer exists for. A link that already spells `p` or
  * `p2` — including an explicit empty value — is a desk someone arranged, and
  * hydrate has already restored it, so it is left alone.

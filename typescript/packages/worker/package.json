@@ -1,9 +1,9 @@
 {
-  "name": "@temporalio/agent-harness-worker",
-  "version": "0.2.0",
+  "name": "@temporalio/agent-kit-worker",
+  "version": "0.7.0",
   "license": "MIT",
   "type": "module",
-  "description": "Worker side of the Temporal agent harness: the harness plugin and activities, the agent client and the Code Mode sandbox.",
+  "description": "Worker side of the Temporal Agent Kit: the AgentKitPlugin and its activities, the agent client and the Code Mode sandbox.",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -22,17 +22,17 @@
       "types": "./dist/src/ai-sdks/openai-agents/index.d.ts",
       "default": "./dist/src/ai-sdks/openai-agents/index.js"
     },
-    "./ai-sdks/openai-agents-harness": {
-      "types": "./dist/src/ai-sdks/openai-agents-harness.d.ts",
-      "default": "./dist/src/ai-sdks/openai-agents-harness.js"
+    "./ai-sdks/strands-agents": {
+      "types": "./dist/src/ai-sdks/strands-agents/index.d.ts",
+      "default": "./dist/src/ai-sdks/strands-agents/index.js"
     },
-    "./harness/agent-client": {
-      "types": "./dist/src/harness/agent-client.d.ts",
-      "default": "./dist/src/harness/agent-client.js"
+    "./agent-client": {
+      "types": "./dist/src/agent-client.d.ts",
+      "default": "./dist/src/agent-client.js"
     },
-    "./harness/code-mode/monty-stepper": {
-      "types": "./dist/src/harness/code-mode/monty-stepper.d.ts",
-      "default": "./dist/src/harness/code-mode/monty-stepper.js"
+    "./code-mode/monty-stepper": {
+      "types": "./dist/src/code-mode/monty-stepper.d.ts",
+      "default": "./dist/src/code-mode/monty-stepper.js"
     },
     "./utils/s3": {
       "types": "./dist/src/utils/s3.d.ts",
@@ -40,10 +40,12 @@
     }
   },
   "bin": {
-    "agent-harness-schema": "./dist/src/harness/agent-schema.js"
+    "agent-kit-schema": "./dist/src/agent-schema.js",
+    "agent-kit": "./bin/agent-kit.mjs"
   },
   "files": [
-    "dist/src"
+    "dist/src",
+    "bin"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json --outDir dist",
@@ -52,8 +54,8 @@
   },
   "dependencies": {
     "@temporalio/activity": "^1.24.0",
-    "@temporalio/agent-harness": "^0.2.0",
-    "@temporalio/agent-harness-client": "^0.2.0",
+    "@temporalio/agent-kit": "^0.7.0",
+    "@temporalio/agent-kit-client": "^0.7.0",
     "@temporalio/client": "^1.24.0",
     "@temporalio/common": "^1.24.0",
     "@temporalio/plugin": "^1.24.0",
@@ -68,6 +70,7 @@
     "@openai/agents-core": "~0.14.3",
     "@openai/agents-openai": "~0.14.3",
     "@pydantic/monty": "1.0.0",
+    "@strands-agents/sdk": "^1.24.0",
     "@temporalio/external-storage-s3": "^1.24.0",
     "@temporalio/external-storage-s3-aws-sdk": "^1.24.0",
     "@temporalio/openai-agents": "^1.24.0",
@@ -89,6 +92,9 @@
     "@pydantic/monty": {
       "optional": true
     },
+    "@strands-agents/sdk": {
+      "optional": true
+    },
     "@temporalio/external-storage-s3": {
       "optional": true
     },
@@ -105,9 +111,12 @@
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.0.0",
     "@google/genai": "^2.31.0",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@openai/agents-core": "~0.14.3",
     "@openai/agents-openai": "~0.14.3",
+    "@opentelemetry/api": "^1.10.0",
     "@pydantic/monty": "1.0.0",
+    "@strands-agents/sdk": "^1.24.0",
     "@temporalio/external-storage-s3": "^1.24.0",
     "@temporalio/external-storage-s3-aws-sdk": "^1.24.0",
     "@temporalio/openai-agents": "^1.24.0",
@@ -120,7 +129,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/temporal-community/temporal-agent-harness.git",
+    "url": "git+https://github.com/temporal-community/temporal-agent-kit.git",
     "directory": "typescript/packages/worker"
   }
 }

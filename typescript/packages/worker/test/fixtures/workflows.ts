@@ -37,7 +37,7 @@ import {
   type AutoApprovalContext,
   type AutoApprovalDecision,
   type AutoModeEvaluator,
-} from "@temporalio/agent-harness";
+} from "@temporalio/agent-kit";
 
 const TextInput = z.object({ text: z.string() });
 const lastReplyQuery = defineQuery<string | null>("last_reply");
@@ -943,7 +943,7 @@ export const InteropEcho = defineAgent({
   },
   create: ({ runner }) => ({
     ask: async ({ text }) => {
-      runner.publish({ type: "reply_delta", text: `echo: ${text}` });
+      runner.publish({ type: "reply_delta", model_interaction_id: "echo", text: `echo: ${text}` });
       return { text: `echo: ${text}` };
     },
   }),

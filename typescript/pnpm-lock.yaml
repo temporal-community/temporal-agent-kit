@@ -213,10 +213,16 @@ importers:
       '@tanstack/pacer':
         specifier: 0.23.1
         version: 0.23.1
+      '@tanstack/svelte-store':
+        specifier: 0.12.3
+        version: 0.12.3(svelte@5.57.2)
+      '@tanstack/svelte-table':
+        specifier: 9.3.1
+        version: 9.3.1(svelte@5.57.2)
       '@tanstack/svelte-virtual':
         specifier: 3.13.47
         version: 3.13.47(svelte@5.57.2)
-      '@temporalio/agent-harness-client':
+      '@temporalio/agent-kit-client':
         specifier: workspace:^
         version: link:../../packages/client
       '@xyflow/svelte':
@@ -225,9 +231,15 @@ importers:
       d3-force:
         specifier: ^3.0.0
         version: 3.0.0
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       remend:
         specifier: ^1.4.0
         version: 1.4.0
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
       svelte:
         specifier: ^5.57.2
         version: 5.57.2
@@ -262,11 +274,11 @@ importers:
       '@temporalio/activity':
         specifier: ^1.24.0
         version: 1.24.0
-      '@temporalio/agent-harness':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit':
+        specifier: ^0.7.0
         version: link:../../packages/core
-      '@temporalio/agent-harness-worker':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-worker':
+        specifier: ^0.7.0
         version: link:../../packages/worker
       '@temporalio/envconfig':
         specifier: ^1.24.0
@@ -302,11 +314,11 @@ importers:
       '@openai/agents-openai':
         specifier: ~0.14.3
         version: 0.14.3(@aws-sdk/credential-provider-node@3.972.88)(@smithy/signature-v4@5.7.4)(supports-color@8.1.1)(ws@8.21.3)(zod@4.6.7)
-      '@temporalio/agent-harness':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit':
+        specifier: ^0.7.0
         version: link:../../packages/core
-      '@temporalio/agent-harness-worker':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-worker':
+        specifier: ^0.7.0
         version: link:../../packages/worker
       '@temporalio/envconfig':
         specifier: ^1.24.0
@@ -351,11 +363,11 @@ importers:
       '@strands-agents/sdk':
         specifier: ^1.24.0
         version: 1.24.0(@aws-sdk/client-s3@3.1156.0)(@google/genai@2.31.0(@modelcontextprotocol/sdk@1.32.1(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1))(@modelcontextprotocol/client@2.4.0)(@opentelemetry/api@1.10.0)(@smithy/types@4.20.0)(express@5.3.0(supports-color@8.1.1))(openai@6.49.0(@aws-sdk/credential-provider-node@3.972.88)(@smithy/signature-v4@5.7.4)(ws@8.21.3)(zod@4.6.7))(zod@4.6.7)
-      '@temporalio/agent-harness':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit':
+        specifier: ^0.7.0
         version: link:../../packages/core
-      '@temporalio/agent-harness-worker':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-worker':
+        specifier: ^0.7.0
         version: link:../../packages/worker
       '@temporalio/envconfig':
         specifier: ^1.24.0
@@ -413,8 +425,8 @@ importers:
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
-      '@temporalio/agent-harness-client':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-client':
+        specifier: ^0.7.0
         version: link:../client
       '@temporalio/common':
         specifier: ^1.24.0
@@ -471,8 +483,8 @@ importers:
 
   packages/react:
     dependencies:
-      '@temporalio/agent-harness-client':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-client':
+        specifier: ^0.7.0
         version: link:../client
     devDependencies:
       '@testing-library/react':
@@ -508,8 +520,8 @@ importers:
 
   packages/svelte:
     dependencies:
-      '@temporalio/agent-harness-client':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-client':
+        specifier: ^0.7.0
         version: link:../client
     devDependencies:
       '@sveltejs/package':
@@ -545,11 +557,11 @@ importers:
       '@temporalio/activity':
         specifier: ^1.24.0
         version: 1.24.0
-      '@temporalio/agent-harness':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit':
+        specifier: ^0.7.0
         version: link:../core
-      '@temporalio/agent-harness-client':
-        specifier: ^0.5.0
+      '@temporalio/agent-kit-client':
+        specifier: ^0.7.0
         version: link:../client
       '@temporalio/client':
         specifier: ^1.24.0
@@ -1701,10 +1713,25 @@ packages:
   '@tanstack/store@0.11.2':
     resolution: {integrity: sha512-sJ4mjol8uQsHV0gOJzzjwXfh2Fwm+Sz0+8deqiTm4jGbMdjzNSW+xZCFm0kUa870uhd8yi+DpKnZb5Kc4apa0Q==}
 
+  '@tanstack/svelte-store@0.12.3':
+    resolution: {integrity: sha512-mF0Pe+OUmhMYjbX6jm0Ox6Zdhloi28piFekz6BWJn6oDhEY8SzJsjJKTfcT5/4JS0TSi74tDVWlF/NTM+jtfDw==}
+    peerDependencies:
+      svelte: ^5.0.0
+
+  '@tanstack/svelte-table@9.3.1':
+    resolution: {integrity: sha512-4GenQN3ymVTJvsoRTzK64IlponjX17Db9FL2A+07kjdZBvHqhZiOFspsRqwN4QBmI1+yycnBH5k9w73z8ocUrg==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      svelte: ^5.0.0
+
   '@tanstack/svelte-virtual@3.13.47':
     resolution: {integrity: sha512-lF1mdrnkoFR1+AubB/W0ifgryCHyO0iDBygWIf4LE/H0XAjHZQ/ui83EDXpWvdSrD9VV5bPR2pn5toVyHNq7xw==}
     peerDependencies:
       svelte: ^3.48.0 || ^4.0.0 || ^5.0.0
+
+  '@tanstack/table-core@9.3.1':
+    resolution: {integrity: sha512-zQvlxSNi2qGM3L4jh85Z6hqMfdIR5qOfD9KHOU32nuKFJGN0RlJ7UvV1lsPb1fPVhpFYI0VP3jJGxLdLDpTKjQ==}
+    engines: {node: '>=20'}
 
   '@tanstack/virtual-core@3.19.6':
     resolution: {integrity: sha512-CsTW892z23gy7IyxYTTorVu1uZWB+0N349rSMgKz4rFLPpLza7F7TpcCKeI5iUAwYQCt8QUlOU67J+KXCxtpGw==}
@@ -2625,6 +2652,9 @@ packages:
   fetch-blob@3.2.0:
     resolution: {integrity: sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ==}
     engines: {node: ^12.20 || >= 14.13}
+
+  fflate@0.8.3:
+    resolution: {integrity: sha512-tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA==}
 
   finalhandler@2.1.1:
     resolution: {integrity: sha512-S8KoZgRZN+a5rNwqTxlZZePjT/4cnm0ROV70LedRHZ0p8u9fRID0hJUZQpkKLzro8LfmC8sx23bY6tVNxv8pQA==}
@@ -4851,10 +4881,25 @@ snapshots:
 
   '@tanstack/store@0.11.2': {}
 
+  '@tanstack/svelte-store@0.12.3(svelte@5.57.2)':
+    dependencies:
+      '@tanstack/store': 0.11.2
+      svelte: 5.57.2
+
+  '@tanstack/svelte-table@9.3.1(svelte@5.57.2)':
+    dependencies:
+      '@tanstack/svelte-store': 0.12.3(svelte@5.57.2)
+      '@tanstack/table-core': 9.3.1
+      svelte: 5.57.2
+
   '@tanstack/svelte-virtual@3.13.47(svelte@5.57.2)':
     dependencies:
       '@tanstack/virtual-core': 3.19.6
       svelte: 5.57.2
+
+  '@tanstack/table-core@9.3.1':
+    dependencies:
+      '@tanstack/store': 0.11.2
 
   '@tanstack/virtual-core@3.19.6': {}
 
@@ -5876,6 +5921,8 @@ snapshots:
     dependencies:
       node-domexception: 1.0.0
       web-streams-polyfill: 3.3.3
+
+  fflate@0.8.3: {}
 
   finalhandler@2.1.1(supports-color@8.1.1):
     dependencies:

@@ -7,23 +7,24 @@ shapes.
 
 Source of truth in the current server:
 
-- `temporal_agent_harness/web/app.py`: HTTP routes and SSE flattening.
-- `temporal_agent_harness/web/session_manager.py`: agent registry and session shapes.
-- `harness/agent_protocol/events.py`: stream event payloads.
-- `harness/agent_protocol/agent_interface.py`: status, accepted-message, and
+- `temporal_agent_kit/web/app.py`: HTTP routes and SSE flattening.
+- `temporal_agent_kit/web/registry.py`: agent registry shapes.
+- `temporal_agent_kit/web/sessions.py`: session shapes, starting and listing.
+- `temporal_agent_kit/agent_protocol/events.py`: stream event payloads.
+- `temporal_agent_kit/agent_protocol/agent_interface.py`: status, accepted-message, and
   tool-approval shapes.
 
 ## Static Routes
 
 ### `GET /`
 
-Returns the packaged Vite UI (`temporal_agent_harness/ui/dist/index.html`)
+Returns the packaged Vite UI (`temporal_agent_kit/ui/dist/index.html`)
 when no custom `static_dir` is supplied. In development, run the shared Svelte
 app from `ui` with Vite and let it proxy `/api` to the same FastAPI server.
 
 ### `GET /states`
 
-Only present when `create_agent_harness_app(..., states_file=...)` is used.
+Only present when `create_agent_kit_app(..., states_file=...)` is used.
 The packaged Vite UI does not register this route.
 
 ### `GET /static/*`
@@ -43,7 +44,7 @@ mounted together.
 
 ### `GET /api/agents`
 
-Returns the launchable agent registry.
+Returns the server's agent registry, read from its registry store on every request.
 
 ```ts
 type AgentRegistryResponse = {
@@ -53,34 +54,96 @@ type AgentRegistryResponse = {
 type AgentDescriptor = {
   key: string
   workflow_type: string
-  task_queue: string
+  task_queue: string // under the server's TASK_QUEUE_PREFIX
   label: string
   description: string
+  retired: boolean
+  init_data: { required: boolean; schema: Record<string, unknown> } | null
+  worker: AgentWorker
+}
+
+type AgentWorker = {
+  status: "ready" | "no_worker" | "unknown" // whether a worker polls task_queue
+  task_queue: string
+  poller_count: number
+  last_seen: number | null // epoch seconds
+  error: string | null // why the check failed, for "unknown"
 }
 ```
 
 There is no `default` field in the actual response. Agent defaulting is a UI
-policy decision.
+policy decision. A retired agent starts no sessions (`POST /api/sessions` answers
+409), but its sessions are still listed.
 
-### `GET /api/sessions`
+### `POST /api/agents`
 
-Returns all sessions tracked by the session manager.
+Registers every agent in the body, or none of them. A key registered again is
+replaced and made active. 409 when the registry's rules refuse it (a workflow type
+another key has, a changed workflow type or task queue for an existing key), 422 for
+a malformed body or a schema document for another workflow, 503 when the write kept
+losing to other writers.
 
 ```ts
-type SessionsResponse = Session[]
+type RegisterAgentsRequest = {
+  agents: AgentRegistration[]
+}
 
-type Session = {
-  workflow_id: string
-  created_at: number
+type AgentRegistration = {
+  key: string
+  workflow_type: string
+  task_queue: string // without TASK_QUEUE_PREFIX
   label: string
-  agent_workflow_type: string
-  initial_user_message?: string | null
+  description: string
+  schema?: Record<string, unknown> | null // the schema document itself
 }
 ```
 
-`created_at` is epoch seconds. `initial_user_message` is the message that
-started the session (its first `message_accepted`), rendered for display when
-available.
+Returns `{ agents: AgentDescriptor[] }` for the registered agents, without `worker`.
+
+### `GET /api/agents/{key}/registration`
+
+Returns the `AgentRegistration` `key` was registered with, which registers it again
+when sent back. 404 for an unknown key.
+
+### `POST /api/agents/{key}/retire` and `DELETE /api/agents/{key}`
+
+Retire or delete an agent; `{ ok: true }`, or 404 for an unknown key. Deleting takes
+its sessions out of the session list.
+
+### `GET /api/sessions`
+
+Returns one page of sessions, newest first, from a Temporal visibility query: the
+top-level workflows of the registry's agent types on their registry task queues.
+Query parameters: `page_size` (default 100, at most 1000) and `page_token` (a
+previous page's `next_page_token`; an invalid one is a 400).
+
+```ts
+type SessionsPage = {
+  sessions: Session[]
+  next_page_token: string | null
+}
+
+type Session = {
+  workflow_id: string
+  agent_workflow_type: string
+  label: string
+  created_at: number
+  execution_status: string
+  closed: boolean
+  title: string | null
+  temporal_workflows_url?: string | null
+}
+```
+
+`next_page_token` is `null` on the last page. `label` is the agent's registry
+label. `created_at` is epoch seconds. `title` is the agent's title — by default
+its first message; `null` before it has one. The agent writes it to the
+workflow's memo under `agent_kit.title`.
+
+### `GET /api/sessions/{session_id}`
+
+Returns one `Session`, for a session that is not on a loaded page. 404 when
+`session_id` is not a session of this server's registry.
 
 ### `POST /api/sessions`
 
@@ -89,15 +152,20 @@ Creates a session for one agent type.
 ```ts
 type CreateSessionRequest = {
   agent_workflow_type: string
+  session_id?: string
+  data?: Record<string, unknown>
 }
 
 type CreateSessionResponse = Session
 ```
 
 `agent_workflow_type` must be one of the `workflow_type` values returned by
-`GET /api/agents`.
+`GET /api/agents`; an unknown one is a 422. The server starts the agent's
+workflow directly on its registry task queue. With `session_id`, creation is
+idempotent while that session runs; a closed session's id starts a new run, and
+an id naming a running workflow that is not a session of this server is a 409.
 
-Session deletion is not currently exposed by the shared session-manager API.
+Session deletion is not currently exposed by the server's API.
 The UI keeps the delete action disabled until the backend grows a terminate
 route.
 
@@ -172,14 +240,14 @@ three behave identically when the agent is idle.
 drive it. It is advisory: a parent's own `SubagentToolPolicy` decides what
 actually reaches its model, so never treat this as an access decision.
 
-The two harness-owned updates (`tool_approval`, `provide_callback_result`) are
+The two Agent Kit-owned updates (`tool_approval`, `provide_callback_result`) are
 absent because they are not handlers — they are resolved in-process and are
 reachable only from an out-of-band control plane (`POST /api/approve`,
 `POST /api/callback-result`).
 
 ### `POST /api/sessions/{session_id}/close`
 
-Stops an agent via the harness `close` signal: it winds down its turn loop,
+Stops an agent via Agent Kit's `close` signal: it winds down its turn loop,
 drains in-flight work, and auto-denies pending approvals and callbacks.
 
 A control-plane action rather than a message, so it works on any agent whatever
@@ -285,7 +353,7 @@ handler whose input model is `{"model": Literal["a", "b"]}` is driven with:
 ```json
 {
   "type": "set_model",
-  "payload": { "model": "gemini-3.1-flash-lite" }
+  "payload": { "model": "gemini-3.5-flash-lite" }
 }
 ```
 
@@ -294,7 +362,7 @@ render it as a dropdown and the workflow enforces it at the update boundary.
 
 The packaged UI keeps a familiar affordance on top of this: typing `/` in the
 composer opens a picker over the handlers `agent_interface` returned. That is
-purely a client-side convention — the harness has no notion of a slash.
+purely a client-side convention — Agent Kit has no notion of a slash.
 
 ### `GET /api/attach?session_id=...&from_offset=0`
 
@@ -446,7 +514,7 @@ auto_approval_evaluation_ended: {
 
 // The evaluator was CANCELLED because its gate had already been settled — a human
 // answered while it was thinking, a policy cascade released the call, or the agent
-// closed. The harness cancels the coroutine rather than let it keep paying for a model
+// closed. Agent Kit cancels the coroutine rather than let it keep paying for a model
 // call on a settled question, which is why an evaluator must be async.
 auto_approval_evaluation_superseded: {
   tool_id: string
@@ -463,7 +531,7 @@ auto_approval_evaluation_error: {
   tool_name: string
   evaluation_id: string
   evaluator: string
-  message: string          // the harness substitutes an escalate; a human still decides
+  message: string          // Agent Kit substitutes an escalate; a human still decides
 }
 
 tool_approval_resolved: {

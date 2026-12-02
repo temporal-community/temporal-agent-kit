@@ -1,4 +1,4 @@
-"""Runs the example programs a harness_dev target lists, for the examples named on the command line.
+"""Runs the example programs a agent_kit_dev target lists, for the examples named on the command line.
 
 Every output line is prefixed with the program it came from, and Ctrl-C (or SIGTERM) reaches every
 program. A program that exits on its own is reported; the others keep running.
@@ -78,8 +78,6 @@ def _launches(instructions: dict[str, object], names: list[str]) -> list[Launch]
     cli_blob = instructions.get("cli")
     if isinstance(cli_blob, dict):
         cli = Program.from_json(cli_blob)
-        if instructions["session_manager"]:
-            launches.append(Launch("session-manager", cli, ("session-manager",)))
         if instructions["server"]:
             serve = ("serve", *registries, "--host", "0.0.0.0", "--port", "8000")
             launches.append(Launch("server", cli, serve))

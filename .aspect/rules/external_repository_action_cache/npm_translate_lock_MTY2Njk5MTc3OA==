@@ -1,17 +1,17 @@
 # @generated
 # Input hashes for repository rule npm_translate_lock(name = "npm", pnpm_lock = "@@//typescript:pnpm-lock.yaml").
 # This file should be checked into version control along with the pnpm-lock.yaml file.
-typescript/apps/chat-server/package.json=1658478481
-typescript/apps/ui/package.json=180090902
-typescript/examples/monty/package.json=-1086100674
-typescript/examples/openai_hello/package.json=-1645025492
-typescript/examples/strands_hello/package.json=-1196549045
-typescript/package.json=-1773980838
-typescript/packages/client/package.json=1148216325
-typescript/packages/codegen/package.json=-2146673429
-typescript/packages/core/package.json=-511635675
-typescript/packages/react/package.json=956386342
-typescript/packages/svelte/package.json=1594065325
-typescript/packages/worker/package.json=273045933
-typescript/pnpm-lock.yaml=-310192995
+typescript/apps/chat-server/package.json=-1691838127
+typescript/apps/ui/package.json=613602730
+typescript/examples/monty/package.json=-805344071
+typescript/examples/openai_hello/package.json=255761157
+typescript/examples/strands_hello/package.json=590691108
+typescript/package.json=-1403332850
+typescript/packages/client/package.json=-1966720291
+typescript/packages/codegen/package.json=202466891
+typescript/packages/core/package.json=1654861595
+typescript/packages/react/package.json=-1430451112
+typescript/packages/svelte/package.json=-243098181
+typescript/packages/worker/package.json=-439275474
+typescript/pnpm-lock.yaml=982292849
 typescript/pnpm-workspace.yaml=-1916117215

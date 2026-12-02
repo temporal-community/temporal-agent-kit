@@ -8,6 +8,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Thinking."
             ]
@@ -18,6 +19,7 @@
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Never."
             ]
@@ -37,6 +39,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-3",
             "reply": [
               "Recovered."
             ]

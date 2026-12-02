@@ -24,11 +24,53 @@ export function rememberPending(sessionId: string, label: string | null, connect
   return undefined;
 }
 
+export type RowStatus = { kind: StatusKind; label: string };
+
+/**
+ * The open session's status as its own stream reads it, keyed by its id. The Sessions list owns
+ * that reading and publishes it here, so every list that draws the session draws it the same.
+ */
+export const openSessionStatus = new SvelteMap<string, RowStatus>();
+
+/* FAILED, TERMINATED, and TIMED_OUT are the statuses Temporal reports for a workflow that
+   stopped on its own, not because a person closed it — and `execution_status` carries that
+   for every row, not only the one open in chat. It must not collapse into the same quiet,
+   hollow pip as an ordinary closed session: that hid a session a reader never opened from
+   reading as anything but idle. Reuses "error", the kind an open session's own stream
+   failure already renders, instead of adding a second status system. */
+const FAILED_EXECUTION_STATUSES = new Set(["FAILED", "TERMINATED", "TIMED_OUT"]);
+
+export function sessionFailed(session: Session): boolean {
+  return Boolean(session.execution_status && FAILED_EXECUTION_STATUSES.has(session.execution_status));
+}
+
+/** Temporal no longer has it: the dev server restarted, retention expired, or it was deleted. */
+export function sessionGone(session: Session): boolean {
+  return session.execution_status === "NOT_FOUND";
+}
+
+/**
+ * A session row's status: what the list says has ended wins, then the open session's own stream
+ * (`open`), then a missing worker, then what it was waiting on when last seen. Runs per rendered
+ * row, so `closedIds` must already be a set.
+ */
+export function sessionRowStatus(session: Session, workerless: ReadonlySet<string>, closedIds: ReadonlySet<string>, open?: RowStatus): RowStatus {
+  if (sessionGone(session)) return { kind: "closed", label: "Unavailable" };
+  if (sessionFailed(session)) return { kind: "error", label: "Needs attention" };
+  if (open?.kind === "closed" || closedIds.has(session.workflow_id) || session.closed) return { kind: "closed", label: "Closed" };
+  if (open) return open;
+  /* A state, not a warning: see sessionHeadline. */
+  if (workerless.has(session.agent_workflow_type)) return { kind: "idle", label: "No worker" };
+  const seen = lastSeenPending.get(session.workflow_id);
+  if (seen) return { kind: "approval", label: `${seen.label} when last seen` };
+  return { kind: "idle", label: "Open" };
+}
+
 /** A session's title when it has neither an opening message nor a label. */
 export const UNTITLED_SESSION = "Untitled session";
 
 export function sessionTitle(session: Session): string {
-  return markdownToText(session.initial_user_message).trim().replace(/\s+/g, " ") || session.label?.trim() || UNTITLED_SESSION;
+  return markdownToText(session.title).trim().replace(/\s+/g, " ") || session.label?.trim() || UNTITLED_SESSION;
 }
 
 /** "PydanticAIHelloAgent" → "Pydantic AI Hello Agent": words a kicker's capitals can still be read in. */
@@ -88,22 +130,24 @@ export function sessionHeadline(state: {
   if (state.failed) return { kind: "error", label: "Needs attention" };
   if (state.closed) return { kind: "closed", label: "Closed" };
   if (state.error) return { kind: "error", label: "Needs attention" };
-  if (state.noWorker) {
-    const queue = state.taskQueue?.trim();
-    return { kind: "stuck", label: "No worker", hint: `No worker is polling this agent's task queue${queue ? ` ${queue}` : ""}. Start the worker to continue.` };
-  }
   if (state.pendingLabel) return { kind: "approval", label: state.pendingLabel };
   if (state.creating) return { kind: "starting", label: "Starting" };
+  /* No worker is a state, not a fault, and never outranks what the session is doing. A
+     serverless worker that scales to zero is started by the very task the session is waiting
+     on, so this says what is true and asks nothing of the reader. */
+  const queue = state.taskQueue?.trim();
+  const workerHint = `No worker is polling this agent's task queue${queue ? ` ${queue}` : ""} right now. The session picks up when one starts.`;
+  if (state.connecting && state.noWorker) return { kind: "connecting", label: "Waiting for a worker", hint: workerHint };
   if (state.connecting) {
     const seconds = Math.floor(state.connectingFor ?? 0);
     if (!(seconds >= 1)) return { kind: "connecting", label: "Connecting" };
     const label = `Connecting · ${seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`}`;
     if (seconds < CONNECTING_HINT_AFTER_S) return { kind: "connecting", label };
-    const queue = state.taskQueue?.trim();
     const hint = `Still connecting — is this agent's worker running?${queue ? ` It polls task queue ${queue}.` : ""}`;
     return { kind: "stuck", label, hint };
   }
   if (state.sending) return { kind: "thinking", label: "Thinking" };
+  if (state.noWorker) return { kind: "idle", label: "No worker", hint: workerHint };
   return { kind: "available", label: "Available" };
 }
 
@@ -190,3 +234,5 @@ export function everyMinute(tick: (nowMs: number) => void): () => void {
 /** The Session Manager's fixed row heights, px: the windowed list's estimates, and its CSS. */
 export const SESSION_ROW_HEIGHT = { fine: 28, coarse: 36 } as const;
 export const SESSION_HEADING_HEIGHT = 22;
+/** The Archived and Load older rows: headings you can press, so --target-min tall. */
+export const SESSION_HEADING_BUTTON_HEIGHT = 24;

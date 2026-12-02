@@ -144,19 +144,19 @@ describe("Session Manager rows", () => {
     assert.doesNotMatch(controls, /session-preview|session-row-foot|session-row-meta|line-clamp|StatusChip label=/);
   });
 
-  it("draws status as a shape: filled pip open, hollow closed, a glyph for needs-you and error", () => {
+  it("draws status as a shape: filled pip open, sealed ring closed, a glyph for needs-you and error", () => {
     const sessions = [session("wf-open"), session("wf-closed", { closed: true }), session("wf-now")];
     const body = pane({ sessions, sessionId: "wf-now", pendingLabel: "1 response needed" });
     const open = glyphOf(rowOf(body, "wf-open"));
     assert.match(open, /<span class="session-pip[^"]*"><\/span>/);
     assert.doesNotMatch(open, /hollow|<svg/);
-    assert.match(glyphOf(rowOf(body, "wf-closed")), /class="session-pip hollow[^"]*"/);
-    assert.match(glyphOf(rowOf(body, "wf-now")), /lucide-shield-alert/);
+    assert.match(glyphOf(rowOf(body, "wf-closed")), /ring-closed/);
+    assert.match(glyphOf(rowOf(body, "wf-now")), /ring-approval/);
     assert.match(rowOf(body, "wf-now"), /style="--status-color: var\(--live\);"/);
     assert.match(rowOf(body, "wf-closed"), /class="session-row closed[^"]*"/, "a closed title recedes");
 
     const failed = pane({ sessions, sessionId: "wf-now", error: "boom" });
-    assert.match(glyphOf(rowOf(failed, "wf-now")), /lucide-circle-x|lucide-x-circle/);
+    assert.match(glyphOf(rowOf(failed, "wf-now")), /ring-failed/);
     assert.match(rowOf(failed, "wf-now"), /--status-color: var\(--error\)/);
     assert.match(body, /class="session-glyph[^"]*" aria-hidden="true"/);
   });
@@ -171,12 +171,12 @@ describe("Session Manager rows", () => {
     ];
     const body = pane({ sessions, sessionId: "wf-open" });
     const failedRow = rowOf(body, "wf-failed");
-    assert.match(glyphOf(failedRow), /lucide-circle-x|lucide-x-circle/);
+    assert.match(glyphOf(failedRow), /ring-failed/);
     assert.match(failedRow, /--status-color: var\(--error\)/);
     assert.doesNotMatch(failedRow, /class="session-row closed/, "a failure stays legible, not faded like an ordinary close");
     assert.match(failedRow, /<span class="visually-hidden[^"]*">, Needs attention,<\/span>/);
-    // Still a hollow pip, not the failure glyph: closing on purpose is not breaking.
-    assert.match(glyphOf(rowOf(body, "wf-done")), /class="session-pip hollow/);
+    // Still the sealed closed ring, not the failure glyph: closing on purpose is not breaking.
+    assert.match(glyphOf(rowOf(body, "wf-done")), /ring-closed/);
     // Rendered by `render()` with no pointer or focus event dispatched: a hover-only CSS rule
     // revealing the glyph would leave this assertion with an empty `.session-glyph`, since SSR
     // markup never carries a `:hover` state.
@@ -199,13 +199,13 @@ describe("Session Manager rows", () => {
 
     const open = pane({ sessions: [session("wf-wait"), session("wf-hi")], sessionId: "wf-hi", pendingLabel: null });
     const row = rowOf(open, "wf-wait");
-    assert.match(glyphOf(row), /lucide-shield-alert/, "the open row's shape");
+    assert.match(glyphOf(row), /ring-approval/, "the open row's shape");
     assert.match(row, /style="--status-color: var\(--live\);"/, "and its tone");
     assert.match(row, /<span class="visually-hidden[^"]*">, 1 approval needed when last seen,<\/span>/);
     assert.match(row, /class="tip-card-value[^"]*" dir="auto">1 approval needed · as of 6 minutes ago</, "the card says it may be stale");
 
     const closed = rowOf(pane({ sessions: [session("wf-wait", { closed: true, execution_status: "COMPLETED" }), session("wf-hi")], sessionId: "wf-hi" }), "wf-wait");
-    assert.match(glyphOf(closed), /class="session-pip hollow/, "the list's closed status wins");
+    assert.match(glyphOf(closed), /ring-closed/, "the list's closed status wins");
     assert.doesNotMatch(closed, /approval needed/);
 
     assert.equal(rememberPending("wf-wait", null, false), undefined);
@@ -248,7 +248,7 @@ describe("Session Manager rows", () => {
     const icons = [...card.matchAll(/<span class="tip-card-icon[^"]*" aria-hidden="true">([\s\S]*?)<\/span>\s*<span class="tip-card-value/g)].map((m) => m[1]);
     /* Status first, as the row leads with its glyph; then the agent and the start. */
     assert.equal(icons.length, 3);
-    assert.match(icons[0], /class="session-glyph[\s\S]*lucide-circle-x|lucide-x-circle/, "the row's own status shape");
+    assert.match(icons[0], /class="session-glyph[\s\S]*ring-failed/, "the row's own status shape");
     assert.match(icons[1], /class="icon-agent/);
     assert.match(icons[2], /lucide-clock/);
     assert.doesNotMatch(card, /tip-card-key|>(Agent|Status|Started|ID)</, "no text labels");
@@ -788,7 +788,7 @@ describe("a session whose workflow is gone", () => {
     for (const [whole] of glyphs) {
       assert.match(whole, /--status-color: var\(--text-4\)/, "the closed tone, no new color");
       assert.match(whole, /lucide-circle-x/);
-      assert.doesNotMatch(whole, /session-pip/, "not the closed pip");
+      assert.doesNotMatch(whole, /session-pip|ring-closed/, "not the closed ring");
     }
     assert.match(rowOf("wf-failed"), /--status-color: var\(--error\)/, "a failure keeps the error tone");
     assert.match(row, /<span class="visually-hidden[^"]*">, Unavailable,<\/span>/);

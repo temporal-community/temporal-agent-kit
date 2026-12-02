@@ -32,7 +32,7 @@
     type TurnLogSummary
   } from "$lib/state/replayLog";
   import type { TraceStep } from "$lib/state/replyStatus";
-  import { STEP_GLYPHS, stepGlyph, logLines, type LogLine } from "$lib/state/logTree";
+  import { stepGlyph, logLines, type LogLine } from "$lib/state/logTree";
   import { formatTokens } from "$lib/cost/pricing";
   import { BrainCircuit, CheckCircle2, MessageSquare, Radio, ShieldAlert } from "@lucide/svelte";
 
@@ -802,6 +802,8 @@
                   <TraceRow
                     glyph={stepGlyph(step)}
                     running={step.state === "running" || step.state === "requested"}
+                    progress={step.progress}
+                    rollup={step.rollup}
                     name={step.name}
                     mono={!step.synthetic && (step.kind === "tool" || step.kind === "model")}
                     status={step.status}

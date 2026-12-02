@@ -11,14 +11,25 @@
     | "reasoning"
     | "model"
     | "tool"
+    | "toolwait"
     | "approval"
+    | "callback"
+    | "autoreview"
     | "retrying"
     | "stuck"
     | "delegating"
     | "queued"
+    | "steer"
+    | "steered"
+    | "steerdrop"
     | "blocked"
+    | "offline"
+    | "unknown"
+    | "interrupted"
     | "closed"
+    | "expired"
     | "complete"
+    | "rejected"
     | "error";
 
   /**
@@ -37,6 +48,8 @@
     reasoning: "model",
     model: "model",
     tool: "tool",
+    /* A model call blocked on its own tool's result: reaching outside, like the tool. */
+    toolwait: "tool",
     /* Waiting on a person, not on a slot. --live is reserved for "this needs
        you" and an approval is the purest case of it — the run is stopped until
        someone answers — so it cannot sit in --queue beside a queued turn, which
@@ -44,14 +57,28 @@
        reads it this way: the pane accent, the pane headline pip, and the chat
        pane's "needs you" indicator all put approvals in --live. */
     approval: "live",
+    /* A callback tool waits on the attached client, which the app counts as "needs you". */
+    callback: "live",
+    /* An evaluator is deciding; no person is asked yet, so not --live. */
+    autoreview: "warning",
     retrying: "retry",
     /* Joins approvals in the "a person should look at this" register. */
     stuck: "live",
     delegating: "reasoning",
     queued: "queue",
+    steer: "queue",
+    steered: "neutral",
+    steerdrop: "error",
     blocked: "error",
+    /* No worker is a state to name, not a fault: see sessionHeadline. */
+    offline: "neutral",
+    unknown: "neutral",
+    /* Stopped from outside mid-step; recoverable upstream, so a wait, not a failure. */
+    interrupted: "warning",
     closed: "neutral",
+    expired: "neutral",
     complete: "success",
+    rejected: "error",
     error: "error"
   };
 </script>
@@ -59,16 +86,25 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    Ban,
     RotateCcw,
     BrainCircuit,
     CheckCircle2,
+    CircleAlert,
+    CircleDashed,
     CircleDot,
+    CirclePause,
+    ClipboardList,
     GitBranch,
     Hourglass,
+    MessageCircleQuestion,
     Network,
     Radio,
     ShieldAlert,
+    ShieldCheck,
     Sparkles,
+    TimerOff,
+    Unplug,
     Wrench,
     XCircle
   } from "@lucide/svelte";
@@ -116,14 +152,25 @@
     reasoning: BrainCircuit,
     model: BrainCircuit,
     tool: Wrench,
+    toolwait: Hourglass,
     approval: ShieldAlert,
+    callback: MessageCircleQuestion,
+    autoreview: ShieldCheck,
     retrying: RotateCcw,
     stuck: AlertTriangle,
     delegating: Network,
     queued: GitBranch,
+    steer: ClipboardList,
+    steered: CheckCircle2,
+    steerdrop: CircleAlert,
     blocked: AlertTriangle,
+    offline: Unplug,
+    unknown: CircleDashed,
+    interrupted: CirclePause,
     closed: XCircle,
+    expired: TimerOff,
     complete: CheckCircle2,
+    rejected: Ban,
     error: XCircle
   };
 

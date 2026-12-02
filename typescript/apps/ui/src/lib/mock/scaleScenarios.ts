@@ -1860,8 +1860,106 @@ const SCALE_SCENARIOS: Record<string, ScenarioListing & { build: (name: string) 
     build: () => subagentScenario(dataParam("demo"))
   },
   codemode: { label: "Code Mode", group: "Agents", build: () => codeModeScenario() },
-  parallel: { label: "Parallel model calls", group: "Agents", build: () => parallelModelsScenario() }
+  parallel: { label: "Parallel model calls", group: "Agents", build: () => parallelModelsScenario() },
+  rings: { label: "Every ring state", group: "Agents", build: () => ringStatesScenario() }
 };
+
+/* Every ring the console draws, live at once, with worst-case names: a settled turn whose parallel
+   subagents ended mixed, then a turn left mid-flight with parallel model calls (one waiting on its
+   own tool, one thinking, one finished), each kind of wait, a refusal and a failure, subagents idle,
+   busy, working and unreadable for each named cause, and a steer not yet taken. */
+function ringStatesScenario(): MockScenario {
+  let clock = 0;
+  const at = (turn: number, dt = 0.2) => meta(turn, (clock += dt));
+  const longTool = `search_flights_${"with_every_connecting_itinerary_".repeat(6)}🛫`;
+  /* A subagent's id is its root's plus one segment: the console reads rootness off that segment. */
+  const sub = (turn: number, n: number, agent_key: string) => ({ subagent_id: `7f3c1a-c${turn}000${n}`, agent_key, workflow_id: `agent-session-rings-${turn}-${n}` });
+  /* A subagent counts its own turns: the parent's message opens its turn 1, whatever the parent's is. */
+  const own = (s: ReturnType<typeof sub>, dt = 0.1) => ({ ...meta(1, (clock += dt)), agent_id: s.subagent_id, turn_id: `${s.subagent_id}-t1`, message_id: `${s.subagent_id}-m1` });
+  const frames: AgentSseFrame[] = [];
+
+  /* Turn 1, settled: three parallel subagents, one of which failed, so the group splits its ring. */
+  frames.push(
+    frame("message_accepted", { type: "message_accepted", ...at(1), handler: "ask", payload: { text: "Audit last quarter's refunds" }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...at(1) })
+  );
+  const audits = [sub(1, 1, "refund_auditor"), sub(1, 2, "chargeback_reviewer"), sub(1, 3, "顧客データ_照合_エージェント")];
+  for (const s of audits) frames.push(frame("subagent_started", { type: "subagent_started", ...at(1, 0.05), ...s }));
+  audits.forEach((s, i) =>
+    frames.push(
+      frame("subagent_message_sent", { type: "subagent_message_sent", ...at(1, 0.05), ...s, handler: "check", subagent_turn: 1, from_offset: 0 }),
+      frame("subagent_reply_received", { type: "subagent_reply_received", ...at(1, 0.4), ...s, handler: "check", subagent_turn: 1, outcome: i === 1 ? "error" : "ok" }),
+      frame("subagent_stopped", { type: "subagent_stopped", ...at(1, 0.05), ...s })
+    )
+  );
+  frames.push(
+    frame("message_handler_end", { type: "message_handler_end", ...at(1), output: { text: "Two of three audits passed; the chargeback review failed." } }),
+    frame("turn_end", { type: "turn_end", ...at(1) })
+  );
+
+  /* Turn 2, left running. */
+  frames.push(
+    frame("message_accepted", { type: "message_accepted", ...at(2), handler: "ask", payload: { text: `Plan the Tokyo trip <script>alert(1)</script> **now** — ${"and compare everything ".repeat(8)}` }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...at(2) }),
+    /* The plan call asks for the gated tools below; it ends before the parallel calls start, so
+       they stay top-level rows instead of nesting under a parallel call. */
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-plan", ...at(2), model: "gpt-5.4-mini" }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mi-plan", ...at(2, 0.4), model: "gpt-5.4-mini", usage: usage(900, 120, 0, 0) }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-waits", ...at(2), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-thinks", ...at(2), model: "claude-sonnet-4-6" }),
+    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-done", ...at(2), model: "gemini-3.8-flash" }),
+    frame("tool_requested", { type: "tool_requested", model_interaction_id: "mi-waits", ...at(2), tool_id: "ring-search", tool_name: longTool, tool_input: { from: "SFO", to: "HND" } }),
+    frame("tool_start", { type: "tool_start", ...at(2), tool_id: "ring-search", tool_name: longTool, tool_input: { from: "SFO", to: "HND" } }),
+    frame("thought_summary", { type: "thought_summary", model_interaction_id: "mi-thinks", ...at(2), delta: { delta: "Weighing Shibuya against Shinjuku for the Yamanote line…" } }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mi-done", ...at(2, 0.6), model: "gemini-3.8-flash", usage: usage(1200, 300, 0, 0) })
+  );
+  const tool = (tool_id: string, tool_name: string) => ({ model_interaction_id: "mi-plan", tool_id, tool_name, tool_input: { city: "Tokyo" } });
+  frames.push(
+    frame("tool_requested", { type: "tool_requested", ...at(2), ...tool("ring-approve", "book_hotel") }),
+    frame("tool_approval_requested", { type: "tool_approval_requested", ...at(2), ...tool("ring-approve", "book_hotel") }),
+    frame("callback_requested", { type: "callback_requested", ...at(2), ...tool("ring-ask", "ask_user"), output_schema: { type: "string" } }),
+    frame("tool_requested", { type: "tool_requested", ...at(2), ...tool("ring-judge", "charge_card") }),
+    frame("tool_approval_requested", { type: "tool_approval_requested", ...at(2), ...tool("ring-judge", "charge_card") }),
+    frame("auto_approval_evaluation_started", { type: "auto_approval_evaluation_started", ...at(2), tool_id: "ring-judge", tool_name: "charge_card", evaluation_id: "ring-eval", evaluator: "jev_evaluator" }),
+    frame("tool_requested", { type: "tool_requested", ...at(2), ...tool("ring-refuse", "delete_itinerary") }),
+    frame("tool_approval_requested", { type: "tool_approval_requested", ...at(2), ...tool("ring-refuse", "delete_itinerary") }),
+    frame("tool_approval_resolved", { type: "tool_approval_resolved", ...at(2), ...tool("ring-refuse", "delete_itinerary"), approved: false, reason: "Not without asking", remember: false }),
+    frame("tool_start", { type: "tool_start", ...at(2), ...tool("ring-fail", "check_weather") }),
+    frame("tool_error", { type: "tool_error", ...at(2), ...tool("ring-fail", "check_weather"), message: "Upstream 503 after 3 attempts" })
+  );
+
+  /* Parallel subagents in each lifecycle state. */
+  const idle = sub(2, 1, "سجل_المراجعة_العربي");
+  const busy = sub(2, 2, "fare_scout");
+  const working = sub(2, 3, `hotel_auditor_${"👩🏽‍💻".repeat(3)}`);
+  const unreadable = [
+    [sub(2, 4, "transit_planner"), "stalled"],
+    [sub(2, 5, "dining_curator"), "ended_mid_turn"],
+    [sub(2, 6, "weather_advisor"), "read_failed"],
+    [sub(2, 7, "itinerary_builder"), "closed_not_replayable"]
+  ] as const;
+  for (const s of [idle, busy, working, ...unreadable.map(([s]) => s)]) frames.push(frame("subagent_started", { type: "subagent_started", ...at(2, 0.05), ...s }));
+  for (const s of [busy, working]) frames.push(frame("subagent_message_sent", { type: "subagent_message_sent", ...at(2, 0.05), ...s, handler: "check", subagent_turn: 1, from_offset: 0 }));
+  frames.push(
+    frame("message_accepted", { type: "message_accepted", ...own(working), handler: "check", payload: { text: "Check the hotel" }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...own(working) }),
+    frame("tool_start", { type: "tool_start", ...own(working), tool_id: "ring-sub-tool", tool_name: "check_hotel_reviews", tool_input: { hotel: "Sequence" } })
+  );
+  for (const [s, reason_code] of unreadable) {
+    frames.push(
+      frame("subagent_stream_unavailable", { type: "subagent_stream_unavailable", ...at(2, 0.05), subagent_id: s.subagent_id, workflow_id: s.workflow_id, reason: `Subagent stream unavailable: ${reason_code}`, reason_code: reason_code as SubagentUnavailableCode })
+    );
+  }
+
+  /* A steer the model has not taken yet. */
+  frames.push(
+    frame("message_accepted", { type: "message_accepted", ...at(2), message_id: "ring-steer", handler: "steer", payload: { text: "Window seat, and near the Yamanote line" }, disposition: "joined" }),
+    frame("steering_enqueued", { type: "steering_enqueued", ...at(2, 0.05), message_id: "ring-steer", steering_id: "ring-steering", text: "Window seat, and near the Yamanote line" })
+  );
+
+  const sessions = [{ ...sessionList(1)[0]!, workflow_id: "agent-session-scale-rings", agent_workflow_type: "MontyDynamicAgent", label: "Every ring state", execution_status: "RUNNING", closed: false }];
+  return { agents, sessions, frames, instantFrames: frames.length, agentInterface: steerInterface, answersApprovals: true };
+}
 
 function parallelModelsScenario(): MockScenario {
   let clock = 0;

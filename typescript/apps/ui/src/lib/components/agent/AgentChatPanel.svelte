@@ -67,6 +67,7 @@
   import { windowedFocus } from "$lib/components/primitives/windowedFocus";
   import IconButton from "$lib/components/primitives/IconButton.svelte";
   import StateGlyph from "$lib/components/primitives/StateGlyph.svelte";
+  import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
   import TraceImages from "$lib/components/primitives/TraceImages.svelte";
   import TraceRow from "$lib/components/primitives/TraceRow.svelte";
   import { codeModeScript } from "$lib/state/codeModeNesting";
@@ -964,6 +965,7 @@
 
   /* A step that failed, was rejected or waits on someone. The trace draws it at full contrast,
      and a settled turn holding one stays open, so the reader never has to unfold it. */
+  const STEERING_GLYPHS: Record<Steering["status"], StatusKind> = { enqueued: "steer", claimed: "steered", dropped: "steerdrop" };
   const signalStep = (step: TraceStep) => step.state === "failed" || step.state === "rejected" || step.state === "awaiting";
 
   function activityExpanded(feedId: string, turnNumber: number | undefined): boolean {
@@ -2027,17 +2029,16 @@
           <ul class="steering" aria-label="Steering">
             {#each message.steering as steering, index (index)}
               <li class={["steering-status", steering.status]}>
+                <!-- One glyph across the steer's life, so a claim or a drop settles in place. -->
+                <StateGlyph kind={STEERING_GLYPHS[steering.status]} size={12} />
                 {#if steering.status === "enqueued"}
-                  <ClipboardList size={12} aria-hidden="true" />
                   <span>Queued for the model's next tool result</span>
                 {:else if steering.status === "claimed"}
-                  <CheckCircle2 size={12} aria-hidden="true" />
                   <span>
                     Sent to the model with
                     {#if steering.toolId}<strong class="steering-tool">{toolNames.get(steering.toolId) ?? "a tool result"}</strong>{:else}its input{/if}
                   </span>
                 {:else}
-                  <CircleAlert size={12} aria-hidden="true" />
                   <span>Dropped: the turn ended before it reached the model</span>
                   <Chip
                     fill="quiet"
@@ -2133,6 +2134,8 @@
                     <TraceRow
                       glyph={stepGlyph(step)}
                       running={working && (step.state === "running" || step.state === "requested")}
+                      progress={step.progress}
+                      rollup={step.rollup}
                       prefix={step.nested && step.kind === "tool" ? "host" : undefined}
                       name={step.name}
                       mono={!step.synthetic && (step.kind === "tool" || step.kind === "model")}
@@ -2909,6 +2912,7 @@
   }
 
   .steering-status {
+    --status-color: var(--queue);
     display: flex;
     flex-wrap: wrap;
     gap: var(--gap-sm);
@@ -2919,8 +2923,8 @@
     font-size: var(--font-sm);
   }
 
-  .steering-status > :global(svg) {
-    flex: none;
+  .steering-status.claimed {
+    --status-color: var(--text-3);
   }
 
   .steering-tool {
@@ -2930,6 +2934,7 @@
   }
 
   .steering-status.dropped {
+    --status-color: var(--warning);
     color: var(--warning);
   }
 
@@ -3023,7 +3028,7 @@
     color: var(--text-3);
   }
 
-  .activity-list :global(.trace-row:is(.glyph-error, .glyph-approval) > .trace-line :is(strong, .trace-note)) {
+  .activity-list :global(.trace-row:is(.glyph-error, .glyph-rejected, .glyph-approval, .glyph-callback, .glyph-autoreview) > .trace-line :is(strong, .trace-note)) {
     color: var(--text-1);
   }
 

@@ -579,6 +579,15 @@ export class AgentRunController {
   sessionClosed = $derived(
     this.session != null && this.#isWorkflowClosed(this.session.workflow_id)
   );
+  /** The session closed itself after sitting idle past its timeout, as its own `agent_closed` says. */
+  sessionIdleExpired = $derived(
+    this.replayTimeline.some(
+      (entry) =>
+        entry.workflowId === this.session?.workflow_id &&
+        entry.frame.event === "agent_closed" &&
+        entry.frame.data.reason === "idle_timeout_expired"
+    )
+  );
   /** Temporal no longer has this session's workflow: what is cached is all there is, read-only. */
   sessionGone = $derived(this.session?.execution_status === "NOT_FOUND");
   #foldReplayLog = replayLogBuilder();

@@ -200,7 +200,7 @@ describe("the chat pane stays inside its pane", () => {
     assert.match(rule(chat, ".activity-summary.disclosure:hover"), /color: var\(--text-2\);/, "hovered: normal");
 
     assert.match(rule(chat, ".reply-error"), /color: var\(--error\);/, "an error keeps its tone");
-    assert.match(chat, /\.trace-row:is\(\.glyph-error, \.glyph-approval\) > \.trace-line :is\(strong, \.trace-note\)\) \{\s*color: var\(--text-1\);/);
+    assert.match(chat, /\.trace-row:is\(\.glyph-error, \.glyph-rejected, \.glyph-approval, \.glyph-callback, \.glyph-autoreview\) > \.trace-line :is\(strong, \.trace-note\)\) \{\s*color: var\(--text-1\);/);
   });
 
   /* A 434px pane spent a fifth of a long reply's height on 11px block gaps, 7px list gaps, a

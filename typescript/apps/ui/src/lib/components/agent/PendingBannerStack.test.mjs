@@ -228,9 +228,10 @@ describe("the attention queue", () => {
   });
 
   it("keeps the approval shield off a queue of questions only", () => {
-    const shield = (html) => /stack-toggle[\s\S]*?class="state-glyph/.test(head(html));
+    const shield = (html) => /stack-toggle[\s\S]*?class="state-glyph[^"]*ring-approval/.test(head(html));
     assert.ok(shield(approvals(1)));
     assert.ok(!shield(mixed("callback_requested", "callback_requested")), "two responses, no decision");
+    assert.match(head(mixed("callback_requested", "callback_requested")), /stack-toggle[\s\S]*?ring-callback/, "a queue of questions waits on the client");
     assert.ok(shield(mixed("callback_requested", "tool_approval_requested")));
   });
 

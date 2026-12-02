@@ -71,6 +71,8 @@
     creatingSession?: boolean;
     refreshingSessions?: boolean;
     closed?: boolean;
+    /** The open session closed itself after sitting idle past its timeout. */
+    idleExpired?: boolean;
     /** Temporal no longer has the open session's workflow; see `SESSION_GONE_TIP`. */
     gone?: boolean;
     closedWorkflowIds?: string[];
@@ -125,6 +127,7 @@
     creatingSession = false,
     refreshingSessions = false,
     closed = false,
+    idleExpired = false,
     gone = false,
     closedWorkflowIds = [],
     error = null,
@@ -167,7 +170,8 @@
     "error",
     "blocked",
     "stuck",
-    "closed"
+    "closed",
+    "expired"
   ]);
 
   /* The agents and statuses whose sessions are listed; none chosen lists all of them. Kept in the
@@ -270,6 +274,7 @@
   const headline = $derived(
     sessionHeadline({
       closed,
+      idleExpired,
       gone,
       failed: activeSession ? sessionFailed(activeSession) : false,
       noWorker: activeSession ? workerless.has(activeSession.agent_workflow_type) : false,
@@ -1271,6 +1276,7 @@
     min-width: 0;
     color: var(--text-1);
     font-size: var(--font-lg);
+    text-align: -webkit-match-parent;
     text-align: match-parent;
   }
 
@@ -1308,6 +1314,7 @@
     max-width: 40%;
     color: var(--text-3);
     font-size: var(--font-sm);
+    text-align: -webkit-match-parent;
     text-align: match-parent;
   }
 
@@ -1332,6 +1339,7 @@
     color: var(--text-3);
     font-size: var(--font-sm);
     font-variant-numeric: tabular-nums;
+    text-align: -webkit-match-parent;
     text-align: match-parent;
   }
 

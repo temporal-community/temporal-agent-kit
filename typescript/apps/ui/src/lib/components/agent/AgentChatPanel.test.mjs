@@ -637,7 +637,7 @@ describe("a turn that refused a gated call", () => {
     const body = chat({ items: [user(1), reply(1, "Okay.")], logs: buildReplayLog(frames).rows });
     const heading = body.match(/<span class="activity-heading[\s\S]*?<span class="turn-tokens/)?.[0] ?? "";
     assert.match(heading, /<strong[^>]*>Replied · 17s<\/strong>/);
-    const refusals = [...heading.matchAll(/<span class="turn-refusal[^"]*" data-tip="([^"]+)">\s*<span class="state-glyph[\s\S]*?lucide-circle-x[\s\S]*?<\/span>(\d+)<span class="visually-hidden"> ([a-z]+) <\/span>/g)];
+    const refusals = [...heading.matchAll(/<span class="turn-refusal[^"]*" data-tip="([^"]+)">\s*<span class="state-glyph[^"]*ring-rejected[\s\S]*?<\/span>(\d+)<span class="visually-hidden"> ([a-z]+) <\/span>/g)];
     assert.deepEqual(refusals.map((m) => [m[1], m[2], m[3]]), [["1 rejected", "1", "rejected"], ["1 declined", "1", "declined"]], "a client tool's failure is not a decline");
   });
 });
@@ -684,13 +684,17 @@ describe("a turn's trace", () => {
     const failed = settled("reply-failed");
     assert.match(failed, /<button[^>]*class="activity-summary[^"]*turn-summary[^"]*"[^>]*aria-expanded="true"/);
     const glyphs = [...failed.matchAll(/class="trace-row[^"]*glyph-(\w+)/g)].map((match) => match[1]);
-    assert.ok(glyphs.includes("complete") && glyphs.filter((glyph) => glyph === "error").length === 3, glyphs.join(" "));
+    assert.ok(glyphs.includes("complete") && glyphs.filter((glyph) => glyph === "error").length === 2, glyphs.join(" "));
+    assert.equal(glyphs.filter((glyph) => glyph === "rejected").length, 1, "a refused call is not a crash");
     assert.doesNotMatch(settled("reply-tools50"), /aria-expanded="true"/, "a routine settled turn still folds");
 
     const source = readFileSync(new URL("./AgentChatPanel.svelte", import.meta.url), "utf8");
     const color = (selector) => source.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{\\s*color: var\\((--text-\\d)\\)`))?.[1];
     assert.equal(color(".activity-list :global(.trace-row.glyph-complete > .trace-line strong)"), "--text-3");
-    assert.equal(color(".activity-list :global(.trace-row:is(.glyph-error, .glyph-approval) > .trace-line :is(strong, .trace-note))"), "--text-1");
+    assert.equal(
+      color(".activity-list :global(.trace-row:is(.glyph-error, .glyph-rejected, .glyph-approval, .glyph-callback, .glyph-autoreview) > .trace-line :is(strong, .trace-note))"),
+      "--text-1"
+    );
     assert.match(source, /\.bubble \{[^}]*color: var\(--text-1\);/, "the agent's words stay full contrast");
   });
 

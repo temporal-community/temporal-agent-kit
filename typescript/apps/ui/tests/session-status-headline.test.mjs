@@ -70,6 +70,16 @@ describe("the session's status word and hue", () => {
     assert.deepEqual(sessionHeadline(quiet), { kind: "available", label: "Available" });
   });
 
+  it("says a session that closed itself after sitting idle expired, apart from an ordinary close", () => {
+    const quiet = { closed: true, error: false, pendingLabel: null, creating: false, connecting: false, sending: false };
+    assert.deepEqual(sessionHeadline({ ...quiet, idleExpired: true }), { kind: "expired", label: "Closed after idle" });
+    assert.deepEqual(sessionHeadline(quiet), { kind: "closed", label: "Closed" }, "a person's close stays a close");
+    const done = { ...open, closed: true };
+    const pane = stripComments(render(SessionControls, { props: { display: "pane", sessions: [done], sessionId: done.workflow_id, closed: true, idleExpired: true } }).body);
+    assert.match(pane, /<span class="visually-hidden[^"]*">, Closed after idle,<\/span>/);
+    assert.match(pane, /ring-expired/, "the emptied button, not the sealed ring");
+  });
+
   /* The row and card said "Needs attention · failed" with the error glyph; the nav said a gray "CLOSED". */
   it("says a failed session needs attention in the nav, as its row and card do", () => {
     const quiet = { closed: true, error: false, pendingLabel: null, creating: false, connecting: false, sending: false };
@@ -79,7 +89,7 @@ describe("the session's status word and hue", () => {
     const body = stripComments(render(SessionControls, { props: { display: "launcher", sessions: [failed], sessionId: failed.workflow_id, closed: true } }).body);
     assert.match(body, /class="kicker session-state[^"]*">Needs attention</);
     assert.match(body, /--head-accent: var\(--error\)/);
-    assert.match(body, /class="session-glyph[^"]*"[^>]*--status-color: var\(--error\)[^>]*>[\s\S]*?lucide-circle-x/, "the row's own glyph and tone");
+    assert.match(body, /class="session-glyph[^"]*"[^>]*--status-color: var\(--error\)[^>]*>[\s\S]*?ring-failed/, "the row's own glyph and tone");
   });
 
   /* The registry already said "no_worker", yet the nav asked whether the worker was running and
@@ -89,7 +99,7 @@ describe("the session's status word and hue", () => {
   it("says No worker wherever the registry reports none, as a state and never over what is happening", () => {
     const quiet = { closed: false, error: false, pendingLabel: null, creating: false, connecting: false, sending: false };
     const hint = "No worker is polling this agent's task queue billing-agent right now. The session picks up when one starts.";
-    assert.deepEqual(sessionHeadline({ ...quiet, noWorker: true, taskQueue: "billing-agent" }), { kind: "idle", label: "No worker", hint });
+    assert.deepEqual(sessionHeadline({ ...quiet, noWorker: true, taskQueue: "billing-agent" }), { kind: "offline", label: "No worker", hint });
     assert.deepEqual(sessionHeadline({ ...quiet, connecting: true, noWorker: true, taskQueue: "billing-agent" }), {
       kind: "connecting",
       label: "Waiting for a worker",
@@ -112,6 +122,7 @@ describe("the session's status word and hue", () => {
       const row = pane.split('<div class="session-item').find((chunk) => chunk.includes(`id="session-option-${id}"`));
       assert.match(row, /<span class="visually-hidden[^"]*">, No worker,<\/span>/, id);
       assert.doesNotMatch(row, /lucide-triangle-alert|lucide-alert-triangle/, `${id}: no warning glyph`);
+      assert.match(row, /ring-offline/, `${id}: the offline ring, in the quiet tone`);
     }
   });
 

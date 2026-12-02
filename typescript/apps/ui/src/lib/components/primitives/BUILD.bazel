@@ -282,6 +282,15 @@ vitest_test(
 )
 
 vitest_test(
+    name = "StateGlyph_test",
+    src = "StateGlyph.test.mjs",
+    deps = [
+        ":StateGlyph",
+        "//typescript/apps/ui:node_modules/svelte",
+    ],
+)
+
+vitest_test(
     name = "TraceRow_test",
     src = "TraceRow.test.mjs",
     deps = [

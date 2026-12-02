@@ -66,11 +66,11 @@ describe("the search palette", () => {
     const status = (title) => {
       const hit = body.match(new RegExp(`<div[^>]*class="hit[^"]*"[^>]*>((?:(?!<div)[\\s\\S])*?)<span class="hit-title[^"]*"[^>]*>${title}</span>\\s*<span class="visually-hidden">, ([^<]+),</span>`));
       assert.ok(hit, `${title} has a glyph and a spoken status`);
-      return [hit[1].match(/session-pip hollow|session-pip|lucide-circle-x|state-glyph/)?.[0], hit[2]];
+      return [hit[1].match(/ring-(?!glyph)\w+|session-pip|lucide-circle-x/)?.[0], hit[2]];
     };
     assert.deepEqual(status("open"), ["session-pip", "Open"]);
-    assert.deepEqual(status("ended"), ["session-pip hollow", "Closed"]);
-    assert.deepEqual(status("ended-here"), ["session-pip hollow", "Closed"], "ended from this console before the list caught up");
+    assert.deepEqual(status("ended"), ["ring-closed", "Closed"]);
+    assert.deepEqual(status("ended-here"), ["ring-closed", "Closed"], "ended from this console before the list caught up");
     assert.equal(status("failed")[1], "Needs attention");
     assert.deepEqual(status("gone"), ["lucide-circle-x", "Unavailable"]);
     assert.equal(status("stalled")[1], "No worker");

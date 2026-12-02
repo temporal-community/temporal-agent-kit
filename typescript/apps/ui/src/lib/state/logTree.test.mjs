@@ -239,5 +239,85 @@ describe("logLines", () => {
     assert.equal(stepGlyph({ kind: "model", state: "done" }), "complete");
     assert.equal(stepGlyph({ kind: "tool", state: "awaiting" }), "approval");
     assert.equal(stepGlyph({ kind: "tool", state: "failed" }), "error");
+    assert.equal(stepGlyph({ kind: "tool", state: "rejected" }), "rejected", "a refused call is not a crash");
+  });
+
+  it("reads live heads from their steps: group progress, a subagent's newest live step, a model blocked on its tool", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const sub = (wf, f) => ({ frame: f, workflowId: wf, role: "subagent", parentTurnNumber: 1, label: wf });
+    const parent = (f) => ({ frame: f, workflowId: "wf-root", role: "parent" });
+    const rows = buildReplayLog([
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 0), model: "m" }), "mi-a"),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 1), model: "m" }), "mi-b"),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 2), model: "m" }), "mi-c"),
+      withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 3), ...tool("ta", "search") }), "mi-a"),
+      frame("tool_start", { type: "tool_start", ...meta(1, 4), ...tool("ta", "search") }),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 5), model: "m" }), "mi-c"),
+      parent(frame("subagent_started", { type: "subagent_started", ...meta(1, 6), subagent_id: "s1", agent_key: "scout", workflow_id: "wf-a" })),
+      parent(frame("subagent_started", { type: "subagent_started", ...meta(1, 7), subagent_id: "s2", agent_key: "auditor", workflow_id: "wf-b" })),
+      sub("wf-a", frame("tool_requested", { type: "tool_requested", ...meta(1, 8), ...tool("sa", "lookup") })),
+      sub("wf-a", frame("tool_start", { type: "tool_start", ...meta(1, 9), ...tool("sa", "lookup") })),
+      sub("wf-b", frame("tool_approval_requested", { type: "tool_approval_requested", ...meta(1, 10), ...tool("sb", "book") })),
+      sub("wf-b", frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 11), model: "m" }))
+    ]).rows;
+
+    const [models, subagents] = chatStepTree(rows);
+    assert.equal(models.progress, 33, "one of three calls finished");
+    assert.equal(stepGlyph(models.children[0]), "toolwait", "mi-a waits on its own search");
+    assert.equal(stepGlyph(models.children[1]), "model", "mi-b is still streaming");
+    assert.equal(subagents.progress, 0);
+    assert.equal(stepGlyph(subagents.children[0]), "tool", "scout is running a tool");
+    assert.equal(stepGlyph(subagents.children[1]), "approval", "auditor waits on a person, ahead of its newer model call");
+  });
+
+  it("gives a subagent its own lifecycle: busy with a message, idle, a named unreadable stream, a mixed rollup", () => {
+    const parent = (f) => ({ frame: f, workflowId: "wf-root", role: "parent" });
+    const ids = (key, n) => ({ agent_key: key, subagent_id: `s${n}`, workflow_id: `wf-${key}` });
+    const started = (key, n, t) => parent(frame("subagent_started", { type: "subagent_started", ...meta(1, t), ...ids(key, n) }));
+    const sent = (key, n, t) => parent(frame("subagent_message_sent", { type: "subagent_message_sent", ...meta(1, t), ...ids(key, n), handler: "ask", subagent_turn: 1 }));
+    const replied = (key, n, t, outcome = "ok") =>
+      parent(frame("subagent_reply_received", { type: "subagent_reply_received", ...meta(1, t), ...ids(key, n), handler: "ask", subagent_turn: 1, outcome }));
+    const stopped = (key, n, t) => parent(frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, t), ...ids(key, n) }));
+    const glyphOf = (rows, note) => stepGlyph(chatStepTree(buildReplayLog(rows).rows).flatMap((s) => [s, ...(s.children ?? [])]).find((s) => s.kind === "subagent" && s.note === note));
+
+    assert.equal(glyphOf([started("scout", 1, 0), sent("scout", 1, 1)], "scout"), "thinking", "busy with the parent's message, not waiting");
+    assert.equal(glyphOf([started("scout", 1, 0), sent("scout", 1, 1), replied("scout", 1, 2)], "scout"), "idle", "replied, open, nothing live");
+
+    const unavailable = (reason_code) =>
+      glyphOf(
+        [
+          started("scout", 1, 0),
+          parent(frame("subagent_stream_unavailable", { type: "subagent_stream_unavailable", ...meta(1, 1), subagent_id: "s1", workflow_id: "wf-scout", reason: "r", ...(reason_code ? { reason_code } : {}) }))
+        ],
+        "scout"
+      );
+    assert.equal(unavailable("stalled"), "stuck");
+    assert.equal(unavailable("ended_mid_turn"), "interrupted");
+    assert.equal(unavailable("read_failed"), "unknown");
+    assert.equal(unavailable("closed_not_replayable"), "closed");
+    assert.equal(unavailable(undefined), "unknown", "no cause named, none claimed");
+
+    const [group] = chatStepTree(
+      buildReplayLog([started("a", 1, 0), started("b", 2, 1), replied("a", 1, 2), replied("b", 2, 3, "error"), stopped("a", 1, 4), stopped("b", 2, 5)]).rows
+    );
+    assert.equal(group.name, "2 parallel subagents");
+    assert.deepEqual(group.rollup, { done: 1, failed: 1 });
+    assert.equal(group.status, "failed", "a finished group with a failure says so");
+
+    /* A running group said "failed" in its live hue as soon as one member failed. */
+    const [live] = chatStepTree(buildReplayLog([started("a", 1, 0), started("b", 2, 1), replied("b", 2, 2, "error"), stopped("b", 2, 3)]).rows);
+    assert.equal(live.status, "", "a running group's ring says how far along it is; its members say what failed");
+  });
+
+  it("stepGlyph tells what an awaiting call waits on: an evaluator, the client, or a person", () => {
+    const awaiting = (...events) => stepGlyph({ kind: "tool", state: "awaiting", rows: events.map((event) => ({ event })) });
+    assert.equal(awaiting("tool_requested", "tool_approval_requested"), "approval");
+    assert.equal(awaiting("tool_requested", "callback_requested"), "callback");
+    assert.equal(awaiting("tool_approval_requested", "auto_approval_evaluation_started"), "autoreview");
+    assert.equal(
+      awaiting("tool_approval_requested", "auto_approval_evaluation_started", "auto_approval_evaluation_ended"),
+      "approval",
+      "an escalation lands on a person"
+    );
   });
 });

@@ -206,4 +206,21 @@ describe("a turn's trace, as steps", () => {
     assert.deepEqual([step.kind, step.name, step.note, step.state, step.durationMs], ["model", "gemini-3.8-flash", "2,764 tok", "done", 4600]);
     assert.equal(only([frame("model_interaction_started", 100, { model: "m" })]).state, "running");
   });
+
+  /* An unreadable stream names only the subagent's workflow, so it opened a second row for it,
+     labelled "failed" under its raw workflow id, while the subagent's own row read as idle. */
+  it("puts a subagent's unreadable stream on its own row, in a word for the cause", () => {
+    const ids = { subagent_id: "a-b1", agent_key: "transit_planner", workflow_id: "wf-transit" };
+    const lost = (reason_code) =>
+      only([
+        frame("subagent_started", 100, ids),
+        frame("subagent_stream_unavailable", 101, { subagent_id: ids.subagent_id, workflow_id: ids.workflow_id, reason: "r", ...(reason_code ? { reason_code } : {}) })
+      ]);
+    const step = lost("stalled");
+    assert.deepEqual([step.kind, step.note, step.status], ["subagent", "transit_planner", "stalled"]);
+    assert.equal(lost("ended_mid_turn").status, "interrupted");
+    assert.equal(lost("read_failed").status, "unreadable");
+    assert.equal(lost("closed_not_replayable").status, "closed");
+    assert.equal(lost(undefined).status, "unavailable");
+  });
 });

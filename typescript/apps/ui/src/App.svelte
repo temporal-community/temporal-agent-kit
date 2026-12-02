@@ -916,6 +916,7 @@
           sending={run.sending}
           creatingSession={run.creatingSession}
           closed={run.sessionClosed}
+          idleExpired={run.sessionIdleExpired}
           gone={run.sessionGone}
           error={run.connectionError}
           {pendingLabel}
@@ -989,6 +990,7 @@
             creatingSession={run.creatingSession}
             refreshingSessions={run.refreshingSessions}
             closed={run.sessionClosed}
+            idleExpired={run.sessionIdleExpired}
             closedWorkflowIds={run.closedWorkflowIds}
             error={run.connectionError}
             sessionsError={run.sessionsError}

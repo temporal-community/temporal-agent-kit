@@ -7,6 +7,7 @@
  * under another: a call a Code Mode script made goes under that script's host, and every event of a
  * subagent's workflow goes under the step that started it. Both come from the rows alone.
  */
+import type { SubagentUnavailableCode } from "$lib/api/types";
 import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
 import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow } from "$lib/state/codeModeNesting";
@@ -20,14 +21,26 @@ export const STEP_GLYPHS: Record<StepState, StatusKind> = {
   running: "tool",
   done: "complete",
   failed: "error",
-  rejected: "error"
+  rejected: "rejected"
 };
+
+/** What an awaiting call waits on: an evaluator deciding now, the attached client, or a person. */
+function awaitingGlyph(rows: readonly ReplayLogRow[]): StatusKind {
+  const evaluation = rows.findLast((row) => row.event.startsWith("auto_approval_evaluation_"));
+  if (evaluation?.event === "auto_approval_evaluation_started") return "autoreview";
+  if (rows.some((row) => row.event === "callback_requested")) return "callback";
+  return "approval";
+}
 
 /**
  * Kind-aware glyph for a TraceStep so live model calls, thoughts, subagents, and tools
  * each display their distinct Ring v2 motion glyph while settled steps keep STEP_GLYPHS.
  */
-export function stepGlyph(step: Pick<TraceStep, "kind" | "state">): StatusKind {
+export function stepGlyph(
+  step: Pick<TraceStep, "kind" | "state"> & { rows?: readonly ReplayLogRow[]; glyph?: StatusKind }
+): StatusKind {
+  if (step.glyph) return step.glyph;
+  if (step.state === "awaiting") return awaitingGlyph(step.rows ?? []);
   if (step.state === "running" || step.state === "requested") {
     if (step.kind === "model") return "model";
     if (step.kind === "subagent") return "delegating";
@@ -177,7 +190,9 @@ function groupParallelSiblings(
       kind,
       name: groupLabel,
       state,
-      status: anyAwaiting ? "awaiting" : anyFailed ? "failed" : "",
+      /* While it runs its ring fills by members finished and each member says its own state, so
+         a member's failure is not the group's word until the group is done. */
+      status: anyAwaiting ? "awaiting" : !anyRunning && anyFailed ? "failed" : "",
       note: kind === "model" && totalTokens > 0 ? `${formatTokens(totalTokens)} tok` : "",
       nested: false,
       startedAt,
@@ -270,7 +285,75 @@ function stepTree(
     return afterSubagents;
   };
 
-  return foldParallel(roots);
+  const tree = foldParallel(roots);
+  for (const root of tree) readLive(root);
+  return tree;
+}
+
+const isLive = (step: TraceStep) => step.state === "running" || step.state === "requested" || step.state === "awaiting";
+const isSettled = (step: TraceStep) => step.state === "done" || step.state === "failed" || step.state === "rejected";
+
+/** Every real (non-group) step under a node, at any depth. */
+function descendants(node: StepNode): StepNode[] {
+  return node.children.flatMap((child) => [...(child.synthetic ? [] : [child]), ...descendants(child)]);
+}
+
+/* Why a subagent's stream could not be read, as the ring for it. No code names no cause. */
+const UNAVAILABLE_GLYPHS: Record<SubagentUnavailableCode, StatusKind> = {
+  stalled: "stuck",
+  ended_mid_turn: "interrupted",
+  read_failed: "unknown",
+  closed_not_replayable: "closed"
+};
+
+/** The ring for a `subagent_stream_unavailable` row, by the cause it names. */
+function unavailableGlyph(row: Pick<ReplayLogRow, "reasonCode">): StatusKind {
+  return row.reasonCode ? UNAVAILABLE_GLYPHS[row.reasonCode] : "unknown";
+}
+
+/** Whether this subagent holds a message from the parent it has not yet replied to. */
+function handlingMessage(rows: readonly ReplayLogRow[]): boolean {
+  const last = rows.findLast((row) => row.event === "subagent_message_sent" || row.event === "subagent_reply_received");
+  return last?.event === "subagent_message_sent";
+}
+
+/**
+ * What a head can say from its rows and the steps under it, read once the tree is built. A live
+ * parallel group fills by the share of its members finished, and a finished one that ended mixed
+ * splits its ring by outcome. A running subagent takes the glyph of its own newest live step (one
+ * waiting on someone first), else is busy with a message the parent sent it, else is idle; one
+ * whose stream could not be read says why. A model call whose own tool is still running is
+ * waiting on that result, not streaming. Each comes from the rows, never a guess.
+ */
+function readLive(node: StepNode): void {
+  for (const child of node.children) readLive(child);
+  const { step } = node;
+  if (node.synthetic) {
+    if (isLive(step)) {
+      if (step.state !== "awaiting") {
+        step.progress = Math.round((node.children.filter((child) => isSettled(child.step)).length / node.children.length) * 100);
+      }
+      return;
+    }
+    const failed = node.children.filter((child) => child.step.state === "failed" || child.step.state === "rejected").length;
+    if (failed > 0 && failed < node.children.length) step.rollup = { done: node.children.length - failed, failed };
+    return;
+  }
+  if (step.kind === "subagent") {
+    const unavailable = step.rows.findLast((row) => row.event === "subagent_stream_unavailable");
+    if (unavailable) {
+      step.glyph = unavailableGlyph(unavailable);
+      return;
+    }
+    if (step.state !== "running") return;
+    const live = descendants(node).filter((child) => isLive(child.step));
+    const newest = live.find((child) => child.step.state === "awaiting") ?? live.sort((a, b) => b.ordinal - a.ordinal)[0];
+    step.glyph = newest ? stepGlyph(newest.step) : handlingMessage(step.rows) ? "thinking" : "idle";
+    return;
+  }
+  if (step.kind === "model" && isLive(step) && node.children.some((child) => child.step.kind === "tool" && isLive(child.step))) {
+    step.glyph = "toolwait";
+  }
 }
 
 /**

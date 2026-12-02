@@ -76,6 +76,13 @@ describe("TraceRow", () => {
     assert.match(row, /<span class="trace-status[^"]*">jev checking<\/span>/);
     assert.match(rule(".glyph-approval"), /--status-color: var\(--live\);/);
     assert.match(rule(".glyph-error"), /--status-color: var\(--error\);/);
+    assert.match(rule(".glyph-rejected"), /--status-color: var\(--error\);/);
+    assert.match(rule(".glyph-callback"), /--status-color: var\(--live\);/);
+    assert.match(rule(".glyph-autoreview"), /--status-color: var\(--warning\);/);
+    assert.match(rule(".glyph-stuck"), /--status-color: var\(--live\);/);
+    assert.match(rule(".glyph-interrupted"), /--status-color: var\(--warning\);/);
+    assert.match(rule(".glyph-closed"), /--status-color: var\(--text-3\);/, "a closed stream is not a failure's red or the accent");
+    assert.match(rule(".trace-note"), /text-align: -webkit-match-parent;\s*text-align: match-parent;/, "a right-to-left name sits beside its label, in Chrome too");
     assert.match(rule(".trace-status"), /color: var\(--status-color\);/);
     for (const muted of [".trace-note", ".trace-meta"]) {
       assert.match(rule(muted), /color: var\(--text-3\);/, `${muted} is muted`);

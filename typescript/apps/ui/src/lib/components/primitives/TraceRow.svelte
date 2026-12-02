@@ -17,6 +17,10 @@
     /** The state the glyph draws; it also colours the status word. */
     glyph?: StatusKind | null;
     running?: boolean;
+    /** A live group's share finished, 0–100, which fills the glyph's ring. */
+    progress?: number;
+    /** A finished group that ended mixed, drawn as one ring split by outcome. */
+    rollup?: { done: number; failed: number };
     /** The state in words for screen readers, where the glyph is the only thing saying it. */
     glyphLabel?: string;
     /** Drawn before the words: the Logs pane's event type. */
@@ -51,6 +55,8 @@
   let {
     glyph = null,
     running = false,
+    progress,
+    rollup,
     glyphLabel,
     badge,
     prefix,
@@ -75,7 +81,7 @@
 {#snippet line()}
   <!-- Kept when empty, so every row's words start on one line. -->
   <span class="trace-glyph">
-    {#if glyph}<StateGlyph kind={glyph} {running} size={13} />{/if}
+    {#if glyph}<StateGlyph kind={glyph} {running} {progress} {rollup} size={13} />{/if}
     {#if expandable}<ChevronRight class="disclosure-chevron" size={13} aria-hidden="true" />{/if}
   </span>
   <span class="trace-copy">
@@ -123,7 +129,14 @@
   .glyph-complete { --status-color: var(--text-3); }
   .glyph-reasoning { --status-color: var(--reasoning); }
   .glyph-approval { --status-color: var(--live); }
+  .glyph-callback { --status-color: var(--live); }
+  .glyph-autoreview { --status-color: var(--warning); }
   .glyph-error { --status-color: var(--error); }
+  .glyph-rejected { --status-color: var(--error); }
+  .glyph-stuck { --status-color: var(--live); }
+  .glyph-interrupted { --status-color: var(--warning); }
+  .glyph-unknown { --status-color: var(--text-3); }
+  .glyph-closed { --status-color: var(--text-3); }
 
   /* A call a Code Mode script made, or a subagent's event: its line steps in a level per depth.
      Its details and media do not: they span the row at any depth, so a deep row's payload is not
@@ -208,9 +221,13 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Aligned by the row, not by its own script: a right-to-left name otherwise ran to the far edge.
+     Chrome drops the unprefixed value, so the prefixed one comes first. */
   .trace-note {
     flex: 1 1 0;
     color: var(--text-3);
+    text-align: -webkit-match-parent;
+    text-align: match-parent;
   }
 
   .trace-meta {

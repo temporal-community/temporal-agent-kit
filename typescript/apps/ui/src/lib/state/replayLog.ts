@@ -6,6 +6,7 @@ import {
   type FileCitationAnnotation,
   type JsonPatchOp,
   type JsonRecord,
+  type SubagentUnavailableCode,
   type ToolId
 } from "$lib/api/types";
 import { summarizeCost, tokenFigure, type CostSummary, type UsageTotals } from "$lib/cost/pricing";
@@ -107,6 +108,8 @@ export interface ReplayLogRow {
   estimatedCostUsd?: number | null;
   marker?: ReplayMarkerTone;
   markerLabel?: string;
+  /** Why a subagent's stream could not be read, when the event names a cause. */
+  reasonCode?: SubagentUnavailableCode;
   /**
    * The run's history is discontinuous immediately BEFORE this row — set to
    * HISTORY_GAP_NOTE, which is the whole of what is known (see historyGap.ts).
@@ -644,7 +647,8 @@ function rowFromFrame(
       detail: frame.data.workflow_id,
       status: "degraded",
       marker: "error",
-      markerLabel: "subagent stream unavailable"
+      markerLabel: "subagent stream unavailable",
+      ...(frame.data.reason_code ? { reasonCode: frame.data.reason_code } : {})
     };
   }
 

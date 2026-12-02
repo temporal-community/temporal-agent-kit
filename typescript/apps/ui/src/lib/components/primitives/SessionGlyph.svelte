@@ -3,6 +3,8 @@
 
   /* The glyph's shape says the state on its own; these only tint it. */
   export const ROW_GLYPH_KINDS = new Set<StatusKind>(["approval", "stuck", "blocked", "error"]);
+  /* A row's ring for a state worth its own shape; everything else is the plain pip. */
+  const RING_KINDS = new Set<StatusKind>([...ROW_GLYPH_KINDS, "closed", "expired", "offline", "connecting", "starting"]);
 </script>
 
 <script lang="ts">
@@ -15,11 +17,11 @@
 
   let { kind, unavailable = false }: { kind: StatusKind; unavailable?: boolean } = $props();
 
-  const color = $derived(kind === "closed" ? "var(--text-4)" : STATUS_TONES[kind] === "neutral" ? "var(--text-3)" : `var(--${STATUS_TONES[kind]})`);
+  const color = $derived(kind === "closed" || kind === "expired" ? "var(--text-4)" : STATUS_TONES[kind] === "neutral" ? "var(--text-3)" : `var(--${STATUS_TONES[kind]})`);
 </script>
 
 <span class="session-glyph" aria-hidden="true" style:--status-color={color}>
-  {#if unavailable}<XCircle size={12} aria-hidden="true" />{:else if ROW_GLYPH_KINDS.has(kind)}<StateGlyph {kind} size={12} />{:else}<span class={["session-pip", kind === "closed" && "hollow"]}></span>{/if}
+  {#if unavailable}<XCircle size={12} aria-hidden="true" />{:else if RING_KINDS.has(kind)}<StateGlyph {kind} size={12} />{:else}<span class="session-pip"></span>{/if}
 </span>
 
 <style>
@@ -36,10 +38,5 @@
     width: var(--pip);
     height: var(--pip);
     background: currentColor;
-  }
-
-  .session-pip.hollow {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px currentColor;
   }
 </style>

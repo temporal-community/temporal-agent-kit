@@ -1212,7 +1212,8 @@
     letter-spacing: 0.03em;
   }
 
-  .log-line.routine :global(.event-type) {
+  /* Only the glyph fades. Faded words fell under 4.5:1: the grey "turn end" read 3.49:1 at 0.72. */
+  .log-line.routine :global(.event-type .chip-lead) {
     opacity: 0.72;
   }
 

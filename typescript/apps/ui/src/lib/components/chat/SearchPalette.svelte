@@ -353,8 +353,9 @@
     font-size: var(--font-sm);
   }
 
+  /* --text-3, not --text-4: the highlighted hit's tint took --text-4 to 4.18:1. */
   .hit-meta {
-    color: var(--text-4);
+    color: var(--text-3);
   }
 
   .no-hits {

@@ -8,6 +8,7 @@
  * subagent's workflow goes under the step that started it. Both come from the rows alone.
  */
 import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
+import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow } from "$lib/state/codeModeNesting";
 import type { ReplayLogRow, ReplayMarkerTone } from "$lib/state/replayLog";
 import { traceSteps, type StepState, type TraceStep } from "$lib/state/replyStatus";
@@ -56,6 +57,138 @@ interface StepNode {
   step: TraceStep;
   ordinal: number;
   children: StepNode[];
+  /** Synthetic container (e.g. a parallel model group) whose own `step.rows` belong to its children. */
+  synthetic?: boolean;
+}
+
+function shortInteractionSuffix(id: string): string {
+  const trimmed = id.trim();
+  return trimmed.length <= 10 ? trimmed : trimmed.slice(-10);
+}
+
+function stepOrdinalRange(node: StepNode): { start: number; end: number } {
+  const start = node.ordinal;
+  if (
+    node.step.state === "running" ||
+    node.step.state === "awaiting" ||
+    node.step.state === "requested"
+  ) {
+    return { start, end: Number.POSITIVE_INFINITY };
+  }
+  let end = start;
+  for (const row of node.step.rows) {
+    if (row.ordinal > end) end = row.ordinal;
+  }
+  return { start, end };
+}
+
+function groupParallelSiblings(
+  siblings: StepNode[],
+  kind: "model" | "tool" | "subagent"
+): { nodes: StepNode[]; members: Set<StepNode> } {
+  const members = new Set<StepNode>();
+  const candidates = siblings
+    .filter((node) => !node.synthetic && node.step.kind === kind)
+    .sort((a, b) => a.ordinal - b.ordinal);
+  if (candidates.length < 2) return { nodes: siblings, members };
+
+  const clusters: StepNode[][] = [];
+  let current: StepNode[] = [];
+  let clusterEnd = -1;
+  for (const node of candidates) {
+    const { start, end } = stepOrdinalRange(node);
+    if (current.length === 0) {
+      current = [node];
+      clusterEnd = end;
+      continue;
+    }
+    if (start < clusterEnd) {
+      current.push(node);
+      if (end > clusterEnd) clusterEnd = end;
+    } else {
+      if (current.length >= 2) clusters.push(current);
+      current = [node];
+      clusterEnd = end;
+    }
+  }
+  if (current.length >= 2) clusters.push(current);
+  if (clusters.length === 0) return { nodes: siblings, members };
+
+  const groupByFirst = new Map<StepNode, StepNode>();
+  const grouped = new Set<StepNode>();
+  for (const cluster of clusters) {
+    const nameCounts = new Map<string, number>();
+    for (const member of cluster) {
+      members.add(member);
+      grouped.add(member);
+      nameCounts.set(member.step.name, (nameCounts.get(member.step.name) ?? 0) + 1);
+    }
+
+    let totalTokens = 0;
+    let minStart = Number.POSITIVE_INFINITY;
+    let maxTime = 0;
+    const allRows: ReplayLogRow[] = [];
+    for (const member of cluster) {
+      if (kind === "model") {
+        const miId = member.step.rows[0]?.modelInteractionId;
+        if (miId && (nameCounts.get(member.step.name) ?? 0) > 1) {
+          member.step = {
+            ...member.step,
+            name: `${member.step.name} · ${shortInteractionSuffix(miId)}`
+          };
+        }
+      }
+      for (const row of member.step.rows) {
+        allRows.push(row);
+        if (kind === "model" && row.usage?.total) totalTokens += row.usage.total;
+        if (Number.isFinite(row.timestamp) && row.timestamp > 0) {
+          if (row.timestamp < minStart) minStart = row.timestamp;
+          if (row.timestamp > maxTime) maxTime = row.timestamp;
+        }
+      }
+    }
+    allRows.sort((a, b) => a.ordinal - b.ordinal);
+    const anyAwaiting = cluster.some((member) => member.step.state === "awaiting");
+    const anyRunning = cluster.some((member) => member.step.state === "running" || member.step.state === "requested");
+    const anyFailed = cluster.some((member) => member.step.state === "failed" || member.step.state === "rejected");
+    const state: StepState = anyAwaiting ? "awaiting" : anyRunning ? "running" : anyFailed ? "failed" : "done";
+    const startedAt = Number.isFinite(minStart) ? minStart : cluster[0]!.step.startedAt;
+    const durationMs = maxTime > startedAt ? Math.round((maxTime - startedAt) * 1000) : null;
+    const groupLabel =
+      kind === "subagent"
+        ? `${cluster.length} parallel subagents`
+        : `${cluster.length} parallel ${kind} calls`;
+    const groupStep: TraceStep = {
+      id: `parallel-${kind}s-${cluster[0]!.step.id}`,
+      kind,
+      name: groupLabel,
+      state,
+      status: anyAwaiting ? "awaiting" : anyFailed ? "failed" : "",
+      note: kind === "model" && totalTokens > 0 ? `${formatTokens(totalTokens)} tok` : "",
+      nested: false,
+      startedAt,
+      durationMs,
+      rows: allRows
+    };
+    groupByFirst.set(cluster[0]!, {
+      step: groupStep,
+      ordinal: cluster[0]!.ordinal,
+      children: cluster,
+      synthetic: true
+    });
+  }
+
+  const out: StepNode[] = [];
+  for (const node of siblings) {
+    const group = groupByFirst.get(node);
+    if (group) {
+      out.push(group);
+      continue;
+    }
+    if (grouped.has(node)) continue;
+    out.push(node);
+  }
+  return { nodes: out, members };
 }
 
 function stepTree(rows: readonly ReplayLogRow[]): StepNode[] {
@@ -82,7 +215,45 @@ function stepTree(rows: readonly ReplayLogRow[]): StepNode[] {
     if (parent && parent.ordinal < node.ordinal) parent.children.push(node);
     else roots.push(node);
   }
-  return roots;
+
+  const foldParallel = (siblings: StepNode[]): StepNode[] => {
+    const { nodes: afterModels, members: parallelModels } = groupParallelSiblings(siblings, "model");
+    let remaining = afterModels;
+    if (parallelModels.size > 0) {
+      const parallelByInteraction = new Map<string, StepNode>();
+      for (const modelNode of parallelModels) {
+        const first = modelNode.step.rows[0]!;
+        if (first.modelInteractionId) {
+          parallelByInteraction.set(`${first.workflowId ?? ""}:${first.modelInteractionId}`, modelNode);
+        }
+      }
+      remaining = [];
+      for (const node of afterModels) {
+        if (!node.synthetic && (node.step.kind === "thought" || node.step.kind === "tool")) {
+          const first = node.step.rows[0]!;
+          const miId = first.modelInteractionId;
+          const owner = miId ? parallelByInteraction.get(`${first.workflowId ?? ""}:${miId}`) : undefined;
+          if (owner && owner.ordinal < node.ordinal) {
+            owner.children.push(node);
+            continue;
+          }
+        }
+        remaining.push(node);
+      }
+    }
+    const { nodes: afterTools } = groupParallelSiblings(remaining, "tool");
+    const { nodes: afterSubagents } = groupParallelSiblings(afterTools, "subagent");
+    for (const node of afterSubagents) {
+      if (node.children.length > 0) {
+        node.children = node.synthetic
+          ? node.children.map((child) => (child.children.length > 0 ? { ...child, children: foldParallel(child.children) } : child))
+          : foldParallel(node.children);
+      }
+    }
+    return afterSubagents;
+  };
+
+  return foldParallel(roots);
 }
 
 const strongest = (signals: Iterable<LogSignal | null>): LogSignal | null => {
@@ -113,15 +284,18 @@ export function logLines(
   });
   const visit = (node: StepNode, depth: number, underStep: boolean): LogLine[] => {
     const { step } = node;
-    if (step.rows.length === 1 && node.children.length === 0) return [rowLine(step.rows[0]!, depth, underStep)];
+    if (!node.synthetic && step.rows.length === 1 && node.children.length === 0) {
+      return [rowLine(step.rows[0]!, depth, underStep)];
+    }
+    const ownRows = node.synthetic ? [] : step.rows.map((row) => ({ ordinal: row.ordinal, row, node: null }));
     const under = [
-      ...step.rows.map((row) => ({ ordinal: row.ordinal, row, node: null })),
+      ...ownRows,
       ...node.children.map((child) => ({ ordinal: child.ordinal, row: null, node: child }))
     ]
       .sort((a, b) => a.ordinal - b.ordinal)
       .flatMap((item) => (item.row ? [rowLine(item.row, depth + 1, true)] : visit(item.node!, depth + 1, true)));
     const signal = strongest(under.map((line) => line.signal));
-    const folded = collapsed[step.id] ?? (!expandAll && signal == null);
+    const folded = collapsed[step.id] ?? (node.synthetic ? false : !expandAll && signal == null);
     const head: LogLine = {
       kind: "step",
       id: `step-${step.id}`,

@@ -204,6 +204,7 @@ js_library(
     deps = [
         ":codeModeNesting",
         ":replyStatus",
+        "//typescript/apps/ui/src/lib/cost:pricing",
     ],
 )
 

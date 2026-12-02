@@ -266,12 +266,12 @@
       case "agent":
       case "queue":
       case "system":
+      case "subagent":
         return true;
       case "model":
       case "tool":
       case "approval":
       case "reasoning":
-      case "subagent":
       case "error":
         return false;
       default: {

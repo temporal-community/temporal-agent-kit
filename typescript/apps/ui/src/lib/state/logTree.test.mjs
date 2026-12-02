@@ -97,4 +97,107 @@ describe("logLines", () => {
     assert.equal(depth((line) => line.kind === "row" && line.row.label === "Tool completed"), 2);
     assert.equal(depth((line) => line.kind === "row" && line.row.label === "Turn started"), 2);
   });
+
+  it("groups overlapping parallel model interactions and nests each model's thoughts and requested tools", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const rows = buildReplayLog([
+      frame("tool_start", { type: "tool_start", ...meta(1, 0), ...tool("direct", "load_prefs") }),
+      frame("tool_end", { type: "tool_end", ...meta(1, 1), ...tool("direct", "load_prefs"), tool_output: "ok" }),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 2), model: "gpt-5.4-mini" }), "mi-flights"),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 3), model: "gpt-5.4-mini" }), "mi-hotels"),
+      withMi(frame("thought_summary", { type: "thought_summary", ...meta(1, 4), delta: { delta: "checking fares" } }), "mi-flights"),
+      withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 5), ...tool("tf", "search_flights") }), "mi-flights"),
+      frame("tool_start", { type: "tool_start", ...meta(1, 6), ...tool("tf", "search_flights") }),
+      frame("tool_end", { type: "tool_end", ...meta(1, 7), ...tool("tf", "search_flights"), tool_output: "ok" }),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 8), model: "gpt-5.4-mini", usage: { input_tokens: 100, output_tokens: 50, thought_tokens: 0, cached_tokens: 0, tool_use_tokens: 0, total_tokens: 150 } }), "mi-flights"),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 9), model: "gpt-5.4-mini", usage: { input_tokens: 200, output_tokens: 50, thought_tokens: 0, cached_tokens: 0, tool_use_tokens: 0, total_tokens: 250 } }), "mi-hotels")
+    ]).rows;
+
+    const defaultLines = logLines(rows);
+    const group = defaultLines.find((line) => line.kind === "step" && line.step.name === "2 parallel model calls");
+    assert.ok(group, "overlapping model interactions group under a parallel parent");
+    assert.equal(group.depth, 0);
+    assert.equal(group.collapsed, false, "parallel group opens by default so members are visible");
+    assert.equal(group.step.note, "400 tok");
+    assert.equal(defaultLines.find((line) => line.kind === "step" && line.step.name === "load_prefs")?.depth, 0);
+    const flights = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini · mi-flights");
+    const hotels = defaultLines.find((line) => line.kind === "step" && line.step.name === "gpt-5.4-mini · mi-hotels");
+    assert.equal(flights?.depth, 1);
+    assert.equal(hotels?.depth, 1);
+
+    /* Expanding a parallel model step reveals its nested thought and requested tool. */
+    const open = Object.fromEntries(rows.map((row) => [row.id, false]));
+    const expandedLines = logLines(rows, open);
+    assert.equal(expandedLines.find((line) => line.kind === "row" && line.row.event === "thought_summary")?.depth, 2);
+    assert.equal(expandedLines.find((line) => line.kind === "step" && line.step.name === "search_flights")?.depth, 2);
+
+    /* Folding the parallel group hides every member and retains all descendant row IDs. */
+    const folded = logLines(rows, { [group.step.id]: true });
+    assert.equal(folded.some((line) => line.kind === "step" && line.step.name.includes("mi-flights")), false);
+    const foldedGroup = folded.find((line) => line.kind === "step" && line.step.id === group.step.id);
+    assert.equal(foldedGroup?.rowIds.size, rows.length - 2);
+  });
+
+  it("does not group sequential non-overlapping model interactions", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const rows = buildReplayLog([
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 0), model: "gpt-5.4-mini" }), "mi-1"),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 1), model: "gpt-5.4-mini" }), "mi-1"),
+      withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 2), ...tool("t1", "search_docs") }), "mi-1"),
+      frame("tool_start", { type: "tool_start", ...meta(1, 3), ...tool("t1", "search_docs") }),
+      frame("tool_end", { type: "tool_end", ...meta(1, 4), ...tool("t1", "search_docs"), tool_output: "ok" }),
+      withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 5), model: "gpt-5.4-mini" }), "mi-2"),
+      withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 6), model: "gpt-5.4-mini" }), "mi-2")
+    ]).rows;
+    const lines = logLines(rows);
+    assert.equal(lines.some((line) => line.kind === "step" && line.step.name.includes("parallel")), false);
+    assert.equal(lines.find((line) => line.kind === "step" && line.step.name === "search_docs")?.depth, 0);
+  });
+
+  it("groups parallel tool calls and parallel model interactions inside a subagent", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const child = (data, workflowId) => ({ frame: data, workflowId, role: "subagent", parentTurnNumber: 1, label: workflowId });
+    const rows = buildReplayLog([
+      { frame: frame("subagent_started", { type: "subagent_started", ...meta(1, 0), subagent_id: "7f3c1a-b00001", agent_key: "scout", workflow_id: "wf-child" }), workflowId: "wf-root", role: "parent" },
+      /* Two overlapping model calls inside the subagent */
+      child(withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 1), model: "gpt-5.4-mini" }), "sub-m1"), "wf-child"),
+      child(withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, 2), model: "claude-sonnet-4-6" }), "sub-m2"), "wf-child"),
+      /* Two overlapping tool calls owned by sub-m1 */
+      child(withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 3), ...tool("st1", "check_baggage") }), "sub-m1"), "wf-child"),
+      child(withMi(frame("tool_requested", { type: "tool_requested", ...meta(1, 4), ...tool("st2", "check_change_fee") }), "sub-m1"), "wf-child"),
+      child(frame("tool_start", { type: "tool_start", ...meta(1, 5), ...tool("st1", "check_baggage") }), "wf-child"),
+      child(frame("tool_start", { type: "tool_start", ...meta(1, 6), ...tool("st2", "check_change_fee") }), "wf-child"),
+      child(frame("tool_end", { type: "tool_end", ...meta(1, 7), ...tool("st1", "check_baggage"), tool_output: "ok" }), "wf-child"),
+      child(frame("tool_end", { type: "tool_end", ...meta(1, 8), ...tool("st2", "check_change_fee"), tool_output: "ok" }), "wf-child"),
+      child(withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 9), model: "gpt-5.4-mini" }), "sub-m1"), "wf-child"),
+      child(withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, 10), model: "claude-sonnet-4-6" }), "sub-m2"), "wf-child"),
+      { frame: frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 11), subagent_id: "7f3c1a-b00001", agent_key: "scout", workflow_id: "wf-child" }), workflowId: "wf-root", role: "parent" }
+    ]).rows;
+
+    const open = Object.fromEntries(rows.map((row) => [row.id, false]));
+    const lines = logLines(rows, open);
+    const depthOf = (name) => lines.find((line) => line.kind === "step" && line.step.name === name)?.depth;
+    assert.equal(depthOf("Subagent"), 0);
+    assert.equal(depthOf("2 parallel model calls"), 1);
+    assert.equal(depthOf("gpt-5.4-mini"), 2);
+    assert.equal(depthOf("claude-sonnet-4-6"), 2);
+    assert.equal(depthOf("2 parallel tool calls"), 3);
+    assert.equal(depthOf("check_baggage"), 4);
+    assert.equal(depthOf("check_change_fee"), 4);
+  });
+
+  it("groups overlapping parallel subagents under a parallel subagents step", () => {
+    const rows = buildReplayLog([
+      { frame: frame("subagent_started", { type: "subagent_started", ...meta(1, 0), subagent_id: "7f3c1a-b00001", agent_key: "scout", workflow_id: "wf-a" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("subagent_started", { type: "subagent_started", ...meta(1, 1), subagent_id: "7f3c1a-b00002", agent_key: "auditor", workflow_id: "wf-b" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 2), subagent_id: "7f3c1a-b00001", agent_key: "scout", workflow_id: "wf-a" }), workflowId: "wf-root", role: "parent" },
+      { frame: frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 3), subagent_id: "7f3c1a-b00002", agent_key: "auditor", workflow_id: "wf-b" }), workflowId: "wf-root", role: "parent" }
+    ]).rows;
+    const lines = logLines(rows);
+    const group = lines.find((line) => line.kind === "step" && line.step.name === "2 parallel subagents");
+    assert.ok(group);
+    assert.equal(group.depth, 0);
+    assert.equal(group.collapsed, false);
+    assert.equal(lines.filter((line) => line.kind === "step" && line.step.kind === "subagent" && line.depth === 1).length, 2);
+  });
 });

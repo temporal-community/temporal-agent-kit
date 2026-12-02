@@ -215,7 +215,10 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
   for (const row of rows) {
     const scope = row.workflowId ?? "";
     if (row.actor === "reasoning") {
-      open("thought", row, "thought", "Thought");
+      const thoughtKey = row.modelInteractionId
+        ? `${scope}:thought:${row.modelInteractionId}`
+        : `${scope}:thought`;
+      open(thoughtKey, row, "thought", "Thought");
       continue;
     }
     if (row.event === "model_interaction_started") {

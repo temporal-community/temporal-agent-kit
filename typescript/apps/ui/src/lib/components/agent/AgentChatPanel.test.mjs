@@ -952,10 +952,37 @@ describe("a steering message", () => {
   });
 
   it("keeps the steering events out of the running turn's trace, which the message already speaks for", () => {
-    const upTo = frames.slice(0, frames.findIndex((f) => f.event === "steering_claimed") + 1);
+    const upTo = frames.slice(0, frames.findIndex((f) => f.event === "steering_claimed") + 2);
     const body = chat({ items: buildTranscript(upTo), logs: buildReplayLog(upTo).rows, agentInterface });
-    const trace = body.match(/<div class="activity-trace[\s\S]*?<div class="message-row/)?.[0] ?? "";
-    assert.match(trace, /search_flights/, "the trace is open while the turn works");
-    assert.doesNotMatch(trace, /Steering (queued|sent to the model)/);
+    const traces = body.match(/<div class="activity-trace[\s\S]*?(?=<div class="message-row|$)/g) ?? [];
+    assert.match(traces.at(-1) ?? "", /gemini-3\.8-flash/, "the work after the steer is open while the turn works");
+    for (const trace of traces) assert.doesNotMatch(trace, /Steering (queued|sent to the model)/);
+  });
+
+  /* The turn's work was one block above the steer, though most of it ran after the steer and with
+     it in hand, and the answer sat below the steer, cut off from the work that produced it. */
+  it("splits the turn's work at the steer, so each part sits where it ran and the answer follows its work", () => {
+    const body = chat({ items: buildTranscript(frames), logs: buildReplayLog(frames).rows, agentInterface });
+    const at = (needle) => {
+      const index = body.indexOf(needle);
+      assert.ok(index >= 0, needle);
+      return index;
+    };
+    const feeds = [...body.matchAll(/class="activity-feed/g)].map((match) => match.index);
+    assert.equal(feeds.length, 2, "one part before the steer, one after; nothing drawn twice");
+    const order = [
+      at("Find me flights from SFO to Paris in May"),
+      feeds[0],
+      at("Morning departures only"),
+      at("Noted, passing that on."),
+      feeds[1],
+      at("Found a nonstop on May 12")
+    ];
+    assert.deepEqual([...order].sort((a, b) => a - b), order, "opener, its work, the steer and its reply, the work after, the answer");
+    const parts = body.split(/class="activity-feed/).slice(1).map((part) => part.split(/<div class="message-row/)[0]);
+    assert.match(parts[0], /<strong[^>]*>Ran 1 tool · /, "search_flights stays where it started, before the steer");
+    assert.match(parts[1], /<strong[^>]*>Continued · /, "the work under the steer says it is the same turn carrying on");
+    assert.doesNotMatch(parts[0], /<time/, "one time per turn, on its last part, so none runs backwards");
+    assert.match(parts[1], /<time/);
   });
 });

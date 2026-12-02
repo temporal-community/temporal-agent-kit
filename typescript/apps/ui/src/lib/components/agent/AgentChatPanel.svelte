@@ -228,6 +228,18 @@
     settingReply?: { text: string; streaming: boolean; error?: string };
   }
 
+  /** One stretch of a turn's work, drawn under the message it follows. */
+  interface ActivitySegment {
+    turnNumber: number;
+    rows: ReplayLogRow[];
+    /** The turn's latest stretch, which its live status and its end time ride. */
+    last: boolean;
+    /** A stretch after a message that joined the turn: the same turn, carrying on. */
+    continued: boolean;
+    /** The whole turn: no message joined it, so its totals are the turn's own. */
+    whole: boolean;
+  }
+
   interface TurnActivitySummary {
     label: string;
     detail: string;
@@ -427,16 +439,52 @@
         : ""
   );
 
-  /* A turn's activity is drawn once, under the message that opened it. A message that joins the
-     running turn shares its number, and drawing it there too repeated the whole turn under each. */
-  const turnOpeners = $derived.by(() => {
-    const openers = new Map<number, string>();
+  /* A turn's activity is drawn under the message that opened it. A message that joins the running
+     turn (a steer) splits it there: the work that started before it stays above it, and the work
+     after is drawn below it and its own reply, so the trace reads in the order things happened and
+     the answer sits under the work that produced it. A step is drawn in the stretch it started in,
+     so nothing is drawn twice; drawing the whole turn under each message used to repeat it. */
+  const activitySegments = $derived.by(() => {
+    const anchors = new Map<string, ActivitySegment>();
+    const byTurn = new Map<number, ChatMessage[]>();
     for (const message of messages) {
-      if (message.role === "user" && message.turnNumber != null && !openers.has(message.turnNumber)) {
-        openers.set(message.turnNumber, message.id);
-      }
+      if (message.turnNumber == null || message.turnNumber <= 0) continue;
+      byTurn.set(message.turnNumber, [...(byTurn.get(message.turnNumber) ?? []), message]);
     }
-    return openers;
+    for (const [turnNumber, turnMessages] of byTurn) {
+      const opener = turnMessages.find((message) => message.role === "user");
+      if (!opener) continue;
+      const rows = logsForTurn(turnNumber);
+      const steps = chatStepTree(rows);
+      /* Only a message that arrived after work began splits it; one sent alongside the opener does not. */
+      const joiners = turnMessages.filter(
+        (message) => message.role === "user" && message !== opener && steps.some((step) => step.startedAt < message.timestamp)
+      );
+      if (joiners.length === 0) {
+        anchors.set(opener.id, { turnNumber, rows, last: true, continued: false, whole: true });
+        continue;
+      }
+      const bounds = [-Infinity, ...joiners.map((message) => message.timestamp), Infinity];
+      let drawn: ActivitySegment | null = null;
+      for (let index = 0; index < bounds.length - 1; index += 1) {
+        const inStretch = steps.filter((step) => step.startedAt >= bounds[index]! && step.startedAt < bounds[index + 1]!);
+        if (inStretch.length === 0 && !(index === bounds.length - 2 && turnWorking(turnNumber))) continue;
+        const ids = new Set(inStretch.flatMap(stepRows).map((row) => row.id));
+        /* Below the joining message and whatever it got back before this work began. */
+        const from = index === 0 ? turnMessages.indexOf(opener) : turnMessages.indexOf(joiners[index - 1]!);
+        const until = index < joiners.length ? turnMessages.indexOf(joiners[index]!) : turnMessages.length;
+        const startedAt = inStretch[0]?.startedAt ?? Infinity;
+        const anchor =
+          index === 0
+            ? opener
+            : turnMessages.slice(from, until).findLast((message, at) => at === 0 || (message.timestamp <= startedAt && !message.streaming))!;
+        drawn = { turnNumber, rows: rows.filter((row) => ids.has(row.id)), last: false, continued: index > 0, whole: false };
+        anchors.set(anchor.id, drawn);
+      }
+      /* The last stretch drawn, not the last bound: a steer after the work ends draws nothing below it. */
+      if (drawn) drawn.last = true;
+    }
+    return anchors;
   });
   /* The in-flight turn's status rides its header, under the message that started it. */
   const statusInHeader = $derived(
@@ -905,22 +953,20 @@
     return filteredRows(shownRowsOf, rowsOfTurn(turnNumber), showLogInApp);
   }
 
-  function activeLogForTurn(turnNumber: number | undefined): ReplayLogRow | null {
-    const rows = logsForTurn(turnNumber);
-    return rows[rows.length - 1] ?? null;
-  }
-
   /* Every timed row, shown or not: what a turn's duration and tokens are read from. */
   function allLogsForTurn(turnNumber: number | undefined): ReplayLogRow[] {
     if (turnNumber == null) return [];
     return filteredRows(timedRowsOf, rowsOfTurn(turnNumber), (row) => row.timestamp > 0);
   }
 
-  function turnActivitySummary(
-    turnNumber: number | undefined,
-    visibleRows: ReplayLogRow[]
-  ): TurnActivitySummary {
-    const turnRows = allLogsForTurn(turnNumber);
+  /** Every row of a step and the steps under it. A group's own rows are its members'. */
+  function stepRows(step: TraceStep): ReplayLogRow[] {
+    return [...(step.synthetic ? [] : step.rows), ...(step.children ?? []).flatMap(stepRows)];
+  }
+
+  function turnActivitySummary(visibleRows: ReplayLogRow[], segment: ActivitySegment): TurnActivitySummary {
+    const { turnNumber } = segment;
+    const turnRows = segment.whole ? allLogsForTurn(turnNumber) : [];
     const rows = turnRows.length > 0 ? turnRows : visibleRows;
     const timestamps = rows.map((row) => row.timestamp).filter((value) => value > 0);
     const startedAt = timestamps.reduce((min, value) => Math.min(min, value), Infinity);
@@ -931,11 +977,13 @@
         : 0;
 
     return {
-      label: turnNumber == null ? "Turn" : `Turn ${turnNumber}`,
+      label: `Turn ${turnNumber}`,
       /* A working turn's current call has not reported yet, so its sum is a floor, not a total. */
-      detail: `total ${tokenFigure(turnTokens(rows), unreportedCalls(rows) + (turnWorking(turnNumber) ? 1 : 0))} tok`,
+      detail: `total ${tokenFigure(turnTokens(rows), unreportedCalls(rows) + (segment.last && turnWorking(turnNumber) ? 1 : 0))} tok`,
       duration: durationMs > 0 ? formatElapsedDuration(durationMs) : null,
-      endedAt: Number.isFinite(endedAt) ? endedAt : visibleRows[visibleRows.length - 1]?.timestamp ?? 0,
+      /* One time per turn, on its last stretch: an earlier one's work can outrun the steer below it,
+         and its later end time read as the page running backwards. */
+      endedAt: !segment.last ? 0 : Number.isFinite(endedAt) ? endedAt : visibleRows[visibleRows.length - 1]?.timestamp ?? 0,
       refusals: turnRefusals(rows)
     };
   }
@@ -968,26 +1016,33 @@
   const STEERING_GLYPHS: Record<Steering["status"], StatusKind> = { enqueued: "steer", claimed: "steered", dropped: "steerdrop" };
   const signalStep = (step: TraceStep) => step.state === "failed" || step.state === "rejected" || step.state === "awaiting";
 
-  function activityExpanded(feedId: string, turnNumber: number | undefined): boolean {
-    const chosen = activityOverrides[feedId];
-    if (chosen != null) return chosen;
-    if (turnNumber == null) return false;
-    return turnWorking(turnNumber) || traceSteps(logsForTurn(turnNumber)).some(signalStep);
+  /* A stretch is in motion while its turn works and it is the latest one, or a step of its own (a
+     call that started before a steer) is still running. */
+  function segmentMoving(segment: ActivitySegment): boolean {
+    if (!turnWorking(segment.turnNumber)) return false;
+    return segment.last || traceSteps(segment.rows).some((step) => step.state === "running" || step.state === "requested" || step.state === "awaiting");
   }
 
-  function toggleActivity(feedId: string, turnNumber: number | undefined): void {
-    activityOverrides = { ...activityOverrides, [feedId]: !activityExpanded(feedId, turnNumber) };
+  function activityExpanded(feedId: string, segment: ActivitySegment): boolean {
+    const chosen = activityOverrides[feedId];
+    if (chosen != null) return chosen;
+    return segmentMoving(segment) || traceSteps(segment.rows).some(signalStep);
+  }
+
+  function toggleActivity(feedId: string, segment: ActivitySegment): void {
+    activityOverrides = { ...activityOverrides, [feedId]: !activityExpanded(feedId, segment) };
   }
 
   /* A settled turn in a few words; a working one shows its live status instead. */
   function turnHeadline(
-    turnNumber: number | undefined,
+    segment: ActivitySegment,
     duration: string | null,
     thought: TurnThought | null
   ): string {
-    const progress = turnProgress(rowsOfTurn(turnNumber ?? 0));
+    const progress = turnProgress(segment.whole ? rowsOfTurn(segment.turnNumber) : segment.rows);
     const summary = settledSummary(progress.tools, thought?.seconds ?? 0);
-    return duration ? `${summary} · ${duration}` : summary;
+    /* Said, so the work under a steer reads as the same turn carrying on, not a new one. */
+    return [segment.continued ? "Continued" : "", summary, duration ?? ""].filter(Boolean).join(" · ");
   }
 
   /* A reply that is one JSON or code block already offers its own copy, in its corner. JSON
@@ -2058,22 +2113,24 @@
         {/if}
         {/if}
 
-        {#if message.role === "user" && message.turnNumber != null && turnOpeners.get(message.turnNumber) === message.id}
-          {@const activityLogs = logsForTurn(message.turnNumber)}
-          {@const activeLog = activeLogForTurn(message.turnNumber)}
-          {@const working = statusInHeader && turnWorking(message.turnNumber)}
-          {@const expanded = activeLog != null && activityExpanded(message.id, message.turnNumber)}
+        {#if activitySegments.has(message.id)}
+          {@const segment = activitySegments.get(message.id)!}
+          {@const activityLogs = segment.rows}
+          {@const activeLog = activityLogs.at(-1) ?? null}
+          {@const working = statusInHeader && segment.last && turnWorking(segment.turnNumber)}
+          {@const moving = segmentMoving(segment)}
+          {@const expanded = activeLog != null && activityExpanded(message.id, segment)}
           {#if activeLog || working}
-            {@const turnSummary = turnActivitySummary(message.turnNumber, activityLogs)}
+            {@const turnSummary = turnActivitySummary(activityLogs, segment)}
             {@const thought = foldTurnThought(activityLogs)}
-            {@const headline = working ? "" : turnHeadline(message.turnNumber, turnSummary.duration, thought)}
+            {@const headline = working ? "" : turnHeadline(segment, turnSummary.duration, thought)}
             <div class={`activity-feed ${expanded ? "expanded" : ""}`}>
               {#if activeLog}
                 <button
                   type="button"
                   class={["activity-summary activity-line turn-summary disclosure", working && "active live"]}
                   aria-expanded={expanded}
-                  onclick={() => toggleActivity(message.id, message.turnNumber)}
+                  onclick={() => toggleActivity(message.id, segment)}
                 >
                   {@render turnHeader(working, headline, turnSummary, true)}
                 </button>
@@ -2108,7 +2165,7 @@
                       {@const stepOpen = expandedLogRows.includes(stepKey)}
                       <TraceRow
                         glyph={stepGlyph(step)}
-                        running={working && step.state === "running"}
+                        running={moving && step.state === "running"}
                         name="Thought"
                         meta={step.durationMs ? formatElapsedDuration(step.durationMs) : ""}
                         depth={depth}
@@ -2117,7 +2174,7 @@
                         onToggle={() => toggleStep(message.id, step.id)}
                       >
                         <div class="thought-text">
-                          <MarkdownMessage text={thoughtText || NO_THOUGHT_SUMMARY} streaming={working && step.state === "running"} compact />
+                          <MarkdownMessage text={thoughtText || NO_THOUGHT_SUMMARY} streaming={moving && step.state === "running"} compact />
                         </div>
                       </TraceRow>
                     {/if}
@@ -2133,7 +2190,7 @@
                         : step.note}
                     <TraceRow
                       glyph={stepGlyph(step)}
-                      running={working && (step.state === "running" || step.state === "requested")}
+                      running={moving && (step.state === "running" || step.state === "requested")}
                       progress={step.progress}
                       rollup={step.rollup}
                       prefix={step.nested && step.kind === "tool" ? "host" : undefined}

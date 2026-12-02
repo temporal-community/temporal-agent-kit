@@ -6,7 +6,7 @@ native `AgentEvent` envelopes.
 
 ## Run an eval suite
 
-Import `EvaluatorInput` and `EvaluatorResult` from `temporal_agent_kit`. Declare an async
+Import `EvaluatorInput` and `EvaluatorResult` from `temporal_agent_kit.evals`. Declare an async
 evaluator with the signature `(EvaluatorInput) -> EvaluatorResult`.
 
 - `@agent.evaluator_defn` runs the evaluator inline as Workflow code inside the eval suite.
@@ -90,8 +90,8 @@ again for the same `AgentTurn` while the source stream still retains it.
 ```python
 from collections.abc import Iterable
 
-from temporal_agent_kit import AgentEvents
 from temporal_agent_kit.agent_protocol import AgentEvent, ReplyDelta, ToolErrorEvent
+from temporal_agent_kit.evals import AgentEvents
 
 
 def inspect_reply(

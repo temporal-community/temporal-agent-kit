@@ -8,12 +8,12 @@ agent_kit_pytest_test(
     imports = ["../.."],
     deps = [
         "//python/temporal_agent_kit:agent",
-        "//python/temporal_agent_kit:evaluators",
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit:subagent_activities",
-        "//python/temporal_agent_kit:trajectory_activities",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",  # keep
+        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:trajectory_activities",
         "//python/temporal_agent_kit/utils:large_payload",
         "//python/tests:conftest",
         "@pypi//pytest",
@@ -28,13 +28,13 @@ agent_kit_pytest_test(
     deps = [
         ":eval_suite_fixture",
         "//python/examples/openai_hello:evaluators",
-        "//python/temporal_agent_kit:__init__",
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit:agent_client",
         "//python/temporal_agent_kit:plugin",
-        "//python/temporal_agent_kit:trajectory_activities",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",
+        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:trajectory_activities",
         "//python/temporal_agent_kit/utils:large_payload",
         "//python/tests:conftest",
         "//python/tests/conformance:script",
@@ -54,9 +54,9 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         "//python/examples/openai_hello:evaluators",
-        "//python/temporal_agent_kit:__init__",
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
         "@pypi//temporalio",
     ],
 )

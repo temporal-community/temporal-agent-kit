@@ -49,7 +49,7 @@ completed turn as the end of the session capture.
 
 ```python
 from examples.openai_hello.evaluators import OpenAIHelloEvals
-from temporal_agent_kit import AgentTurn
+from temporal_agent_kit.evals import AgentTurn
 
 result = await client.execute_workflow(
     OpenAIHelloEvals.run,

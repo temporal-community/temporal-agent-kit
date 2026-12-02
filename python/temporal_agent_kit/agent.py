@@ -119,8 +119,8 @@ from temporal_agent_kit.code_mode import (
     okf_code_mode_tool,
     vfs_mount,
 )
-from temporal_agent_kit.eval_workflow import eval_suite_defn
-from temporal_agent_kit.evaluators import activity_evaluator_defn, evaluator_defn
+from temporal_agent_kit.evals.eval_workflow import eval_suite_defn
+from temporal_agent_kit.evals.evaluators import activity_evaluator_defn, evaluator_defn
 from temporal_agent_kit.state.decl import StateDecl, state
 from temporal_agent_kit.subagent_toolset import (
     SubagentToolPolicy,

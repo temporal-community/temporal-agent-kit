@@ -26,14 +26,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 with workflow.unsafe.imports_passed_through():
     from examples.openai_hello import evaluators as hello_evals
     from examples.openai_hello.evaluators import count_failed_tools, total_input_tokens
-    from temporal_agent_kit import (
-        AgentEvents,
-        AgentTurn,
-        EvalSuiteResult,
-        EvaluatorInput,
-        EvaluatorResult,
-        agent,
-    )
+    from temporal_agent_kit import agent
     from temporal_agent_kit.agent_client import AgentClient
     from temporal_agent_kit.agent_protocol import (
         AgentConfig,
@@ -49,11 +42,18 @@ with workflow.unsafe.imports_passed_through():
         TurnStarted,
     )
     from temporal_agent_kit.ai_sdks.openai_agents import OpenAIAgentsPlugin
-    from temporal_agent_kit.plugin import AgentKitPlugin
-    from temporal_agent_kit.trajectory_activities import (
+    from temporal_agent_kit.evals import (
+        AgentEvents,
+        AgentTurn,
+        EvalSuiteResult,
+        EvaluatorInput,
+        EvaluatorResult,
+    )
+    from temporal_agent_kit.evals.trajectory_activities import (
         CAPTURE_TRAJECTORY_ACTIVITY,
         CapturedTrajectory,
     )
+    from temporal_agent_kit.plugin import AgentKitPlugin
     from temporal_agent_kit.utils.large_payload import LocalFileStorageDriver
     from tests.conformance.script import (
         ModelStep,

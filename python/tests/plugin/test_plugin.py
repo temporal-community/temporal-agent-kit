@@ -23,9 +23,9 @@ from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
-from temporal_agent_kit.evaluators import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.plugin import AgentKitPlugin
-from temporal_agent_kit.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_STORAGE,
     local_payload_storage,

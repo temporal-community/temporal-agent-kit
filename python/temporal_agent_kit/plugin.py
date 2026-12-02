@@ -62,13 +62,13 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
-from temporal_agent_kit.evaluators import _EVALUATOR_ATTR
-from temporal_agent_kit.trajectory_activities import TrajectoryActivities
+from temporal_agent_kit.evals.evaluators import _EVALUATOR_ATTR
+from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
     from temporal_agent_kit.code_mode.activity_fs import AnyFileSystem
-    from temporal_agent_kit.evaluators import Evaluator
+    from temporal_agent_kit.evals.evaluators import Evaluator
 
 
 def _activity_name(fn: Callable[..., Any]) -> str | None:

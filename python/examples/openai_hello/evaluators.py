@@ -11,8 +11,9 @@ with workflow.unsafe.imports_passed_through():
     from examples.openai_hello.workflow import DEFAULT_MODEL
     from openai import AsyncOpenAI
     from pydantic import BaseModel, Field
-    from temporal_agent_kit import EvaluatorInput, EvaluatorResult, agent
+    from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import ToolErrorEvent, ToolStartEvent
+    from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
 
 _REPLY_WORD_LIMIT = 40
 

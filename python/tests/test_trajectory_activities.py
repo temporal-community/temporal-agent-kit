@@ -5,7 +5,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from temporal_agent_kit import AgentEvents, EvaluatorInput, trajectory_activities
 from temporal_agent_kit.agent_client import AgentClient
 from temporal_agent_kit.agent_protocol import (
     AgentConfig,
@@ -17,12 +16,12 @@ from temporal_agent_kit.agent_protocol import (
     TurnEnded,
     TurnStarted,
 )
-from temporal_agent_kit.subagent_activities import SubagentActivities
-from temporal_agent_kit.trajectory_activities import (
-    AgentTurn,
+from temporal_agent_kit.evals import AgentEvents, AgentTurn, EvaluatorInput, trajectory_activities
+from temporal_agent_kit.evals.trajectory_activities import (
     CapturedTrajectory,
     TrajectoryActivities,
 )
+from temporal_agent_kit.subagent_activities import SubagentActivities
 from temporalio import activity, workflow
 from temporalio.client import WorkflowFailureError, WorkflowHandle
 from temporalio.common import RetryPolicy

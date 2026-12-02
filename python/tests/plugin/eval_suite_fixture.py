@@ -1,6 +1,7 @@
 """An eval suite imported by the Workflow sandbox during integration tests."""
 
-from temporal_agent_kit import EvaluatorInput, EvaluatorResult, agent
+from temporal_agent_kit import agent
+from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.agent_protocol import MessageHandlerEnd, ToolErrorEvent
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError

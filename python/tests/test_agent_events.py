@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from temporal_agent_kit import AgentEvents
 from temporal_agent_kit.agent_protocol import (
     AgentClosed,
     AgentEvent,
@@ -20,6 +19,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolErrorEvent,
     TurnStarted,
 )
+from temporal_agent_kit.evals import AgentEvents
 
 ROOT = "a1b2c3"
 CHILD = "a1b2c3-d4e5f6"

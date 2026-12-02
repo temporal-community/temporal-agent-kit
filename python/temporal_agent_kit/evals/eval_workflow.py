@@ -16,15 +16,15 @@ from temporalio.exceptions import (
     is_cancelled_exception,
 )
 
-from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import AgentEvent
-from temporal_agent_kit.evaluators import (
+from temporal_agent_kit.evals.agent_events import AgentEvents
+from temporal_agent_kit.evals.evaluators import (
     _EVALUATOR_ATTR,
     Evaluator,
     EvaluatorInput,
     EvaluatorResult,
 )
-from temporal_agent_kit.trajectory_activities import AgentTurn, TrajectoryActivities
+from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
 
 __all__ = ["EvalSuiteResult", "eval_suite_defn"]
 

@@ -14,8 +14,8 @@ from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
-from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import AgentEvent
+from temporal_agent_kit.evals.agent_events import AgentEvents
 
 __all__ = ["EvaluatorInput", "EvaluatorResult", "activity_evaluator_defn", "evaluator_defn"]
 

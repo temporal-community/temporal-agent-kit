@@ -10,7 +10,6 @@ from temporalio.client import Client
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
 from temporalio.exceptions import ApplicationError
 
-from temporal_agent_kit.agent_events import AgentEvents
 from temporal_agent_kit.agent_protocol import (
     AGENT_STATUS_QUERY,
     AgentEvent,
@@ -19,6 +18,7 @@ from temporal_agent_kit.agent_protocol import (
     TurnEnded,
     TurnStarted,
 )
+from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.stream_merge import merge_stream, select_replay
 from temporal_agent_kit.stream_merge.cursor import Cursor
 

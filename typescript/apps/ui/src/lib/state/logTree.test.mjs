@@ -201,6 +201,29 @@ describe("logLines", () => {
     assert.equal(lines.filter((line) => line.kind === "step" && line.step.kind === "subagent" && line.depth === 1).length, 2);
   });
 
+  /* Settled subagents folded with the filter off and opened with it on, so the same run read
+     differently depending on a filter; their routine calls are what folds. */
+  it("opens a subagent the same with or without a filter, folds its routine calls, and keeps the reader's fold", () => {
+    const child = (data) => ({ frame: data, workflowId: "wf-a", role: "subagent", parentTurnNumber: 1, label: "wf-a" });
+    const parent = (data) => ({ frame: data, workflowId: "wf-root", role: "parent" });
+    const rows = buildReplayLog([
+      parent(frame("subagent_started", { type: "subagent_started", ...meta(1, 0), subagent_id: "s1", agent_key: "scout", workflow_id: "wf-a" })),
+      ...call(tool("t1", "fetch_fare_rules"), 1).map(child),
+      parent(frame("subagent_stopped", { type: "subagent_stopped", ...meta(1, 5), subagent_id: "s1", agent_key: "scout", workflow_id: "wf-a" }))
+    ]).rows;
+    const head = (lines) => lines.find((line) => line.kind === "step" && line.step.kind === "subagent");
+    const inner = (lines) => lines.find((line) => line.kind === "step" && line.step.kind === "tool");
+    for (const filtering of [false, true]) {
+      const lines = logLines(rows, {}, filtering);
+      assert.equal(head(lines).collapsed, false, `subagent open, filtering=${filtering}`);
+    }
+    assert.equal(inner(logLines(rows)).collapsed, true, "its routine call still folds");
+    const folded = head(logLines(rows)).step.id;
+    for (const filtering of [false, true]) {
+      assert.equal(head(logLines(rows, { [folded]: true }, filtering)).collapsed, true, `the reader's fold wins, filtering=${filtering}`);
+    }
+  });
+
   it("chatStepTree groups parallel model interactions and subagents recursively", () => {
     const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
     const rows = buildReplayLog([

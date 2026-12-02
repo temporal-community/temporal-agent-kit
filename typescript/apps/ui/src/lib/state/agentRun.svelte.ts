@@ -2803,8 +2803,11 @@ export class AgentRunController {
     this.following = true;
   }
 
+  /* Turning the filter resets the subagents a reader opened or closed by hand, so every one takes
+     the filter's rule at once; kept, they read as the filter doing nothing to them. */
   setGraphFocus(focus: boolean): void {
     this.graphFocus = focus;
+    this.graphExpandedSubagents = {};
     writeOperatorPrefs({ graphFocus: focus });
   }
 

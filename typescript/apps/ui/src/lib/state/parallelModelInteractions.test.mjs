@@ -316,11 +316,19 @@ describe("parallel model interactions", () => {
     assert.ok(byId(full, "wf-done::mi:mi-sub-done"), "finished subagent expands when focus mode is off");
 
     const compactDefault = buildAgentTreeGraph([parent, doneChild, liveChild], {
-      focus: false,
+      focus: true,
       compactSubagents: true
     });
     assert.equal(byId(compactDefault, "wf-done::mi:mi-sub-done"), undefined, "compactSubagents keeps settled child as a compact card");
     assert.ok(byId(compactDefault, "wf-live::mi:mi-sub-live"), "compactSubagents auto-expands active direct child inline");
+
+    /* Compact mode ignored the filter: off, finished subagents still stayed shut. */
+    const compactUnfiltered = buildAgentTreeGraph([parent, doneChild, liveChild], {
+      focus: false,
+      compactSubagents: true
+    });
+    assert.ok(byId(compactUnfiltered, "wf-done::mi:mi-sub-done"), "filter off opens a settled child in compact mode too");
+    assert.ok(byId(compactUnfiltered, "wf-live::mi:mi-sub-live"));
 
     const toggled = buildAgentTreeGraph([parent, doneChild, liveChild], {
       focus: false,

@@ -4103,10 +4103,11 @@ function treeGraph(
       agent.role === "subagent" &&
       (Boolean(agent.stopped) || graph.status === "idle" || graph.status === "replied") &&
       childGraphs.every((child) => child.status === "idle" || child.status === "replied");
-    /* In compact one-level mode, active (non-settled) direct children auto-expand
-       inline while settled children collapse into compact cards; any subagent can
-       be toggled open/closed inline via expandedSubagents, and deeper descendants
-       default to collapsed so the canvas never explodes into Russian-doll boxes. */
+    /* The finished-calls filter decides the default. On, settled children collapse into
+       compact cards while active ones stay open, and in compact one-level mode deeper
+       descendants collapse too, so the canvas never explodes into Russian-doll boxes.
+       Off, nothing collapses: the reader asked to see everything. Either way a subagent
+       the reader opened or closed inline (expandedSubagents) keeps that choice. */
     const boundaryId = scopedId(agent.workflowId, "agent-runtime");
     const summaryCounts = folds.get(agent)!.summaryCounts(childGraphs.length);
     const scopedWithCounts: AgentGraph = summaryCounts
@@ -4125,9 +4126,7 @@ function treeGraph(
       agent.role === "subagent" &&
       (expandOverride !== undefined
         ? !expandOverride
-        : options.compactSubagents
-          ? settled || depth > 1
-          : (Boolean(options.focus) || scopedRoot != null) && settled);
+        : Boolean(options.focus) && (settled || (Boolean(options.compactSubagents) && depth > 1)));
     if (collapseChild) {
       const boundary = scopedWithCounts.nodes.find((item) => item.type === "agentWorkflow");
       if (boundary) {

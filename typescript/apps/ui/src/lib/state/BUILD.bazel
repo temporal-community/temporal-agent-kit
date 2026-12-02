@@ -518,6 +518,15 @@ vitest_test(
 )
 
 vitest_test(
+    name = "graphFocusReset_test",
+    src = "graphFocusReset.test.mjs",
+    deps = [
+        ":agentRun.svelte",
+        "//typescript/apps/ui/tests/support:controllerHarness",
+    ],
+)
+
+vitest_test(
     name = "favicon_test",
     src = "favicon.test.mjs",
     deps = [

@@ -381,8 +381,10 @@ const strongest = (signals: Iterable<LogSignal | null>): LogSignal | null => {
 
 /**
  * The tree drawn as lines. A head folds when the reader folds it, or, by default, when nothing
- * under it is signal: its routine events are one click away instead of a screen long. `expandAll`
- * overrides the default (a search or a filter must show what it matched) but not the reader.
+ * under it is signal: its routine events are one click away instead of a screen long. A parallel
+ * group or a subagent is never folded by default, filter or not, so its work reads the same either
+ * way. `expandAll` overrides the default (a search or a filter must show what it matched) but not
+ * the reader.
  */
 export function logLines(
   rows: readonly ReplayLogRow[],
@@ -410,7 +412,10 @@ export function logLines(
       .sort((a, b) => a.ordinal - b.ordinal)
       .flatMap((item) => (item.row ? [rowLine(item.row, depth + 1, true)] : visit(item.node!, depth + 1, true)));
     const signal = strongest(under.map((line) => line.signal));
-    const folded = collapsed[step.id] ?? (node.synthetic ? false : !expandAll && signal == null);
+    /* A group or a subagent holds whole steps, not one call's events, so it opens whatever the
+       filter: the routine-call fold is for the calls inside it. */
+    const container = node.synthetic || step.kind === "subagent";
+    const folded = collapsed[step.id] ?? (container ? false : !expandAll && signal == null);
     const head: LogLine = {
       kind: "step",
       id: `step-${step.id}`,

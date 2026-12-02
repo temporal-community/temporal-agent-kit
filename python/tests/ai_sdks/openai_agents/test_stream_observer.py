@@ -32,8 +32,8 @@ from openai.types.responses.response_usage import (
     ResponseUsage,
 )
 
-from temporal_agent_harness.ai_sdks import openai_agents_harness as h
-from temporal_agent_harness.harness.agent_protocol import (
+from temporal_agent_kit.ai_sdks.openai_agents import _kit as h
+from temporal_agent_kit.agent_protocol import (
     AgentEventType,
     ModelInteractionEnded,
     ModelInteractionStarted,
@@ -42,8 +42,8 @@ from temporal_agent_harness.harness.agent_protocol import (
     ThoughtSummaryDelta,
     ToolRequested,
 )
-from temporal_agent_harness.harness.agent_workflow import AgentWorkflowRunner
-from temporal_agent_harness.harness.stream_context import TurnStreamContext
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 
 class _FakePublisher:
@@ -115,11 +115,12 @@ def _args_delta(item_id: str, delta: str) -> ResponseFunctionCallArgumentsDeltaE
     )
 
 
-def _args_done(item_id: str, name: str, arguments: str) -> ResponseFunctionCallArgumentsDoneEvent:
+def _args_done(item_id: str, arguments: str) -> ResponseFunctionCallArgumentsDoneEvent:
+    # No ``name``: the real SDK event has no such field, and model_construct would
+    # happily accept one and hide code that depends on it.
     return ResponseFunctionCallArgumentsDoneEvent.model_construct(
         type="response.function_call_arguments.done",
         item_id=item_id,
-        name=name,
         arguments=arguments,
     )
 
@@ -157,7 +158,7 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
         _fn_call_added("fc_item_1", "call_XYZ", "lookup"),
         _args_delta("fc_item_1", '{"q":'),
         _args_delta("fc_item_1", ' "cats"}'),
-        _args_done("fc_item_1", "lookup", '{"q": "cats"}'),
+        _args_done("fc_item_1", '{"q": "cats"}'),
         _completed(),
     ]
 
@@ -173,6 +174,17 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     starts = [e for e in published if isinstance(e, ModelInteractionStarted)]
     ends = [e for e in published if isinstance(e, ModelInteractionEnded)]
     assert len(starts) == 1 and len(ends) == 1
+
+    model_events = (
+        ModelInteractionStarted,
+        ModelInteractionEnded,
+        ReplyDelta,
+        ThoughtSummaryDelta,
+        TextAnnotationDelta,
+        ToolRequested,
+    )
+    ids = {e.model_interaction_id for e in published if isinstance(e, model_events)}
+    assert ids == {starts[0].model_interaction_id} and starts[0].model_interaction_id
 
     # Reply text streamed through verbatim, in order.
     replies = [e for e in published if isinstance(e, ReplyDelta)]
@@ -213,7 +225,7 @@ async def test_tool_requested_falls_back_to_buffer_when_done_args_empty(
         _fn_call_added("fc_item_9", "call_BUF", "search"),
         _args_delta("fc_item_9", '{"n": '),
         _args_delta("fc_item_9", "42}"),
-        _args_done("fc_item_9", "search", ""),  # done event carries no arguments
+        _args_done("fc_item_9", ""),  # done event carries no arguments
         _completed(),
     ]
     await _drive(events, ctx)
@@ -222,6 +234,27 @@ async def test_tool_requested_falls_back_to_buffer_when_done_args_empty(
     assert len(requested) == 1
     assert requested[0].tool_id == "call_BUF"
     assert requested[0].tool_input == {"n": 42}
+
+
+@pytest.mark.asyncio
+async def test_tool_requested_degrades_when_output_item_added_missed(
+    fake_publisher: _FakePublisher,
+):
+    # No output_item.added for this call, and the done event has no ``name`` field
+    # (as in the real SDK): still publish the request, keyed by the item id.
+    ctx = TurnStreamContext(turn_id="t-5", turn_number=1, agent_id="agent-abc")
+    events = [
+        _args_delta("fc_orphan", '{"x": 1}'),
+        _args_done("fc_orphan", '{"x": 1}'),
+        _completed(),
+    ]
+    await _drive(events, ctx)
+
+    requested = [e for e in fake_publisher.events if isinstance(e, ToolRequested)]
+    assert len(requested) == 1
+    assert requested[0].tool_id == "fc_orphan"
+    assert requested[0].tool_name == "<unnamed tool fc_orphan>"
+    assert requested[0].tool_input == {"x": 1}
 
 
 @pytest.mark.asyncio
@@ -270,9 +303,9 @@ async def test_factory_threads_batch_interval_to_the_publisher(
     # silently do nothing on the harness path (each flush is one Signal, so this is the
     # knob that trades UI snappiness for workflow-history volume).
     ctx = TurnStreamContext(turn_id="t-5", turn_number=1, agent_id="agent-abc")
-    token = h._HarnessStreamToken(context=ctx, model="gpt-5.1")
+    token = h._KitStreamToken(context=ctx, model="gpt-5.1")
 
-    observer = h.harness_observer_factory(
+    observer = h.kit_observer_factory(
         token.model_dump(mode="json"), batch_interval=timedelta(milliseconds=750)
     )
     async with observer:
@@ -288,9 +321,9 @@ async def test_factory_without_interval_defers_to_the_harness_default(
     # Called by hand (no cadence): pass None through, so publisher_from_activity applies
     # DEFAULT_PUBLISH_BATCH_INTERVAL rather than the observer duplicating that value.
     ctx = TurnStreamContext(turn_id="t-6", turn_number=1, agent_id="agent-abc")
-    token = h._HarnessStreamToken(context=ctx, model="gpt-5.1")
+    token = h._KitStreamToken(context=ctx, model="gpt-5.1")
 
-    async with h.harness_observer_factory(token):
+    async with h.kit_observer_factory(token):
         pass
 
     assert fake_publisher.opened_with == [{"batch_interval": None}]

@@ -18,9 +18,8 @@ Env vars:
     TASK_QUEUE_PREFIX            put in front of the default queue's name, if set
 
 This worker hosts the three Monty agents (MontyDynamicAgent + the two conversational
-agents) — not the session manager. The packaged session manager is hosted by
-`temporal-agent-harness session-manager`; because it launches agents by registered name,
-it dispatches these agents to this queue without this worker hosting it.
+agents). The packaged server (`temporal-agent-kit serve`) starts agents by workflow type
+on their registered queues, so it dispatches these agents to this queue without hosting them.
 """
 
 from __future__ import annotations
@@ -35,9 +34,9 @@ from temporalio.client import Client
 from temporalio.envconfig import ClientConfig
 from temporalio.worker import Worker
 
-from temporal_agent_harness.plugin import AgentHarnessPlugin
-from temporal_agent_harness.ai_sdks.google_genai_plugin import GoogleGenAIPlugin
-from temporal_agent_harness.utils.task_queue import task_queue_name
+from temporal_agent_kit.plugin import AgentKitPlugin
+from temporal_agent_kit.ai_sdks.google_genai_plugin import GoogleGenAIPlugin
+from temporal_agent_kit.utils.task_queue import task_queue_name
 
 from examples.monty import activities
 from examples.monty.conversational_subagent_workflow import MontyChatSubagentWorkflow
@@ -69,9 +68,9 @@ async def main() -> None:
     if not api_key:
         sys.exit("error: GEMINI_API_KEY env var not set")
 
-    # Two plugins, harness LAST so the Gemini plugin's payload converter wins:
+    # Two plugins, AgentKitPlugin LAST so the Gemini plugin's payload converter wins:
     #   * GoogleGenAIPlugin  — the Gemini interactions activity.
-    #   * AgentHarnessPlugin — everything the harness itself needs on this worker: the
+    #   * AgentKitPlugin — everything Agent Kit itself needs on this worker: the
     #     large-payload offload converter (every process reading a payload must use the SAME
     #     converter, which is exactly what adding this plugin everywhere guarantees), the
     #     subagent-turn activity (drives the script-runner child for MontyChatSubagentAgent),
@@ -82,15 +81,14 @@ async def main() -> None:
         **connect_config,
         plugins=[
             GoogleGenAIPlugin(GeminiClient(api_key=api_key)),
-            AgentHarnessPlugin(tools=activities.ALL_TOOLS),
+            AgentKitPlugin(tools=activities.ALL_TOOLS),
         ],
     )
 
     # All three Monty agents run here: the script-only MontyDynamicAgent, the inline
     # conversational MontyChatAgent, and the subagent-driven MontyChatSubagentAgent (which
     # drives MontyDynamicAgent as a subagent — so the child runs on this same queue). The
-    # session manager is hosted by its own worker, not here; it dispatches these agents
-    # to this queue by name.
+    # packaged server starts these agents on this queue by workflow type.
     #
     # No `activities=` at all: a client plugin is applied to the workers built from that
     # client, so both plugins register their own activities here.

@@ -115,7 +115,7 @@
   import PendingCard from "./PendingCard.svelte";
   import type { ClientToolStatus } from "$lib/state/clientToolProvider";
   import ReplyStatus from "./ReplyStatus.svelte";
-  import { singleStringField } from "@temporalio/agent-harness-client";
+  import { singleStringField } from "@temporalio/agent-kit-client";
   type MessageTargetRole = "parent" | "subagent";
   /**
    * One agent a message can be addressed to, with its OWN discovered handler surface.
@@ -3339,6 +3339,12 @@
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+
+  /* With no queue drawn the stack is 0px tall, and the banners' 1px live region overflows it:
+     a scroller with nothing focusable inside, which Chrome gives a Tab stop of its own. */
+  .pending-stack:not(:has(:global(.queue))) {
+    overflow-y: hidden;
   }
 
   .reject-reason {

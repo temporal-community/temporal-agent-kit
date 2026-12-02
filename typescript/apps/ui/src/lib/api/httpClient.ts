@@ -3,6 +3,7 @@ import type {
   CallbackResultResponse,
   AgentInterfaceFunction,
   AgentStatusResponse,
+  AgentRegistration,
   AgentRegistryResponse,
   AgentSseFrame,
   ChatRequest,
@@ -12,7 +13,9 @@ import type {
   FileViewRequest,
   OKFGraph,
   OKFGraphRequest,
+  RegisterAgentsResponse,
   Session,
+  SessionsPage,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -140,8 +143,38 @@ export class HttpAgentApi implements AgentApi {
     return json<AgentRegistryResponse>(apiPath("agents"));
   }
 
-  async listSessions(): Promise<Session[]> {
-    return json<Session[]>(apiPath("sessions"));
+  async registerAgents(agents: AgentRegistration[]): Promise<RegisterAgentsResponse> {
+    return json<RegisterAgentsResponse>(apiPath("agents"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agents })
+    });
+  }
+
+  async agentRegistration(key: string): Promise<AgentRegistration> {
+    return json<AgentRegistration>(apiPath(`agents/${encodeURIComponent(key)}/registration`));
+  }
+
+  async retireAgent(key: string): Promise<void> {
+    await json<{ ok: boolean }>(apiPath(`agents/${encodeURIComponent(key)}/retire`), { method: "POST" });
+  }
+
+  async deleteAgent(key: string): Promise<void> {
+    await json<{ ok: boolean }>(apiPath(`agents/${encodeURIComponent(key)}`), { method: "DELETE" });
+  }
+
+  async listSessions(pageToken?: string): Promise<SessionsPage> {
+    const query = pageToken ? `?${new URLSearchParams({ page_token: pageToken })}` : "";
+    return json<SessionsPage>(apiPath(`sessions${query}`));
+  }
+
+  async getSession(sessionId: WorkflowId): Promise<Session | null> {
+    try {
+      return await json<Session>(apiPath(`sessions/${encodeURIComponent(sessionId)}`));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   async createSession(

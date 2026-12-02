@@ -311,9 +311,24 @@ export const messagePayload = z
   )
   .default({});
 
+/**
+ * Who sent a message, as the caller that delivered it identifies them: `platform` names the
+ * system `id` belongs to (`"slack"`, `"teams"`, ...), and `id` is that platform's user id.
+ * Agent Kit does not authenticate it; it is as trustworthy as whoever may send
+ * `send_agent_message` to the agent.
+ */
+export const MessageSenderSchema = z.object({
+  platform: z.string(),
+  id: z.string(),
+});
+export type MessageSender = z.output<typeof MessageSenderSchema>;
+
+// `sender` rides beside `payload`, never inside it, so it is not part of any handler's input
+// schema and a model cannot choose it. Handlers read it from `MessageContext`.
 export const AgentMessageSchema = z.object({
   type: z.string(),
   payload: messagePayload,
+  sender: MessageSenderSchema.nullish().transform((v) => v ?? null),
 });
 export type AgentMessage = z.output<typeof AgentMessageSchema>;
 
@@ -325,7 +340,7 @@ export type AgentMessage = z.output<typeof AgentMessageSchema>;
  * handler name for an empty payload, and otherwise the handler name with the payload's fields as
  * `key=repr`, sorted by key — Python's `repr`, so both SDKs title a session alike.
  */
-export function titleFromMessage(message: AgentMessage): string {
+export function titleFromMessage(message: Pick<AgentMessage, "type" | "payload">): string {
   const entries = Object.entries(message.payload).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   let title: string;
   if (entries.length === 0) title = message.type;
@@ -372,6 +387,8 @@ export interface MessageContext {
   turn_id: string;
   turn_number: number;
   message_id: string;
+  /** Who sent this message, or `null` when the caller did not say. */
+  sender: MessageSender | null;
 }
 
 export interface AgentMessageReply {

@@ -517,6 +517,7 @@ export class AgentWorkflowRunner {
           turn_id,
           turn_number,
           message_id: admitted.message_id,
+          sender: admitted.message.sender,
         };
         const result = await impls[admitted.message.type]!(input, ctx);
         const output = decl.output.safeParse(result);

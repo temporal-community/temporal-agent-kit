@@ -281,10 +281,10 @@ func (d *Driver) Start(ctx workflow.Context, req protocol.Request) (router.Start
 	c := d.client()
 	switch {
 	case req.Message != nil:
-		return d.startMessage(ctx, c, req.SessionID, req.Message)
+		return d.startMessage(ctx, c, req.SessionID, req.Sender, req.Message)
 
 	case req.Call != nil:
-		return startHandler(ctx, c, req.SessionID, req.Call.Name, req.Call.Payload)
+		return startHandler(ctx, c, req.SessionID, req.Sender, req.Call.Name, req.Call.Payload)
 
 	case req.OpenForm != nil:
 		handlers, err := queryHandlers(ctx, c, req.SessionID)
@@ -304,7 +304,7 @@ func (d *Driver) Start(ctx workflow.Context, req protocol.Request) (router.Start
 
 // startMessage reads a chat message: plain text goes to "ask", "/help" returns the
 // guide, and "/name args" calls that handler.
-func (d *Driver) startMessage(ctx workflow.Context, c workflow.NexusClient, sessionID string, m *protocol.Message) (router.Start, error) {
+func (d *Driver) startMessage(ctx workflow.Context, c workflow.NexusClient, sessionID string, sender *protocol.Sender, m *protocol.Message) (router.Start, error) {
 	if m.RequiresExistingSession {
 		// Deliver a message without a mention only to an existing session.
 		var statusOut harnessgen.AgentStatusOutput
@@ -326,11 +326,11 @@ func (d *Driver) startMessage(ctx workflow.Context, c workflow.NexusClient, sess
 		return router.Start{Events: []protocol.Event{{Guide: &protocol.Guide{Handlers: handlers}}}}, nil
 
 	case intentHandler:
-		return handlerFromText(ctx, c, sessionID, in.Handler, in.Args)
+		return handlerFromText(ctx, c, sessionID, sender, in.Handler, in.Args)
 	}
 
 	payload, _ := json.Marshal(map[string]string{"text": in.Text})
-	result, err := startHandler(ctx, c, sessionID, "ask", string(payload))
+	result, err := startHandler(ctx, c, sessionID, sender, "ask", string(payload))
 	if err != nil {
 		return result, err
 	}
@@ -346,7 +346,7 @@ func (d *Driver) startMessage(ctx workflow.Context, c workflow.NexusClient, sess
 }
 
 // handlerFromText parses arguments and returns field errors for invalid input.
-func handlerFromText(ctx workflow.Context, c workflow.NexusClient, sessionID, name, args string) (router.Start, error) {
+func handlerFromText(ctx workflow.Context, c workflow.NexusClient, sessionID string, sender *protocol.Sender, name, args string) (router.Start, error) {
 	handlers, err := queryHandlers(ctx, c, sessionID)
 	if err != nil {
 		return reply(noSessionReply), nil
@@ -367,7 +367,7 @@ func handlerFromText(ctx workflow.Context, c workflow.NexusClient, sessionID, na
 	if err != nil {
 		return router.Start{}, err
 	}
-	return startHandler(ctx, c, sessionID, name, string(body))
+	return startHandler(ctx, c, sessionID, sender, name, string(body))
 }
 
 func unknownHandlerReply(name string, handlers []protocol.Handler) string {
@@ -416,8 +416,9 @@ func queryHandlers(ctx workflow.Context, c workflow.NexusClient, sessionID strin
 }
 
 // startHandler sends one message to a handler and returns the handle of its turn.
-// payload is the handler's input as a JSON object.
-func startHandler(ctx workflow.Context, c workflow.NexusClient, sessionID, msgType, payload string) (router.Start, error) {
+// payload is the handler's input as a JSON object. sender, when set, goes to the agent
+// beside the payload, so the model never sees or chooses it.
+func startHandler(ctx workflow.Context, c workflow.NexusClient, sessionID string, sender *protocol.Sender, msgType, payload string) (router.Start, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &members); err != nil {
 		return router.Start{}, fmt.Errorf("handler payload is not a JSON object: %w", err)
@@ -428,6 +429,7 @@ func startHandler(ctx workflow.Context, c workflow.NexusClient, sessionID, msgTy
 			SessionID: sessionID,
 			MsgType:   msgType,
 			Payload:   harnessgen.SendAgentMessageInputPayload{AdditionalProperties: members},
+			Sender:    nexusSender(sender),
 		},
 		workflow.NexusOperationOptions{ScheduleToCloseTimeout: 60 * time.Second},
 	).Get(ctx, &sendOut); err != nil {
@@ -446,6 +448,13 @@ func startHandler(ctx workflow.Context, c workflow.NexusClient, sessionID, msgTy
 		return router.Start{}, err
 	}
 	return router.Start{Events: []protocol.Event{{TurnStarted: true}}, Handle: handle}, nil
+}
+
+func nexusSender(s *protocol.Sender) *harnessgen.MessageSender {
+	if s == nil {
+		return nil
+	}
+	return &harnessgen.MessageSender{Platform: s.Platform, ID: s.ID}
 }
 
 // resolveApproval sends the decision and returns it as an event, so the outbound

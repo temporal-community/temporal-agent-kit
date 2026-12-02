@@ -217,8 +217,21 @@ func (s *webhookServer) signalIncomingMessage(ctx context.Context, ev *slackeven
 		RequiresExistingSession: !mentioned,
 		FirstContact:            firstContact,
 	}}
+	// A message from an allowed bot has no human sender.
+	if ev.BotID == "" {
+		req.Sender = slackSender(ev.User)
+	}
 	addr := slack.Address{SessionID: sessionID, Channel: ev.Channel, ThreadTS: threadRoot, UserID: ev.User}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, sessionID, ev.TimeStamp), req, addr)
+}
+
+// slackSender returns the sender of a Slack request, or nil without a user ID. Call it
+// only with a user ID read from a request whose signature ServeHTTP has verified.
+func slackSender(userID string) *protocol.Sender {
+	if userID == "" {
+		return nil
+	}
+	return &protocol.Sender{Platform: "slack", ID: userID}
 }
 
 func (s *webhookServer) startWorkflow(ctx context.Context, wfID string, req protocol.Request, addr slack.Address) {
@@ -318,7 +331,7 @@ func (s *webhookServer) handleApprovalClick(ctx context.Context, payload slackap
 		Approved: val.Approved,
 		Remember: val.Remember,
 		Reason:   reason,
-	}}
+	}, Sender: slackSender(payload.User.ID)}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, val.SessionID, "approval-"+val.ToolID), req, sessionAddress(val.SessionID))
 }
 
@@ -376,7 +389,11 @@ func (s *webhookServer) handleFormClick(ctx context.Context, payload slackapi.In
 	}
 	addr.UserID = payload.User.ID
 	addr.TriggerID = payload.TriggerID
-	req := protocol.Request{SessionID: val.SessionID, OpenForm: &protocol.FormRequest{Handler: val.Handler}}
+	req := protocol.Request{
+		SessionID: val.SessionID,
+		OpenForm:  &protocol.FormRequest{Handler: val.Handler},
+		Sender:    slackSender(payload.User.ID),
+	}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, val.SessionID, "form-"+payload.TriggerID), req, addr)
 }
 
@@ -402,7 +419,11 @@ func (s *webhookServer) handleFormSubmission(w http.ResponseWriter, ctx context.
 	addr := sessionAddress(meta.SessionID)
 	addr.ThreadTS = meta.ThreadID
 	addr.UserID = payload.User.ID
-	req := protocol.Request{SessionID: meta.SessionID, Call: &protocol.HandlerCall{Name: meta.Handler, Payload: body}}
+	req := protocol.Request{
+		SessionID: meta.SessionID,
+		Call:      &protocol.HandlerCall{Name: meta.Handler, Payload: body},
+		Sender:    slackSender(payload.User.ID),
+	}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, meta.SessionID, "call-"+payload.View.ID), req, addr)
 	w.WriteHeader(http.StatusOK)
 }

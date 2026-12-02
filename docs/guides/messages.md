@@ -97,6 +97,30 @@ async def user_text(self, msg: UserText, ctx: agent.Injected[MessageContext]) ->
         return await self._prompt(msg.text)
 ```
 
+#### Who sent the message
+
+A caller can say who a message is from by setting `sender` beside the payload:
+`AgentClient.submit_message(..., sender=MessageSender(platform="slack", id="U123"))`,
+or `sender` on the Nexus `sendAgentMessage` input. The Slack and Linear connectors
+set it from the platform's verified user. It never enters the payload, so it is
+not in any handler's schema and the model cannot set it.
+
+The handler reads it as `ctx.sender`. A tool the model calls during the turn
+reads the same context with `agent.current_message_context()`:
+
+```python
+@agent.tool_defn()
+async def file_ticket(summary: str) -> str:
+    ctx = agent.current_message_context()
+    requester = ctx.sender.id if ctx and ctx.sender else "unknown"
+    ...
+```
+
+`sender` is `None` when the caller did not set it. Agent Kit does not check it:
+it is as trustworthy as whoever may send messages to the agent's workflow. The
+context is available only in workflow code. An activity sees `None`, so pass
+what it needs as an argument.
+
 ### Discovery
 
 The `agent_interface` query returns **every** handler — name, docstring, the

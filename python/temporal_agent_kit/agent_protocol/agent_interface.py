@@ -644,6 +644,25 @@ class ToolApprovalPolicy(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class MessageSender(BaseModel):
+    """Who sent a message, as the caller that delivered it identifies them.
+
+    ``platform`` names the system ``id`` belongs to (``"slack"``, ``"teams"``, ``"linear"``,
+    or any name a caller chooses), since a bare user id means nothing without it. ``id`` is
+    that platform's own user id, not a display name.
+
+    Agent Kit does not authenticate it: it is exactly as trustworthy as whoever may send
+    ``send_agent_message`` to the agent's workflow. A connector that verifies the platform's
+    request (the Slack connector checks Slack's request signature) sets it from that verified
+    request; an unauthenticated caller leaves it unset.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    platform: str
+    id: str
+
+
 class AgentMessage(BaseModel):
     """The payload of the ``send_agent_message`` update — a tool-call envelope.
 
@@ -671,10 +690,17 @@ class AgentMessage(BaseModel):
 
     It is carried on the envelope itself — the ``send_agent_message`` update takes a bare
     :class:`AgentMessage`, with no separate wrapper.
+
+    ``sender`` is who the message is from, when the caller knows: a chat connector sets it from
+    the platform's authenticated user. It rides beside ``payload``, never inside it, so it
+    never appears in a handler's input schema and a model cannot choose it. The handler reads
+    it from :class:`MessageContext`, and a tool from
+    :func:`~temporal_agent_kit.agent.current_message_context`.
     """
 
     type: str
     payload: dict[str, Any] = Field(default_factory=dict)
+    sender: MessageSender | None = None
 
 
 def title_from_message(message: AgentMessage) -> str:
@@ -915,12 +941,17 @@ class MessageContext(BaseModel):
     from ``send_agent_message`` — so a handler can correlate its own work with the event
     stream without reaching into the runner. When a turn is shared, ``message_id`` is the one
     that distinguishes THIS handler's events from a concurrent participant's.
+
+    ``sender`` is the envelope's :attr:`AgentMessage.sender`: who sent this message, or
+    ``None`` when the caller did not say. Tools the handler runs read the same context through
+    :func:`~temporal_agent_kit.agent.current_message_context`.
     """
 
     joined_turn: bool
     turn_id: str
     turn_number: int
     message_id: str
+    sender: MessageSender | None = None
 
 
 # ---------------------------------------------------------------------------

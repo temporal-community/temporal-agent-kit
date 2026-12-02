@@ -176,10 +176,12 @@ func (s *webhookServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	address, _ := json.Marshal(linear.Address{
 		SessionID: sessionID, AgentSessionID: event.AgentSession.ID, OrganizationID: event.OrganizationID,
 	})
-	input := router.Input{
-		Request: protocol.Request{SessionID: sessionID, Message: &protocol.Message{Text: text, Sender: sender}},
-		Address: address,
+	req := protocol.Request{SessionID: sessionID, Message: &protocol.Message{Text: text, Sender: sender}}
+	// ServeHTTP verified the Linear signature, so the user ID in the body is Linear's.
+	if sender != "" {
+		req.Sender = &protocol.Sender{Platform: "linear", ID: sender}
 	}
+	input := router.Input{Request: req, Address: address}
 	s.startWorkflow(r.Context(), wfID, input)
 	w.WriteHeader(http.StatusOK)
 }

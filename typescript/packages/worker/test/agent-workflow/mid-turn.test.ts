@@ -8,6 +8,7 @@ import type { AgentEvent } from "@temporalio/agent-kit/agent-protocol";
 import { JoinedTurnError } from "../../src/agent-client.ts";
 import { assertMatch } from "../match.ts";
 import { collect, eventually, send, startEnv, type TestEnv } from "../support.ts";
+import { SEND_AGENT_MESSAGE_UPDATE } from "@temporalio/agent-kit/agent-protocol";
 import { agentClient, rejection, status, updateFailure } from "./helpers.ts";
 
 let env: TestEnv;
@@ -16,6 +17,24 @@ before(async () => {
 });
 after(async () => {
   await env.stop();
+});
+
+describe("message sender", () => {
+  const sendRaw = (h: WorkflowHandle, message: Record<string, unknown>) =>
+    h.executeUpdate(SEND_AGENT_MESSAGE_UPDATE, { args: [message] });
+
+  it("reaches the handler's context beside the payload, and is null when unset", async () => {
+    const h = await env.start("MidTurnProbeAgent");
+    await sendRaw(h, {
+      type: "steer",
+      payload: { text: "hi" },
+      sender: { platform: "slack", id: "U123" },
+    });
+    await sendRaw(h, { type: "steer", payload: { text: "anon" } });
+    const senders = () => h.query<unknown[]>("senders");
+    await eventually(async () => (await senders()).length === 2);
+    assert.deepStrictEqual(await senders(), [{ platform: "slack", id: "U123" }, null]);
+  });
 });
 
 describe("mid-turn admission", () => {

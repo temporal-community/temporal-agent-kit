@@ -11,18 +11,28 @@ type Request struct {
 	Call      *HandlerCall      `json:"call,omitempty"`
 	OpenForm  *FormRequest      `json:"openForm,omitempty"`
 	Approval  *ApprovalDecision `json:"approval,omitempty"`
-	// Sender is the user who made the request. An inbound driver sets it only from a
+	// Sender is who made the request, a person or a bot. An inbound driver sets it only from a
 	// platform request it has verified, and leaves it nil otherwise. The backend passes
 	// it to the agent beside the handler payload, never inside it.
 	Sender *Sender `json:"sender,omitempty"`
 }
 
-// Sender identifies a user on a chat platform.
+// Sender kinds. Kind is a string, not a closed set: treat an unknown kind as not a user.
+const (
+	// SenderKindUser is a person's account. An empty Kind means the same.
+	SenderKindUser = "user"
+	// SenderKindBot is a bot or app.
+	SenderKindBot = "bot"
+)
+
+// Sender identifies who sent a request on a chat platform: a person or a bot.
 type Sender struct {
 	// Platform names the system ID belongs to: "slack", "linear", ...
 	Platform string `json:"platform"`
-	// ID is the platform's own user ID.
+	// ID is the platform's own ID for the sender: a user ID, or a bot ID for a bot.
 	ID string `json:"id"`
+	// Kind says what ID identifies: SenderKindUser or SenderKindBot.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Message is a chat message from a user.

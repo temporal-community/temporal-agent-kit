@@ -102,8 +102,14 @@ async def user_text(self, msg: UserText, ctx: agent.Injected[MessageContext]) ->
 A caller can say who a message is from by setting `sender` beside the payload:
 `AgentClient.submit_message(..., sender=MessageSender(platform="slack", id="U123"))`,
 or `sender` on the Nexus `sendAgentMessage` input. The Slack and Linear connectors
-set it from the platform's verified user. It never enters the payload, so it is
+set it from the platform's verified request. It never enters the payload, so it is
 not in any handler's schema and the model cannot set it.
+
+`kind` says what `id` identifies: `"user"`, a person's account (the default), or
+`"bot"`, a bot or app. The Slack connector sends a message from an allowed bot as
+`kind="bot"` with the bot's `B…` ID. Check `kind` before treating the sender as a
+person. It is a plain string so a kind added later is not rejected; treat a kind
+you don't know as not a user.
 
 The handler reads it as `ctx.sender`. A tool the model calls during the turn
 reads the same context with `agent.current_message_context()`:
@@ -112,7 +118,8 @@ reads the same context with `agent.current_message_context()`:
 @agent.tool_defn()
 async def file_ticket(summary: str) -> str:
     ctx = agent.current_message_context()
-    requester = ctx.sender.id if ctx and ctx.sender else "unknown"
+    sender = ctx.sender if ctx else None
+    requester = sender.id if sender and sender.kind == "user" else None
     ...
 ```
 

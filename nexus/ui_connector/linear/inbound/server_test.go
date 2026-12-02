@@ -94,7 +94,7 @@ func TestCreatedEventStartsSessionWithPromptContext(t *testing.T) {
 	require.NotNil(t, input.Request.Message)
 	assert.Equal(t, event["promptContext"], input.Request.Message.Text)
 	assert.Equal(t, "user-1", input.Request.Message.Sender)
-	assert.Equal(t, &protocol.Sender{Platform: "linear", ID: "user-1"}, input.Request.Sender)
+	assert.Equal(t, &protocol.Sender{Platform: "linear", ID: "user-1", Kind: protocol.SenderKindUser}, input.Request.Sender)
 	assert.False(t, input.Request.Message.FirstContact)
 	var address linear.Address
 	require.NoError(t, json.Unmarshal(input.Address, &address))
@@ -137,7 +137,7 @@ func TestPromptedEventContinuesSessionWithNewMessage(t *testing.T) {
 	require.NotNil(t, input.Request.Message)
 	assert.Equal(t, "What about the tests?", input.Request.Message.Text)
 	assert.Equal(t, "user-2", input.Request.Message.Sender)
-	assert.Equal(t, &protocol.Sender{Platform: "linear", ID: "user-2"}, input.Request.Sender)
+	assert.Equal(t, &protocol.Sender{Platform: "linear", ID: "user-2", Kind: protocol.SenderKindUser}, input.Request.Sender)
 }
 
 func TestSessionAndWorkflowIDsAreIsolated(t *testing.T) {

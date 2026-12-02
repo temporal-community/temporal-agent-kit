@@ -1172,14 +1172,26 @@ class _MessageSenderTransferTypeConverter(
             else:
                 id_value = id_value_raw
 
+        kind_value: str | None = None
+        if "kind" in raw:
+            kind_value_raw = raw["kind"]
+            if kind_value_raw is None:
+                violations.append(Violation(path="kind", reason="explicit null not allowed"))
+            else:
+                if not isinstance(kind_value_raw, str):
+                    violations.append(Violation(path="kind", reason="expected string"))
+                else:
+                    kind_value = kind_value_raw
+
         for key in raw:
-            if key != "platform" and key != "id":
+            if key != "platform" and key != "id" and key != "kind":
                 violations.append(Violation(path=_member_path(key), reason="unknown field"))
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return MessageSender(
             platform=platform_value,
             id=id_value,
+            kind=kind_value,
         )
 
     @typing_extensions.override
@@ -1203,6 +1215,11 @@ class _MessageSenderTransferTypeConverter(
             if not (isinstance(id_value, str)):
                 violations.append(Violation(path="id", reason="expected string"))
             out["id"] = id_value
+        kind_value: typing.Any = runtime_value.kind
+        if kind_value is not None:
+            if not (isinstance(kind_value, str)):
+                violations.append(Violation(path="kind", reason="expected string"))
+            out["kind"] = kind_value
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -1212,17 +1229,23 @@ class _MessageSenderTransferTypeConverter(
 @dataclasses.dataclass(slots=True, kw_only=True)
 class MessageSender:
     """Who sent the message, when the caller knows: a chat connector sets it from the
-    platform's verified user. The agent's handler and tools read it from MessageContext;
-    it never enters the handler's payload, so the model cannot set it. Agent Kit does
-    not authenticate it, so it is as trustworthy as the callers allowed to reach this
-    endpoint.
+    platform's verified sender, a person or a bot. The agent's handler and tools read it
+    from MessageContext; it never enters the handler's payload, so the model cannot set
+    it. Agent Kit does not authenticate it, so it is as trustworthy as the callers
+    allowed to reach this endpoint.
     """
 
     platform: str
     """The system id belongs to, e.g. slack, teams, linear"""
 
     id: str
-    """That platform's user ID"""
+    """That platform's ID for the sender: a user ID, or a bot ID when kind is bot"""
+
+    kind: str | None = None
+    """What id identifies: user (a person's account, the default when omitted) or bot (a
+    bot or app). A string rather than an enum so a later kind is not rejected; treat an
+    unknown kind as not a user.
+    """
 
 
 class _PendingApprovalTransferTypeConverter(

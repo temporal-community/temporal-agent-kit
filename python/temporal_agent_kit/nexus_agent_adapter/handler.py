@@ -217,7 +217,11 @@ class AgentServiceHandler:
         sender = (
             None
             if input.sender is None
-            else MessageSender(platform=input.sender.platform, id=input.sender.id)
+            else MessageSender(
+                platform=input.sender.platform,
+                id=input.sender.id,
+                kind=input.sender.kind or "user",
+            )
         )
         try:
             # The Nexus request ID is the idempotency key: a retried operation re-issues the

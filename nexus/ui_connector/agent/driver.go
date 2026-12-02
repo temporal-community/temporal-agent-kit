@@ -454,7 +454,11 @@ func nexusSender(s *protocol.Sender) *harnessgen.MessageSender {
 	if s == nil {
 		return nil
 	}
-	return &harnessgen.MessageSender{Platform: s.Platform, ID: s.ID}
+	out := &harnessgen.MessageSender{Platform: s.Platform, ID: s.ID}
+	if s.Kind != "" {
+		out.Kind = ptr(s.Kind)
+	}
+	return out
 }
 
 // resolveApproval sends the decision and returns it as an event, so the outbound

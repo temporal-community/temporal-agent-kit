@@ -20,32 +20,59 @@ Both decorators accept `name=` to override the function name used as the suite r
 An Activity evaluator uses the same name as its Activity type and exposes its Activity body
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
-Group evaluators into a suite with `@agent.eval_suite_defn`. Register the suite in the
-worker's `workflows` list and pass its evaluators to `AgentKitPlugin` on the client.
-This registers the capture Activity and any Activity-backed evaluators. Their names must
-be unique among the Activities on that Worker.
+The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
+`model_call_count` to count the calls the source agent started.
 
 ```python
 from temporal_agent_kit import agent
+from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.plugin import AgentKitPlugin
 
 
+@agent.evaluator_defn
+async def count_model_calls(evaluation: EvaluatorInput) -> EvaluatorResult:
+    events = evaluation.turn_events.source_events
+    return EvaluatorResult(status="completed", value=events.model_call_count)
+
+
 @agent.eval_suite_defn
-class HelloEvals:
-    evaluators = (reply_is_brief, request_type)
+class ModelCallEvals:
+    evaluators = (count_model_calls,)
 
 
-plugin = AgentKitPlugin(evaluators=HelloEvals.evaluators)
+plugin = AgentKitPlugin(evaluators=ModelCallEvals.evaluators)
 ```
 
-The caller selects the suite by starting `HelloEvals.run`. To host several suites on one
-worker, pass their combined evaluator lists to the plugin. A suite can evaluate turns from
-several agent types. Pass an `AgentTurn` containing the source `workflow_id`, `run_id`, and
-`turn_number`. The Kit captures the retained events once, runs the evaluators, and returns
-an `EvalSuiteResult` keyed by evaluator name. When External Storage is configured, the
-Temporal SDK applies its size threshold and driver selection to the trajectory and scores.
-Payloads below the threshold stay inline in Workflow history. For offloaded
-payloads, history contains a native claim check and the SDK retrieves the data.
+Add `ModelCallEvals` to the worker's `workflows` list and use the plugin when connecting
+its client. The plugin registers the capture Activity and any Activity-backed evaluators.
+Their names must be unique among the Activities on that worker. To host several suites on
+one worker, pass their combined evaluator lists to the plugin.
+
+After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
+returned when the agent accepted the message. Run the suite with a Kit-configured client
+on the task queue where you registered it. A turn with one model call prints `1.0`.
+Try an ordinary greeting, then a request that uses a tool, and compare the counts.
+
+```python
+from uuid import uuid4
+
+from temporal_agent_kit.evals import AgentTurn
+
+result = await client.execute_workflow(
+    ModelCallEvals.run,
+    AgentTurn(workflow_id=workflow_id, run_id=run_id, turn_number=turn_number),
+    id=f"model-calls-{uuid4()}",
+    task_queue=task_queue,
+)
+print(result.results["count_model_calls"].value)
+```
+
+A suite can evaluate turns from several agent types. The Kit captures retained events
+once, runs the evaluators, and returns an `EvalSuiteResult` keyed by evaluator name.
+When External Storage is configured, the Temporal SDK applies its size threshold and
+driver selection to the trajectory and scores. Payloads below the threshold stay inline
+in Workflow history. For offloaded payloads, history contains a native claim check and
+the SDK retrieves the data.
 
 ### Evaluator contract
 
@@ -84,31 +111,6 @@ retry policy before becoming results. The runner still returns the other evaluat
 
 An execution error is final for that eval run. After deploying a fix, start the suite
 again for the same `AgentTurn` while the source stream still retains it.
-
-## Inspect a retrieved trajectory
-
-```python
-from collections.abc import Iterable
-
-from temporal_agent_kit.agent_protocol import AgentEvent, ReplyDelta, ToolErrorEvent
-from temporal_agent_kit.evals import AgentEvents
-
-
-def inspect_reply(
-    trajectory: Iterable[AgentEvent], agent_id: str, turn_id: str, message_id: str
-) -> None:
-    events = AgentEvents(trajectory)
-    turn = events.for_agent(agent_id).for_turn(turn_id)
-    message = turn.for_message(message_id)
-
-    print(message.reply_text)
-    for item in message.of_type(ReplyDelta).all:
-        if isinstance(item.event, ReplyDelta):
-            print(item.event.text)
-    print(turn.total_usage.input_tokens)
-
-    print(len(message.of_type(ToolErrorEvent).all))
-```
 
 ## Choose the events to inspect
 

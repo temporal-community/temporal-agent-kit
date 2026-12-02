@@ -1894,11 +1894,11 @@
   class={`agent-chat embedded headerless ${closed ? "closed" : ""}`}
   aria-label={`${agentLabel} customer chat`}
 >
-  <div class="chat-shell" style:--queue-reserve={`${queueReserve}px`} style:--queue-cover={`${queueCover}px`} style:--list-gutter={`${listGutter}px`}>
+  <div class={["chat-shell", !live && "replaying"]} style:--queue-reserve={`${queueReserve}px`} style:--queue-cover={`${queueCover}px`} style:--list-gutter={`${listGutter}px`}>
     {#if !live}
       <!-- The Decisions pane's rule: a view parked behind the run says so, and offers the
            way back. Laid over the scroller rather than in the grid, so arriving and leaving
-           never resizes the message list under the reader. -->
+           never resizes the message list under the reader; the list's top padding clears it. -->
       <div class="replay-strip">
         <span class="kicker">
           Replay{#if viewIndex != null && total != null}&nbsp;· event {viewIndex} / {total}{/if}
@@ -2650,6 +2650,7 @@
      `auto`, which grows to its widest child's min-content — an approval card, a long tool
      input — and carries everything else past the pane's edge with it. */
   .chat-shell {
+    --replay-strip-height: calc(var(--control-height-xs) + 2 * var(--gap-xs) + 1px);
     position: relative;
     min-width: 0;
     min-height: 0;
@@ -2685,16 +2686,21 @@
     flex-direction: column;
     gap: var(--message-gap);
     scrollbar-gutter: stable;
-    padding: 22px var(--chat-inset);
+    padding: calc(22px + var(--strip-clear, 0px)) var(--chat-inset);
     padding-inline-end: calc(var(--chat-inset) - var(--scrollbar-size));
     padding-bottom: calc(22px + var(--queue-reserve, 0px));
     /* Whatever a message stacks — a citation's tooltip — stays under the replay strip. */
     isolation: isolate;
   }
 
+  /* The strip lies over the list's top, so the first message starts below it, not under it. */
+  .chat-shell.replaying {
+    --strip-clear: var(--replay-strip-height);
+  }
+
   .agent-chat.embedded .message-list {
     --message-gap: 12px;
-    padding-top: 14px;
+    padding-top: calc(14px + var(--strip-clear, 0px));
     padding-bottom: calc(14px + var(--queue-reserve, 0px));
   }
 
@@ -3295,6 +3301,7 @@
     right: 0;
     left: 0;
     z-index: 2;
+    height: var(--replay-strip-height);
     display: flex;
     align-items: center;
     justify-content: space-between;

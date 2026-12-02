@@ -60,7 +60,7 @@ with workflow.unsafe.imports_passed_through():
         Script,
         SubagentSendStep,
         SubagentStartStep,
-        ToolStep,
+        ToolCall,
     )
     from tests.conformance.scripted_agent import ScriptedAgent
     from tests.plugin.eval_suite_fixture import ScriptedAgentEvals
@@ -340,9 +340,9 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
                     SubagentStartStep(name="child"),
                     SubagentSendStep(
                         name="child",
-                        script=Script(steps=[ModelStep(reply=["Child reply."])]),
+                        script=Script(steps=[ModelStep(id="model-call-1", reply=["Child reply."])]),
                     ),
-                    ModelStep(reply=["Parent reply."]),
+                    ModelStep(id="model-call-1", reply=["Parent reply."]),
                 ],
             )
             accepted = await source.submit_message("run_enqueue", script.model_dump(mode="json"))
@@ -445,8 +445,14 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
             source_text = "A captured source reply. " * 200
             script = Script(
                 steps=[
-                    ToolStep(id="failing-tool", name="fail", args={"message": "failed"}),
-                    ModelStep(reply=[source_text], usage=TokenUsage(input_tokens=19)),
+                    ModelStep(
+                        id="model-call-1",
+                        reply=[source_text],
+                        tool_calls=[
+                            ToolCall(id="failing-tool", name="fail", args={"message": "failed"})
+                        ],
+                        usage=TokenUsage(input_tokens=19),
+                    ),
                 ],
             )
             failed = await source.submit_message("run_enqueue", script.model_dump(mode="json"))

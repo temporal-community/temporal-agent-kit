@@ -45,7 +45,7 @@ def observed(
 
 
 def test_views_keep_native_order_and_scope_to_envelope_ids() -> None:
-    child_delta = observed(ReplyDelta(text="child"), agent=CHILD, turn="child-turn", timestamp=20)
+    child_delta = observed(ReplyDelta(model_interaction_id="child-call", text="child"), agent=CHILD, turn="child-turn", timestamp=20)
     root_marker = observed(
         SubagentMessageSent(
             subagent_id=CHILD,
@@ -57,10 +57,10 @@ def test_views_keep_native_order_and_scope_to_envelope_ids() -> None:
         timestamp=15,
     )
     grandchild_delta = observed(
-        ReplyDelta(text="grandchild"), agent=GRANDCHILD, turn="grandchild-turn"
+        ReplyDelta(model_interaction_id="grandchild-call", text="grandchild"), agent=GRANDCHILD, turn="grandchild-turn"
     )
     root_start = observed(TurnStarted(), turn="turn-2", message=None)
-    root_delta = observed(ReplyDelta(text="root"), turn="turn-2", timestamp=10)
+    root_delta = observed(ReplyDelta(model_interaction_id="root-call", text="root"), turn="turn-2", timestamp=10)
     supplied = [root_marker, child_delta, root_start, grandchild_delta, root_delta]
     events = AgentEvents(iter(supplied))
 
@@ -97,7 +97,7 @@ def test_handler_messages_keep_structured_data_and_message_ids_in_stream_order()
                 MessageAccepted(handler="ask", disposition=MessageDisposition.JOINED),
                 message="joined",
             ),
-            observed(ReplyDelta(text="draft")),
+            observed(ReplyDelta(model_interaction_id="model-call-1", text="draft")),
             observed(
                 MessageHandlerEnd(output={"text": "child"}),
                 agent=CHILD,
@@ -123,7 +123,7 @@ def test_handler_messages_keep_structured_data_and_message_ids_in_stream_order()
 
 
 def test_final_reply_requires_disambiguation_even_within_one_turn() -> None:
-    delta = observed(ReplyDelta(text="draft"))
+    delta = observed(ReplyDelta(model_interaction_id="model-call-1", text="draft"))
     child = observed(MessageHandlerEnd(output={"text": "child"}), agent=CHILD, turn="child-turn")
     joined = observed(MessageHandlerEnd(output={"text": "joined"}), message="joined")
     final = observed(MessageHandlerEnd(output={"text": "final"}))
@@ -145,7 +145,7 @@ def test_final_reply_requires_disambiguation_even_within_one_turn() -> None:
 def test_reply_text_comes_only_from_completed_output(
     output: dict[str, object] | None, text: str | None
 ) -> None:
-    supplied = [observed(ReplyDelta(text="streamed draft"))]
+    supplied = [observed(ReplyDelta(model_interaction_id="model-call-1", text="streamed draft"))]
     if output is not None:
         supplied.append(observed(MessageHandlerEnd(output=output)))
 
@@ -155,15 +155,23 @@ def test_reply_text_comes_only_from_completed_output(
 def test_usage_aggregates_reported_fields_and_keeps_real_zero() -> None:
     events = AgentEvents(
         [
-            observed(ModelInteractionStarted()),
+            observed(ModelInteractionStarted(model_interaction_id="root-call")),
             observed(
                 ModelInteractionEnded(
-                    usage=TokenUsage(input_tokens=5, output_tokens=0, total_tokens=8)
+                    model_interaction_id="root-call",
+                    usage=TokenUsage(input_tokens=5, output_tokens=0, total_tokens=8),
                 )
             ),
-            observed(ModelInteractionStarted(), agent=CHILD, turn="child-turn"),
             observed(
-                ModelInteractionEnded(usage=TokenUsage(input_tokens=7, output_tokens=0)),
+                ModelInteractionStarted(model_interaction_id="child-call"),
+                agent=CHILD,
+                turn="child-turn",
+            ),
+            observed(
+                ModelInteractionEnded(
+                    model_interaction_id="child-call",
+                    usage=TokenUsage(input_tokens=7, output_tokens=0),
+                ),
                 agent=CHILD,
                 turn="child-turn",
             ),
@@ -178,10 +186,18 @@ def test_usage_aggregates_reported_fields_and_keeps_real_zero() -> None:
 
 
 def test_usage_is_unknown_for_unreported_or_unfinished_calls() -> None:
-    start = observed(ModelInteractionStarted())
-    completed = observed(ModelInteractionEnded(usage=TokenUsage(input_tokens=7)))
-    unreported = observed(ModelInteractionEnded(), message="joined")
-    other_start = observed(ModelInteractionStarted(), message="other")
+    start = observed(ModelInteractionStarted(model_interaction_id="model-call-1"))
+    completed = observed(
+        ModelInteractionEnded(
+            model_interaction_id="model-call-1", usage=TokenUsage(input_tokens=7)
+        )
+    )
+    unreported = observed(
+        ModelInteractionEnded(model_interaction_id="joined-call"), message="joined"
+    )
+    other_start = observed(
+        ModelInteractionStarted(model_interaction_id="other-call"), message="other"
+    )
 
     assert AgentEvents([]).total_usage == TokenUsage()
     assert AgentEvents([start, completed, unreported]).total_usage == TokenUsage()

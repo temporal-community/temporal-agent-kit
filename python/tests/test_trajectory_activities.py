@@ -36,7 +36,7 @@ from tests.conformance.script import (
     Script,
     SubagentSendStep,
     SubagentStartStep,
-    ToolStep,
+    ToolCall,
 )
 from tests.conformance.scripted_agent import ScriptedAgent
 
@@ -78,8 +78,13 @@ async def test_capture_returns_native_events_through_the_requested_turn(worker):
     earlier = await agent.submit_message("run_enqueue", {"steps": []})
     script = Script(
         steps=[
-            ToolStep(id="callback", name="ask_client", args={"question": "Ready?"}),
-            ModelStep(reply=["Target turn reply."]),
+            ModelStep(
+                id="model-call-1",
+                tool_calls=[
+                    ToolCall(id="callback", name="ask_client", args={"question": "Ready?"})
+                ],
+            ),
+            ModelStep(id="model-call-2", reply=["Target turn reply."]),
         ]
     )
     target = await agent.submit_message("run_enqueue", script.model_dump(mode="json"))
@@ -113,7 +118,7 @@ async def test_capture_reads_closed_run_after_workflow_id_is_reused(worker):
     )
     assert handle.result_run_id is not None
     agent = AgentClient(client, handle.id)
-    original = Script(steps=[ModelStep(reply=["Original run."])])
+    original = Script(steps=[ModelStep(id="model-call-1", reply=["Original run."])])
     accepted = await agent.submit_message("run_enqueue", original.model_dump(mode="json"))
     turn = AgentTurn(
         workflow_id=handle.id, run_id=handle.result_run_id, turn_number=accepted.turn_number
@@ -124,7 +129,7 @@ async def test_capture_reads_closed_run_after_workflow_id_is_reused(worker):
     await client.start_workflow(
         ScriptedAgent.run, AgentConfig(), id=handle.id, task_queue="trajectory-tests"
     )
-    replacement = Script(steps=[ModelStep(reply=["Replacement run."])])
+    replacement = Script(steps=[ModelStep(id="model-call-1", reply=["Replacement run."])])
     newer = await agent.submit_message("run_enqueue", replacement.model_dump(mode="json"))
     await _wait_for_completed_turn(agent, newer.turn_number)
     assert newer.turn_number == accepted.turn_number
@@ -147,20 +152,29 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
         steps=[
             SubagentStartStep(name="child"),
             SubagentSendStep(
-                name="child", script=Script(steps=[ModelStep(reply=["Earlier child reply."])])
+                name="child", script=Script(steps=[ModelStep(id="model-call-1", reply=["Earlier child reply."])])
             ),
         ]
     )
     earlier = await agent.submit_message("run_enqueue", earlier_script.model_dump(mode="json"))
     await _wait_for_completed_turn(agent, earlier.turn_number)
 
-    child_script = Script(steps=[ModelStep(reply=["Child reply."])])
+    child_script = Script(steps=[ModelStep(id="model-call-1", reply=["Child reply."])])
     nested_script = Script(
         steps=[
             SubagentStartStep(name="grandchild"),
             SubagentSendStep(
                 name="grandchild",
-                script=Script(steps=[ToolStep(id="fail", name="fail", args={"message": "failed"})]),
+                script=Script(
+                    steps=[
+                        ModelStep(
+                            id="model-call-1",
+                            tool_calls=[
+                                ToolCall(id="fail", name="fail", args={"message": "failed"})
+                            ],
+                        )
+                    ]
+                ),
             ),
         ]
     )
@@ -168,7 +182,7 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
         steps=[
             SubagentSendStep(name="child", script=child_script),
             SubagentSendStep(name="child", script=nested_script),
-            ModelStep(reply=["Parent reply."]),
+            ModelStep(id="model-call-1", reply=["Parent reply."]),
         ]
     )
     accepted = await agent.submit_message("run_enqueue", script.model_dump(mode="json"))
@@ -275,9 +289,9 @@ async def test_capture_retries_after_a_transient_stream_read_error(
         steps=[
             SubagentStartStep(name="child"),
             SubagentSendStep(
-                name="child", script=Script(steps=[ModelStep(reply=["Child reply."])])
+                name="child", script=Script(steps=[ModelStep(id="model-call-1", reply=["Child reply."])])
             ),
-            ModelStep(reply=["Parent reply."]),
+            ModelStep(id="model-call-1", reply=["Parent reply."]),
         ]
     )
     accepted = await agent.submit_message("run_enqueue", script.model_dump(mode="json"))
@@ -326,7 +340,12 @@ async def test_capture_rejects_active_and_future_turns(worker, monkeypatch):
     assert handle.result_run_id is not None
     agent = AgentClient(client, handle.id)
     script = Script(
-        steps=[ToolStep(id="hold", name="ask_client", args={"question": "Ready?"})]
+        steps=[
+            ModelStep(
+                id="model-call-1",
+                tool_calls=[ToolCall(id="hold", name="ask_client", args={"question": "Ready?"})],
+            )
+        ]
     )
     held = await agent.submit_message("run_enqueue", script.model_dump(mode="json"))
     async with asyncio.timeout(5):

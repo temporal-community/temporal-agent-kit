@@ -10,6 +10,7 @@ import pytest
 from temporalio.client import WorkflowFailureError
 
 from temporal_agent_kit.agent_protocol import (
+    ModelInteractionStarted,
     ToolApprovalRequested,
     ToolEndEvent,
     ToolErrorEvent,
@@ -69,8 +70,15 @@ async def test_each_tool_runs_and_its_result_reaches_the_model(
         results = tool_results(session.api.requests[-1])
 
     # Claude Code sends the model's tool calls before it runs them, named as Agent Kit knows them.
+    model_call = of_type(events, ModelInteractionStarted)[0]
     assert of_type(events, ToolRequested) == [
-        ToolRequested(tool_id=t.tool_id, tool_name=t.agent_kit_name, tool_input=t.tool_input) for t in tools
+        ToolRequested(
+            model_interaction_id=model_call.model_interaction_id,
+            tool_id=t.tool_id,
+            tool_name=t.agent_kit_name,
+            tool_input=t.tool_input,
+        )
+        for t in tools
     ]
     called = {t.tool_id for t in tools}  # Code Mode also reports the tools its script calls
     assert {e.tool_id: e.tool_name for e in of_type(events, ToolStartEvent) if e.tool_id in called} == {
@@ -147,8 +155,8 @@ async def test_another_mcp_servers_tool_keeps_its_name(monkeypatch: pytest.Monke
         events = await session.turn("Echo hi")
         result = tool_results(session.api.requests[-1])["toolu_echo"]
 
-    assert of_type(events, ToolRequested) == [
-        ToolRequested(tool_id="toolu_echo", tool_name="mcp__other__echo", tool_input={"text": "hi"})
+    assert [(e.tool_id, e.tool_name, e.tool_input) for e in of_type(events, ToolRequested)] == [
+        ("toolu_echo", "mcp__other__echo", {"text": "hi"})
     ]
     assert [(type(e), e.tool_name) for e in [*of_type(events, ToolStartEvent), *tool_outcomes(events)]] == [
         (ToolStartEvent, "mcp__other__echo"),

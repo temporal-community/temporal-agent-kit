@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     HookMatcher,
+    Message,
     PermissionResultAllow,
     PermissionResultDeny,
+    StreamEvent,
     ToolPermissionContext,
 )
 from claude_agent_sdk.types import (
@@ -85,6 +87,8 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         # Built-in tools Claude Code started and that have not finished, by tool use ID. The runner tracks Agent Kit tools.
         self._running_tools: dict[str, str] = {}
 
+        self._model_interaction_id: str | None = None
+
         self._context: TurnStreamContext | None = None
 
         super().__init__(
@@ -100,9 +104,22 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
                 self._publish(
                     ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message="Claude Code connection closed.")
                 )
-            self._publish(ModelInteractionEnded())
+
+            if self._model_interaction_id is not None:
+                self._publish(ModelInteractionEnded(model_interaction_id=self._model_interaction_id))
+                
+        self._model_interaction_id = None
         self._running_tools.clear()
         await super().disconnect()
+
+    async def receive_messages(self) -> AsyncIterator[Message]:
+        async for message in super().receive_messages():
+            if isinstance(message, StreamEvent):
+                if message.event["type"] == "message_start":
+                    self._model_interaction_id = message.event["message"]["id"]
+                elif message.event["type"] == "message_stop":
+                    self._model_interaction_id = None
+            yield message
 
     def _options(
         self,

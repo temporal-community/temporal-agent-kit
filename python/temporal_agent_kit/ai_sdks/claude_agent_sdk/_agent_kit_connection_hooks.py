@@ -28,6 +28,7 @@ from temporal_agent_kit.stream_context import TurnStreamContext
 class _ModelCall:
     """The model call in progress."""
 
+    id: str = ""
     model: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
 
@@ -44,7 +45,7 @@ class _ModelCall:
 
     def ended(self) -> ModelInteractionEnded:
         """The event that closes this call."""
-        return ModelInteractionEnded(model=self.model, usage=self._token_usage())
+        return ModelInteractionEnded(model_interaction_id=self.id, model=self.model, usage=self._token_usage())
 
     def _token_usage(self) -> TokenUsage | None:
         """Convert Claude's usage to TokenUsage, adding cached tokens back into the input."""
@@ -96,10 +97,15 @@ class AgentKitConnectionHooks:
         """Publish a ToolRequested for each tool call in an assistant message. Claude Code sends it before running them."""
         assistant = parse_message(message)
         assert isinstance(assistant, AssistantMessage)
+
+        # TODO: Publish subagent events.
+        if assistant.parent_tool_use_id is not None:
+            return
+
         for block in assistant.content:
             if isinstance(block, ToolUseBlock):
                 tool_name = agent_kit_tool_name(block.name) or block.name
-                await self._publish(ToolRequested(tool_id=block.id, tool_name=tool_name, tool_input=block.input))
+                await self._publish(ToolRequested(model_interaction_id=assistant.message_id or "", tool_id=block.id, tool_name=tool_name, tool_input=block.input))
 
     async def _publish_stream_event_message(self, message: Output) -> None:
         """Publish the events for a stream_event message, which wraps one Anthropic API stream event."""
@@ -109,9 +115,9 @@ class AgentKitConnectionHooks:
 
         match event["type"]:
             case "message_start":
-                self._model_call = _ModelCall(model=event["message"].get("model"))
+                self._model_call = _ModelCall(id=event["message"]["id"], model=event["message"].get("model"))
                 self._model_call.add_usage(event["message"].get("usage"))
-                await self._publish(ModelInteractionStarted(model=self._model_call.model))
+                await self._publish(ModelInteractionStarted(model_interaction_id=self._model_call.id, model=self._model_call.model))
             case "message_delta":
                 self._model_call.add_usage(event.get("usage"))
             case "message_stop":
@@ -124,13 +130,13 @@ class AgentKitConnectionHooks:
         """Publish the event for one streamed piece of a content block."""
         match delta["type"]:
             case "text_delta":
-                await self._publish(ReplyDelta(text=delta["text"]))
+                await self._publish(ReplyDelta(model_interaction_id=self._model_call.id, text=delta["text"]))
             case "thinking_delta":
                 # Thinking text uses the thought summary's text field.
-                await self._publish(ThoughtSummaryDelta(delta={"type": "thinking_delta", "text": delta["thinking"]}))
+                await self._publish(ThoughtSummaryDelta(model_interaction_id=self._model_call.id, delta={"type": "thinking_delta", "text": delta["thinking"]}))
             case "signature_delta":
                 # The signature is opaque metadata for the thinking block.
-                await self._publish(ThoughtSummaryDelta(delta={"type": "signature_delta", "signature": delta["signature"]}))
+                await self._publish(ThoughtSummaryDelta(model_interaction_id=self._model_call.id, delta={"type": "signature_delta", "signature": delta["signature"]}))
             case "citations_delta":
                 # Attach the citation to the streamed reply as an annotation.
-                await self._publish(TextAnnotationDelta(delta={"annotations": [delta["citation"]]}))
+                await self._publish(TextAnnotationDelta(model_interaction_id=self._model_call.id, delta={"annotations": [delta["citation"]]}))

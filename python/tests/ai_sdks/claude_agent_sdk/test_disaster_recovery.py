@@ -107,8 +107,9 @@ class _Model:
 
 
 def _assert_model_calls_ended(events: list[AgentEvent]) -> None:
-    """Each model call that started ended, even one the disaster cut short. Losing Claude Code may end one more."""
-    assert len(of_type(events, ModelInteractionEnded)) >= len(of_type(events, ModelInteractionStarted))
+    """Each model call that started ended once, even one the disaster cut short."""
+    started = sorted(e.model_interaction_id for e in of_type(events, ModelInteractionStarted))
+    assert sorted(e.model_interaction_id for e in of_type(events, ModelInteractionEnded)) == started
 
 
 @pytest.mark.parametrize("disaster", DISASTERS)

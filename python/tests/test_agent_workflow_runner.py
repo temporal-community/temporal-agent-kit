@@ -2052,11 +2052,11 @@ async def _wait_for_sender_seen(handle: WorkflowHandle) -> list[dict[str, Any]]:
 async def test_the_sender_reaches_the_handler_and_the_code_it_runs(client_and_queue):
     client, task_queue = client_and_queue
     handle = await _start(client, task_queue, SenderProbeAgent)
-    sender = MessageSender(platform="slack", id="U123")
+    sender = MessageSender(platform="slack", user_id="U123")
 
     await AgentClient(client, handle.id).submit_message("whoami", {"text": "hi"}, sender=sender)
 
-    expected = {"platform": "slack", "id": "U123", "kind": "user"}
+    expected = {"platform": "slack", "user_id": "U123", "bot_id": None}
     assert await _wait_for_sender_seen(handle) == [
         {"injected": expected, "ambient": expected, "child_task": expected, "same_context": True}
     ]
@@ -2080,7 +2080,7 @@ async def test_the_sender_stays_out_of_the_payload_and_the_handler_schema(client
     agent_client = AgentClient(client, handle.id)
 
     await agent_client.submit_message(
-        "whoami", {"text": "hi"}, sender=MessageSender(platform="slack", id="U123")
+        "whoami", {"text": "hi"}, sender=MessageSender(platform="slack", user_id="U123")
     )
     events = await _collect_until_turn_end(client, handle.id)
 
@@ -2098,12 +2098,13 @@ def test_an_envelope_from_an_older_caller_has_no_sender():
     assert AgentMessage.model_validate({"type": "ask", "payload": {"text": "hi"}}).sender is None
 
 
-def test_a_sender_without_a_kind_is_a_user_and_an_unknown_kind_is_kept():
+def test_both_sender_ids_are_optional():
     def sender(raw: dict[str, str]) -> MessageSender | None:
         return AgentMessage.model_validate({"type": "ask", "sender": raw}).sender
 
-    assert sender({"platform": "slack", "id": "U1"}) == MessageSender(
-        platform="slack", id="U1", kind="user"
+    assert sender({"platform": "slack", "user_id": "U1"}) == MessageSender(
+        platform="slack", user_id="U1"
     )
-    # A kind a later connector adds must not make this agent reject the message.
-    assert sender({"platform": "slack", "id": "A1", "kind": "app"}).kind == "app"
+    bot = sender({"platform": "slack", "bot_id": "B1"})
+    assert bot is not None and (bot.user_id, bot.bot_id) == (None, "B1")
+    assert sender({"platform": "slack"}) == MessageSender(platform="slack")

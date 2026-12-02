@@ -28,20 +28,20 @@ describe("message sender", () => {
     await sendRaw(h, {
       type: "steer",
       payload: { text: "hi" },
-      sender: { platform: "slack", id: "U123" },
+      sender: { platform: "slack", user_id: "U123" },
     });
     await sendRaw(h, { type: "steer", payload: { text: "anon" } });
     await sendRaw(h, {
       type: "steer",
       payload: { text: "beep" },
-      sender: { platform: "slack", id: "B1", kind: "bot" },
+      sender: { platform: "slack", bot_id: "B1" },
     });
     const senders = () => h.query<unknown[]>("senders");
     await eventually(async () => (await senders()).length === 3);
     assert.deepStrictEqual(await senders(), [
-      { platform: "slack", id: "U123", kind: "user" },
+      { platform: "slack", user_id: "U123", bot_id: null },
       null,
-      { platform: "slack", id: "B1", kind: "bot" },
+      { platform: "slack", user_id: null, bot_id: "B1" },
     ]);
   });
 });

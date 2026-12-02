@@ -647,14 +647,14 @@ class ToolApprovalPolicy(BaseModel):
 class MessageSender(BaseModel):
     """Who sent a message, as the caller that delivered it identifies them.
 
-    ``platform`` names the system ``id`` belongs to (``"slack"``, ``"teams"``, ``"linear"``,
-    or any name a caller chooses), since a bare id means nothing without it. ``id`` is that
-    platform's own id for the sender, not a display name.
+    ``platform`` names the system the ids belong to (``"slack"``, ``"teams"``, ``"linear"``,
+    or any name a caller chooses), since a bare id means nothing without it. The ids are that
+    platform's own, not display names.
 
-    ``kind`` says what ``id`` identifies: ``"user"`` for a person's account, ``"bot"`` for a
-    bot or app (for Slack, its ``B…`` bot id). Check it before treating the sender as a person
-    or looking ``id`` up as a user. It is a string rather than an enum so a kind added later
-    does not make older agents reject the message; treat a kind you do not know as not a user.
+    ``user_id`` is set only when a person sent the message, so it is always a person's
+    account. ``bot_id`` is set when a bot or app sent it, and ``user_id`` is then left unset
+    even if the platform also gives the bot a user account, so a bot is never mistaken for a
+    person. Both are optional; a sender with neither says only which platform it came from.
 
     Agent Kit does not authenticate it: it is exactly as trustworthy as whoever may send
     ``send_agent_message`` to the agent's workflow. A connector that verifies the platform's
@@ -665,8 +665,8 @@ class MessageSender(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     platform: str
-    id: str
-    kind: str = "user"
+    user_id: str | None = None
+    bot_id: str | None = None
 
 
 class AgentMessage(BaseModel):

@@ -454,9 +454,12 @@ func nexusSender(s *protocol.Sender) *harnessgen.MessageSender {
 	if s == nil {
 		return nil
 	}
-	out := &harnessgen.MessageSender{Platform: s.Platform, ID: s.ID}
-	if s.Kind != "" {
-		out.Kind = ptr(s.Kind)
+	out := &harnessgen.MessageSender{Platform: s.Platform}
+	if s.UserID != "" {
+		out.UserID = ptr(s.UserID)
+	}
+	if s.BotID != "" {
+		out.BotID = ptr(s.BotID)
 	}
 	return out
 }

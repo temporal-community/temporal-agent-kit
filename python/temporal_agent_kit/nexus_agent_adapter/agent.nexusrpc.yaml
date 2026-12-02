@@ -68,16 +68,15 @@ $defs:
     properties:
       platform:
         type: string
-        description: "The system id belongs to, e.g. slack, teams, linear"
-      id:
+        description: "The system the IDs belong to, e.g. slack, teams, linear"
+      userId:
         type: string
-        description: "That platform's ID for the sender: a user ID, or a bot ID when kind is bot"
-      kind:
+        description: "The person who sent the message. Set only for a person: unset when a bot sent it, even if the bot has a user account"
+      botId:
         type: string
-        description: "What id identifies: user (a person's account, the default when omitted) or bot (a bot or app). A string rather than an enum so a later kind is not rejected; treat an unknown kind as not a user."
+        description: "The bot or app that sent the message, when one did"
     required:
       - platform
-      - id
     additionalProperties: false
 
   StartConfig:

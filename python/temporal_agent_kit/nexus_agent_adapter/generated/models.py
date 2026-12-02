@@ -1162,36 +1162,37 @@ class _MessageSenderTransferTypeConverter(
             else:
                 platform_value = platform_value_raw
 
-        id_value: str = typing.cast("typing.Any", None)
-        if "id" not in raw or raw["id"] is None:
-            violations.append(Violation(path="id", reason="required"))
-        else:
-            id_value_raw = raw["id"]
-            if not isinstance(id_value_raw, str):
-                violations.append(Violation(path="id", reason="expected string"))
+        user_id_value: str | None = None
+        if "userId" in raw:
+            user_id_value_raw = raw["userId"]
+            if user_id_value_raw is None:
+                violations.append(Violation(path="userId", reason="explicit null not allowed"))
             else:
-                id_value = id_value_raw
-
-        kind_value: str | None = None
-        if "kind" in raw:
-            kind_value_raw = raw["kind"]
-            if kind_value_raw is None:
-                violations.append(Violation(path="kind", reason="explicit null not allowed"))
-            else:
-                if not isinstance(kind_value_raw, str):
-                    violations.append(Violation(path="kind", reason="expected string"))
+                if not isinstance(user_id_value_raw, str):
+                    violations.append(Violation(path="userId", reason="expected string"))
                 else:
-                    kind_value = kind_value_raw
+                    user_id_value = user_id_value_raw
+
+        bot_id_value: str | None = None
+        if "botId" in raw:
+            bot_id_value_raw = raw["botId"]
+            if bot_id_value_raw is None:
+                violations.append(Violation(path="botId", reason="explicit null not allowed"))
+            else:
+                if not isinstance(bot_id_value_raw, str):
+                    violations.append(Violation(path="botId", reason="expected string"))
+                else:
+                    bot_id_value = bot_id_value_raw
 
         for key in raw:
-            if key != "platform" and key != "id" and key != "kind":
+            if key != "platform" and key != "userId" and key != "botId":
                 violations.append(Violation(path=_member_path(key), reason="unknown field"))
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return MessageSender(
             platform=platform_value,
-            id=id_value,
-            kind=kind_value,
+            user_id=user_id_value,
+            bot_id=bot_id_value,
         )
 
     @typing_extensions.override
@@ -1208,18 +1209,16 @@ class _MessageSenderTransferTypeConverter(
             if not (isinstance(platform_value, str)):
                 violations.append(Violation(path="platform", reason="expected string"))
             out["platform"] = platform_value
-        id_value: typing.Any = runtime_value.id
-        if id_value is None:
-            violations.append(Violation(path="id", reason="required"))
-        else:
-            if not (isinstance(id_value, str)):
-                violations.append(Violation(path="id", reason="expected string"))
-            out["id"] = id_value
-        kind_value: typing.Any = runtime_value.kind
-        if kind_value is not None:
-            if not (isinstance(kind_value, str)):
-                violations.append(Violation(path="kind", reason="expected string"))
-            out["kind"] = kind_value
+        user_id_value: typing.Any = runtime_value.user_id
+        if user_id_value is not None:
+            if not (isinstance(user_id_value, str)):
+                violations.append(Violation(path="userId", reason="expected string"))
+            out["userId"] = user_id_value
+        bot_id_value: typing.Any = runtime_value.bot_id
+        if bot_id_value is not None:
+            if not (isinstance(bot_id_value, str)):
+                violations.append(Violation(path="botId", reason="expected string"))
+            out["botId"] = bot_id_value
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -1236,16 +1235,15 @@ class MessageSender:
     """
 
     platform: str
-    """The system id belongs to, e.g. slack, teams, linear"""
+    """The system the IDs belong to, e.g. slack, teams, linear"""
 
-    id: str
-    """That platform's ID for the sender: a user ID, or a bot ID when kind is bot"""
-
-    kind: str | None = None
-    """What id identifies: user (a person's account, the default when omitted) or bot (a
-    bot or app). A string rather than an enum so a later kind is not rejected; treat an
-    unknown kind as not a user.
+    user_id: str | None = None
+    """The person who sent the message. Set only for a person: unset when a bot sent it,
+    even if the bot has a user account
     """
+
+    bot_id: str | None = None
+    """The bot or app that sent the message, when one did"""
 
 
 class _PendingApprovalTransferTypeConverter(

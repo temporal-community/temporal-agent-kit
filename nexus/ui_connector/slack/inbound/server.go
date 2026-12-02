@@ -217,9 +217,10 @@ func (s *webhookServer) signalIncomingMessage(ctx context.Context, ev *slackeven
 		RequiresExistingSession: !mentioned,
 		FirstContact:            firstContact,
 	}}
-	// An allowed bot's message is the bot's, even when it carries the bot's user ID too.
+	// An allowed bot's message is the bot's. Its event may also name the bot's user
+	// account; leave that out so the sender's UserID is only ever a person.
 	if ev.BotID != "" {
-		req.Sender = &protocol.Sender{Platform: "slack", ID: ev.BotID, Kind: protocol.SenderKindBot}
+		req.Sender = &protocol.Sender{Platform: "slack", BotID: ev.BotID}
 	} else {
 		req.Sender = slackSender(ev.User)
 	}
@@ -233,7 +234,7 @@ func slackSender(userID string) *protocol.Sender {
 	if userID == "" {
 		return nil
 	}
-	return &protocol.Sender{Platform: "slack", ID: userID, Kind: protocol.SenderKindUser}
+	return &protocol.Sender{Platform: "slack", UserID: userID}
 }
 
 func (s *webhookServer) startWorkflow(ctx context.Context, wfID string, req protocol.Request, addr slack.Address) {

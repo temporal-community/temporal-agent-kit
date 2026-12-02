@@ -313,16 +313,21 @@ export const messagePayload = z
 
 /**
  * Who sent a message, as the caller that delivered it identifies them: `platform` names the
- * system `id` belongs to (`"slack"`, `"teams"`, ...), and `id` is that platform's id for the
- * sender. `kind` says what `id` identifies: `"user"` (a person, the default) or `"bot"` (a bot
- * or app). It is a string, not an enum, so a later kind is not rejected; treat an unknown kind
- * as not a user. Agent Kit does not authenticate the sender; it is as trustworthy as whoever
- * may send `send_agent_message` to the agent.
+ * system the ids belong to (`"slack"`, `"teams"`, ...). `user_id` is set only when a person
+ * sent it; when a bot or app did, only `bot_id` is set, so a `user_id` is always a person.
+ * Agent Kit does not authenticate the sender; it is as trustworthy as whoever may send
+ * `send_agent_message` to the agent.
  */
 export const MessageSenderSchema = z.object({
   platform: z.string(),
-  id: z.string(),
-  kind: z.string().default("user"),
+  user_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? null),
+  bot_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? null),
 });
 export type MessageSender = z.output<typeof MessageSenderSchema>;
 

@@ -442,7 +442,7 @@ def current_message_context() -> MessageContext | None:
         @agent.tool_defn()
         async def file_ticket(summary: str) -> str:
             ctx = agent.current_message_context()
-            requester = ctx.sender.id if ctx and ctx.sender else None
+            requester = ctx.sender.user_id if ctx and ctx.sender else None
             ...
 
     It works in workflow code only: in an inline tool, a handler, or anything they await. An

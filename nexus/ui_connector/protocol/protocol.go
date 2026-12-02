@@ -17,22 +17,15 @@ type Request struct {
 	Sender *Sender `json:"sender,omitempty"`
 }
 
-// Sender kinds. Kind is a string, not a closed set: treat an unknown kind as not a user.
-const (
-	// SenderKindUser is a person's account. An empty Kind means the same.
-	SenderKindUser = "user"
-	// SenderKindBot is a bot or app.
-	SenderKindBot = "bot"
-)
-
 // Sender identifies who sent a request on a chat platform: a person or a bot.
 type Sender struct {
-	// Platform names the system ID belongs to: "slack", "linear", ...
+	// Platform names the system the IDs belong to: "slack", "linear", ...
 	Platform string `json:"platform"`
-	// ID is the platform's own ID for the sender: a user ID, or a bot ID for a bot.
-	ID string `json:"id"`
-	// Kind says what ID identifies: SenderKindUser or SenderKindBot.
-	Kind string `json:"kind,omitempty"`
+	// UserID is the person who sent the request. Set it only for a person: leave it
+	// empty when a bot sent the request, even if the bot has a user account.
+	UserID string `json:"userId,omitempty"`
+	// BotID is the bot or app that sent the request, when one did.
+	BotID string `json:"botId,omitempty"`
 }
 
 // Message is a chat message from a user.

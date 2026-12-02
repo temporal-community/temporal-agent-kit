@@ -169,15 +169,15 @@ func expectInput(tc *mocks.Client, wfID string) *router.Input {
 	return &got
 }
 
-// A user's message carries the user as its sender; an allowed bot's carries the bot, by
-// its bot ID, even though the event also names the bot's user.
+// A user's message carries the user as its sender. An allowed bot's carries only the
+// bot's ID: the event also names the bot's user, which must not pass for a person.
 func TestHandleEventsSetsTheSenderToTheUserOrTheBot(t *testing.T) {
 	cases := map[string]struct {
 		botID string
 		want  *protocol.Sender
 	}{
-		"user":        {"", &protocol.Sender{Platform: "slack", ID: "U1", Kind: protocol.SenderKindUser}},
-		"allowed bot": {"HCBOT1", &protocol.Sender{Platform: "slack", ID: "HCBOT1", Kind: protocol.SenderKindBot}},
+		"user":        {"", &protocol.Sender{Platform: "slack", UserID: "U1"}},
+		"allowed bot": {"HCBOT1", &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -268,7 +268,7 @@ func TestHandleInteractionsApprovalClick(t *testing.T) {
 	})
 
 	require.NotNil(t, got.Request.Approval)
-	assert.Equal(t, &protocol.Sender{Platform: "slack", ID: "U9", Kind: protocol.SenderKindUser}, got.Request.Sender)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.Equal(t, protocol.ApprovalDecision{
 		ToolID: "t1", ToolName: "search", Approved: true, Remember: true,
 		Reason: "Always allowed by <@U9> in Slack.",
@@ -295,7 +295,7 @@ func TestHandleInteractionsFormClick(t *testing.T) {
 
 	require.NotNil(t, got.Request.OpenForm)
 	assert.Equal(t, protocol.FormRequest{Handler: "set_model"}, *got.Request.OpenForm)
-	assert.Equal(t, &protocol.Sender{Platform: "slack", ID: "U9", Kind: protocol.SenderKindUser}, got.Request.Sender)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.JSONEq(t, `{"sessionId":"slack:C1:1.0","channel":"C1","threadTs":"1.0","userId":"U9","triggerId":"trig"}`, string(got.Address))
 }
 
@@ -357,7 +357,7 @@ func TestHandleInteractionsFormSubmission(t *testing.T) {
 	assert.Empty(t, response.Body.String(), "an empty 200 closes the modal")
 	require.NotNil(t, got.Request.Call)
 	assert.Equal(t, protocol.HandlerCall{Name: "configure", Payload: `{"count":3}`}, *got.Request.Call)
-	assert.Equal(t, &protocol.Sender{Platform: "slack", ID: "U9", Kind: protocol.SenderKindUser}, got.Request.Sender)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.JSONEq(t, `{"sessionId":"slack:C1:1.0","channel":"C1","threadTs":"1.0","userId":"U9"}`, string(got.Address))
 }
 

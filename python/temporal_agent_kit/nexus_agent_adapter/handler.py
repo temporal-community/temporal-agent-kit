@@ -219,8 +219,8 @@ class AgentServiceHandler:
             if input.sender is None
             else MessageSender(
                 platform=input.sender.platform,
-                id=input.sender.id,
-                kind=input.sender.kind or "user",
+                user_id=input.sender.user_id,
+                bot_id=input.sender.bot_id,
             )
         )
         try:

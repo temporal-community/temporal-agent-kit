@@ -240,18 +240,18 @@ async def test_send_agent_message_forwards_the_sender_beside_the_payload(
     handler = AgentServiceHandler(client=MagicMock(), config=_CONFIG)
 
     await handler.send_agent_message(
-        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", id="U123"))
+        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", user_id="U123"))
     )
 
     call = mock_agent_client.start_and_submit_message.await_args
-    assert call.kwargs["sender"] == MessageSender(platform="slack", id="U123", kind="user")
+    assert call.kwargs["sender"] == MessageSender(platform="slack", user_id="U123")
     assert "U123" not in str(call.args)
 
     await handler.send_agent_message(
-        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", id="B1", kind="bot"))
+        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", bot_id="B1"))
     )
     call = mock_agent_client.start_and_submit_message.await_args
-    assert call.kwargs["sender"] == MessageSender(platform="slack", id="B1", kind="bot")
+    assert call.kwargs["sender"] == MessageSender(platform="slack", bot_id="B1")
 
 
 async def test_send_agent_message_rejects_an_invalid_start_config_as_bad_request() -> None:

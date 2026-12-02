@@ -1023,14 +1023,13 @@ func (m CloseSessionOutput) MarshalJSON() ([]byte, error) {
 // cannot set it. Agent Kit does not authenticate it, so it is as trustworthy as the
 // callers allowed to reach this endpoint.
 type MessageSender struct {
-	// Platform The system id belongs to, e.g. slack, teams, linear
+	// Platform The system the IDs belong to, e.g. slack, teams, linear
 	Platform string `json:"platform"`
-	// ID That platform's ID for the sender: a user ID, or a bot ID when kind is bot
-	ID string `json:"id"`
-	// Kind What id identifies: user (a person's account, the default when omitted) or bot
-	// (a bot or app). A string rather than an enum so a later kind is not rejected; treat
-	// an unknown kind as not a user.
-	Kind *string `json:"kind,omitempty"`
+	// UserID The person who sent the message. Set only for a person: unset when a bot sent
+	// it, even if the bot has a user account
+	UserID *string `json:"userId,omitempty"`
+	// BotID The bot or app that sent the message, when one did
+	BotID *string `json:"botId,omitempty"`
 }
 
 // Validate checks m against every constraint and returns a PayloadValidationError
@@ -1053,7 +1052,7 @@ func (m *MessageSender) UnmarshalJSON(data []byte) error {
 	var errs []Violation
 	for k := range all {
 		switch k {
-		case "platform", "id", "kind":
+		case "platform", "userId", "botId":
 		default:
 			errs = append(errs, Violation{memberPath(k), "unknown field"})
 		}
@@ -1068,11 +1067,11 @@ func (m *MessageSender) UnmarshalJSON(data []byte) error {
 	if v, ok := parseStringField(get("platform"), "platform", true, false, &errs); ok {
 		m.Platform = v
 	}
-	if v, ok := parseStringField(get("id"), "id", true, false, &errs); ok {
-		m.ID = v
+	if v, ok := parseStringField(get("userId"), "userId", false, false, &errs); ok {
+		m.UserID = &v
 	}
-	if v, ok := parseStringField(get("kind"), "kind", false, false, &errs); ok {
-		m.Kind = &v
+	if v, ok := parseStringField(get("botId"), "botId", false, false, &errs); ok {
+		m.BotID = &v
 	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
@@ -1087,9 +1086,11 @@ func (m MessageSender) MarshalJSON() ([]byte, error) {
 	addViolations(&errs, m.Validate())
 	out := map[string]json.RawMessage{}
 	marshalField(out, "platform", m.Platform, &errs)
-	marshalField(out, "id", m.ID, &errs)
-	if m.Kind != nil {
-		marshalField(out, "kind", *m.Kind, &errs)
+	if m.UserID != nil {
+		marshalField(out, "userId", *m.UserID, &errs)
+	}
+	if m.BotID != nil {
+		marshalField(out, "botId", *m.BotID, &errs)
 	}
 	if len(errs) > 0 {
 		return nil, newPayloadValidationError(errs)

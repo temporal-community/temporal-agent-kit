@@ -7,16 +7,21 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-hold",
-            "name": "ask_client",
-            "args": {
-              "question": "Continue?"
-            }
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-hold",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
+            ]
           },
           {
             "step": "model",
-            "id": "model-call-1",
+            "id": "model-call-2",
             "reply": [
               "First."
             ]
@@ -36,7 +41,7 @@
         "steps": [
           {
             "step": "model",
-            "id": "model-call-2",
+            "id": "model-call-3",
             "reply": [
               "Second."
             ]

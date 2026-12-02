@@ -57,10 +57,10 @@ class ModelStep(_Step):
     usage: TokenUsage | None = None
 
 
-class ToolStep(_Step):
-    """One tool call run without a model requesting it."""
+class StandaloneToolCallStep(_Step):
+    """One standalone tool call the agent's code makes, outside any model interaction."""
 
-    step: Literal["tool"] = "tool"
+    step: Literal["standalone_tool_call"] = "standalone_tool_call"
     id: str
     name: ToolName
     args: dict[str, JsonValue] = {}
@@ -110,7 +110,7 @@ class RaiseStep(_Step):
 
 Step = Annotated[
     ModelStep
-    | ToolStep
+    | StandaloneToolCallStep
     | StateSetStep
     | StateDeleteStep
     | SubagentStartStep

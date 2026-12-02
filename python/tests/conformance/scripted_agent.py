@@ -32,6 +32,7 @@ from tests.conformance.script import (
     RaiseStep,
     Script,
     ScriptReply,
+    StandaloneToolCallStep,
     StateDeleteStep,
     StateSetStep,
     SteerStep,
@@ -39,7 +40,6 @@ from tests.conformance.script import (
     SubagentStartStep,
     SubagentStopStep,
     ToolCall,
-    ToolStep,
 )
 
 SCRIPTED_AGENT = "ScriptedAgent"
@@ -149,13 +149,11 @@ class ScriptedAgent:
         """Play the script; joins an open turn."""
         return await self._play(script)
 
-    async def _run_tool(self, call: ToolCall | ToolStep) -> None:
+    async def _run_tool(self, call: ToolCall | StandaloneToolCallStep) -> None:
         try:
             await self._runner.run_tool(call.id, TOOLS[call.name], **call.args)
         except Exception:  # noqa: BLE001 — a failed call is the model's next input
             pass
-        # As an AI-SDK adapter does, for the result it hands the model.
-        self._runner.claim_steering(tool_id=call.id)
 
     async def _play(self, script: Script) -> ScriptReply:
         reply: list[str] = []
@@ -184,7 +182,8 @@ class ScriptedAgent:
                     )
                     for call in step.tool_calls:
                         await self._run_tool(call)
-                case ToolStep():
+                        self._runner.claim_steering(tool_id=call.id)
+                case StandaloneToolCallStep():
                     await self._run_tool(step)
                 case SteerStep():
                     self._runner.steer(step.text)

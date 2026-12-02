@@ -41,12 +41,17 @@
             }
           },
           {
-            "step": "tool",
-            "id": "call-hold",
-            "name": "ask_client",
-            "args": {
-              "question": "Continue?"
-            }
+            "step": "model",
+            "id": "model-call-3",
+            "tool_calls": [
+              {
+                "id": "call-hold",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
+            ]
           },
           {
             "step": "subagent_stop",
@@ -54,7 +59,7 @@
           },
           {
             "step": "model",
-            "id": "model-call-3",
+            "id": "model-call-4",
             "reply": [
               "Done."
             ]

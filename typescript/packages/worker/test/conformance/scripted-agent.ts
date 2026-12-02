@@ -104,8 +104,6 @@ async function runTool(
 ): Promise<void> {
   // A failed call is the model's next input.
   await runner.runTool(call.id, TOOLS[call.name], call.args).catch(() => undefined);
-  // As an AI-SDK adapter does, for the result it hands the model.
-  runner.claimSteering({ toolId: call.id });
 }
 
 async function playScript(
@@ -140,9 +138,12 @@ async function playScript(
           model: step.model,
           usage: step.usage,
         });
-        for (const call of step.tool_calls) await runTool(runner, call);
+        for (const call of step.tool_calls) {
+          await runTool(runner, call);
+          runner.claimSteering({ toolId: call.id });
+        }
         break;
-      case "tool":
+      case "standalone_tool_call":
         await runTool(runner, step);
         break;
       case "steer":

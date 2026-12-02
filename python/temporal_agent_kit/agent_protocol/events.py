@@ -602,9 +602,6 @@ class ToolRequested(
     """
 
     type: Literal[AgentEventType.TOOL_REQUESTED] = AgentEventType.TOOL_REQUESTED
-    model_interaction_id: str = Field(
-        description="Identifier of the model interaction that requested this tool call."
-    )
     tool_input: dict[str, Any] = Field(
         default_factory=dict,
         description="The full arguments of the requested call, so a UI can render the pending "

@@ -7,49 +7,50 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-add",
-            "name": "add",
-            "args": {
-              "a": 2,
-              "b": 3
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-lookup",
-            "name": "lookup",
-            "args": {
-              "key": "k1"
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-echo",
-            "name": "echo",
-            "args": {
-              "text": "hi"
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-noop",
-            "name": "noop",
-            "args": {
-              "text": "x"
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-fail",
-            "name": "fail",
-            "args": {
-              "message": "broken"
-            }
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-add",
+                "name": "add",
+                "args": {
+                  "a": 2,
+                  "b": 3
+                }
+              },
+              {
+                "id": "call-lookup",
+                "name": "lookup",
+                "args": {
+                  "key": "k1"
+                }
+              },
+              {
+                "id": "call-echo",
+                "name": "echo",
+                "args": {
+                  "text": "hi"
+                }
+              },
+              {
+                "id": "call-noop",
+                "name": "noop",
+                "args": {
+                  "text": "x"
+                }
+              },
+              {
+                "id": "call-fail",
+                "name": "fail",
+                "args": {
+                  "message": "broken"
+                }
+              }
+            ]
           },
           {
             "step": "model",
-            "id": "model-call-1",
+            "id": "model-call-2",
             "reply": [
               "Done."
             ]

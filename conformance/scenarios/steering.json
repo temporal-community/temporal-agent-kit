@@ -60,12 +60,17 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-more",
-            "name": "ask_client",
-            "args": {
-              "question": "Anything else?"
-            }
+            "step": "model",
+            "id": "model-call-3",
+            "tool_calls": [
+              {
+                "id": "call-more",
+                "name": "ask_client",
+                "args": {
+                  "question": "Anything else?"
+                }
+              }
+            ]
           },
           {
             "step": "steer",

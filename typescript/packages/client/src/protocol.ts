@@ -858,7 +858,7 @@ export interface ToolProgressDelta {
 export interface ToolRequested {
   type: "tool_requested";
   /**
-   * Identifier of the model interaction that requested this tool call.
+   * Identifier for this model interaction.
    */
   model_interaction_id: string;
   /**

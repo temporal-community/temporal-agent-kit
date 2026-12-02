@@ -7,16 +7,21 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-opener",
-            "name": "ask_client",
-            "args": {
-              "question": "Continue?"
-            }
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-opener",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
+            ]
           },
           {
             "step": "model",
-            "id": "model-call-1",
+            "id": "model-call-2",
             "reply": [
               "Opener done."
             ]
@@ -35,16 +40,21 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-joined",
-            "name": "ask_client",
-            "args": {
-              "question": "Continue?"
-            }
+            "step": "model",
+            "id": "model-call-3",
+            "tool_calls": [
+              {
+                "id": "call-joined",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
+            ]
           },
           {
             "step": "model",
-            "id": "model-call-2",
+            "id": "model-call-4",
             "reply": [
               "Joined done."
             ]

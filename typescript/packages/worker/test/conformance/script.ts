@@ -36,9 +36,9 @@ const ModelStep = z.strictObject({
   usage: TokenUsage.nullable().default(null),
 });
 
-/** One tool call run without a model requesting it. */
-const ToolStep = z.strictObject({
-  step: z.literal("tool"),
+/** One standalone tool call the agent's code makes, outside any model interaction. */
+const StandaloneToolCallStep = z.strictObject({
+  step: z.literal("standalone_tool_call"),
   id: z.string(),
   name: z.enum(TOOL_NAMES),
   args: z.record(z.string(), z.json()).default({}),
@@ -73,7 +73,7 @@ const RaiseStep = z.strictObject({ step: z.literal("raise"), message: z.string()
 
 const Step = z.discriminatedUnion("step", [
   ModelStep,
-  ToolStep,
+  StandaloneToolCallStep,
   StateSetStep,
   StateDeleteStep,
   SubagentStartStep,

@@ -12,26 +12,19 @@ import type {
 import type { AgentApi } from "$lib/api/client";
 import type {
   AgentDescriptor,
+  AgentRegistration,
   FileChunk,
   FileViewRequest,
   JsonRecord,
   OKFGraph,
   OKFGraphRequest,
-  Session
+  Session,
+  SessionsPage
 } from "$lib/api/types";
 import { SYNTHESIZED, isClientSideStreamError } from "$lib/api/types";
 import { HttpAgentApi, workflowGone } from "$lib/api/httpClient";
 import { contextWindowUsage, summarizeCost, usagePointAt, usageTimelineBuilder } from "$lib/cost/pricing";
-import { chooseBootSession } from "./bootSession";
-import { defaultBootAgent } from "./initData";
-import {
-  readOperatorPrefs,
-  readStoredActiveSessionId,
-  readUrlSessionId,
-  writeOperatorPrefs,
-  writeStoredActiveSessionId,
-  writeUrlSessionId
-} from "./agentRunStorage";
+import { clearUrlSessionId, readOperatorPrefs, readUrlSessionId, writeOperatorPrefs, writeUrlSessionId } from "./agentRunStorage";
 import {
   agentTreeGraphBuilder,
   heldIdsFromFrame,
@@ -294,6 +287,9 @@ export class AgentRunController {
   sending = $state(false);
   creatingSession = $state(false);
   refreshingSessions = $state(false);
+  /** Where the next page of older sessions starts; null once the list reaches the oldest. */
+  sessionsNextPageToken = $state<string | null>(null);
+  loadingOlderSessions = $state(false);
   /** List-load failure for the picker; never the stream connection banner. */
   sessionsError = $state<string | null>(null);
   /** The agent-picker's own pair, so a worker re-check reports where it was asked for. */
@@ -307,6 +303,9 @@ export class AgentRunController {
   agents = $state<AgentDescriptor[]>([]);
   sessions = $state<Session[]>([]);
   session = $state<Session | null>(null);
+  /** The session the address bar named at load that the session manager doesn't list, until a
+   *  session opens or the reader dismisses it. */
+  missingLinkedSession = $state<string | null>(null);
   lastResumeOffset = $state(0);
   #streamVersion = 0;
   #connectionVersion = 0;
@@ -315,6 +314,8 @@ export class AgentRunController {
   #agentsLoad: Promise<void> | null = null;
   /** Single-flight promise for listSessions loads. */
   #sessionsLoad: Promise<void> | null = null;
+  /** Sessions this console created that no list has carried yet: visibility can trail a start. */
+  #unlistedCreated = new Set<string>();
   #sessionsLoaded = $state(false);
   /** A list came back from the server, so `sessions` is more than a row painted from cache. */
   get sessionsLoaded(): boolean {
@@ -457,7 +458,7 @@ export class AgentRunController {
       window.addEventListener("pagehide", this.#persistBeforeLeaving);
     }
     if (typeof BroadcastChannel === "function") {
-      this.#tabs = new BroadcastChannel("agent-harness-console");
+      this.#tabs = new BroadcastChannel("agent-kit-console");
       this.#tabs.onmessage = ({ data }: MessageEvent<{ wake?: string }>) => {
         if (data.wake !== undefined && data.wake === this.session?.workflow_id) this.#ensureStreamLive();
       };
@@ -1028,22 +1029,34 @@ export class AgentRunController {
     this.connectionError = null;
 
     let streaming = false;
+    /* Read before anything opens: opening a session writes its id into the address bar. */
+    const linkedSessionId = readUrlSessionId();
     try {
-      await this.#paintSnapshot();
+      if (linkedSessionId) await this.#paintSnapshot(linkedSessionId);
       const painted = this.session;
-      if (painted) {
+      if (painted && linkedSessionId) {
         /* Opened before the lists load: its frames are in IndexedDB and its stream is its own
-           workflow's, while the lists are Session Manager queries that hang for as long as
-           that worker does. The lists load even if opening it fails. */
+           workflow's, so a list that is slow to answer holds none of it up. The lists load
+           even if opening it fails. */
         try {
           streaming = await this.#openSession(painted, connectionVersion, "Failed to initialize agent session.");
         } finally {
-          void this.#confirmBootSession(painted, connectionVersion);
+          void this.#confirmBootSession(painted, linkedSessionId, connectionVersion);
         }
         return;
       }
-      this.session = await this.#bootSession();
-      streaming = await this.#openSession(this.session, connectionVersion, "Failed to initialize agent session.");
+      const session = await this.#bootSession(linkedSessionId);
+      if (!session) {
+        /* A link to a session the session manager doesn't list, mistyped or purged: say so,
+           and drop it so a reload doesn't land here again. */
+        if (linkedSessionId && this.#isCurrentConnection(connectionVersion)) {
+          this.missingLinkedSession = linkedSessionId;
+          clearUrlSessionId();
+        }
+        return;
+      }
+      this.session = session;
+      streaming = await this.#openSession(session, connectionVersion, "Failed to initialize agent session.");
     } catch (error) {
       if (this.#isCurrentConnection(connectionVersion) && !isAbortError(error)) {
         this.connectionError =
@@ -1054,50 +1067,25 @@ export class AgentRunController {
     }
   }
 
-  /** The session boot opens: the address bar's, else the remembered one, else a new one. */
-  async #bootSession(): Promise<Session> {
-    const agents = await this.#loadAgents();
-    if (agents.length === 0) throw new Error("No agent is registered.");
-    /* Boot has nobody to ask for init data, so it never picks an agent that requires it. */
-    const defaultAgent = defaultBootAgent(agents);
-
-    await this.#loadSessions();
-    /* An address-bar id is a request, so it skips chooseBootSession's rule for leaving an
-       empty remembered session behind. */
-    const linkedSessionId = readUrlSessionId();
-    const storedSessionId = readStoredActiveSessionId();
-    let openable = linkedSessionId ? await this.#resolveSessionById(linkedSessionId) : null;
-    openable ??= chooseBootSession(
-      this.sessions,
-      storedSessionId,
-      defaultAgent?.workflow_type ?? agents[0]!.workflow_type
-    );
-
-    if (!openable && storedSessionId) {
-      openable = await this.#resolveSessionById(storedSessionId);
-    }
-    if (openable) return openable;
-    if (!defaultAgent) {
-      throw new Error(
-        "Every registered agent needs init data to start. Start one from New session."
-      );
-    }
-    const created = await this.#api.createSession({
-      agent_workflow_type: defaultAgent.workflow_type
-    });
-    this.sessions = [...this.sessions, created];
-    return created;
+  /**
+   * Load the agents and sessions the console lists, and return the session the address bar
+   * names, closed or not. Null without one: the console opens on its list of sessions and
+   * agents, and boot never starts a workflow itself.
+   */
+  async #bootSession(linkedSessionId: string | null): Promise<Session | null> {
+    await Promise.all([this.#loadAgents(), this.#loadSessions()]);
+    return linkedSessionId ? this.#resolveSessionById(linkedSessionId) : null;
   }
 
   /**
    * Check the painted session against what boot would have opened, once the lists answer.
-   * It stays open unless that is another run (purged, or its id reused); a list that fails
-   * is the picker's error, not the open session's.
+   * It stays open unless its id now names another run; a list that fails is the picker's
+   * error, not the open session's.
    */
-  async #confirmBootSession(painted: Session, connectionVersion: number): Promise<void> {
+  async #confirmBootSession(painted: Session, linkedSessionId: string, connectionVersion: number): Promise<void> {
     try {
-      const session = await this.#bootSession();
-      if (!this.#isCurrentConnection(connectionVersion)) return;
+      const session = await this.#bootSession(linkedSessionId);
+      if (!session || !this.#isCurrentConnection(connectionVersion)) return;
       if (runKeyOf(session) === runKeyOf(painted)) {
         /* Same run. A row synthesized from the frame store has no agent type yet;
            take the list's copy and leave the frames that are already projected. */
@@ -1119,6 +1107,7 @@ export class AgentRunController {
    * False when no stream was started: the workflow is closed or the session was switched.
    */
   async #openSession(session: Session, connectionVersion: number, message: string): Promise<boolean> {
+    this.missingLinkedSession = null;
     this.#rememberActiveSession(session.workflow_id);
     void this.#fetchAgentInterface(session.workflow_id);
     /* Awaited so the cache lands before the live stream opens: interleaving
@@ -1132,48 +1121,90 @@ export class AgentRunController {
   }
 
   #rememberActiveSession(sessionId: string): void {
-    writeStoredActiveSessionId(sessionId);
     writeUrlSessionId(sessionId);
   }
 
   /**
-   * Deep-link / URL session: find it in the list, re-listing once if it is not there.
-   * Main has no per-session GET, so an id that never appears in ``listSessions`` cannot
-   * be opened.
+   * Deep-link / URL session: find it in the loaded list, or else ask the server for it by
+   * id, since it may be on a page the list has not loaded. A session found that way joins
+   * the list.
    *
-   * NOT_FOUND is excluded on the same terms chooseBootSession excludes it, and for the
-   * same reason: Temporal has purged the workflow and /api/attach answers 500, so the
-   * row can only open an empty console. Without this the exclusion does not survive
-   * boot — initialize() asks chooseBootSession, which declines the purged id, and then
-   * asks here for the very id it just declined.
+   * NOT_FOUND is excluded: Temporal has purged the workflow and /api/attach answers 500,
+   * so the row can only open an empty console.
    */
   async #resolveSessionById(sessionId: string): Promise<Session | null> {
-    const openable = (): Session | null =>
-      this.sessions.find(
-        (item) => item.workflow_id === sessionId && item.execution_status !== "NOT_FOUND"
-      ) ?? null;
-
-    const known = openable();
+    const known = this.sessions.find(
+      (item) => item.workflow_id === sessionId && item.execution_status !== "NOT_FOUND"
+    );
     if (known) return known;
+    let session: Session | null;
     try {
-      await this.#loadSessions();
+      session = await this.#api.getSession(sessionId);
     } catch {
       return null;
     }
-    return openable();
+    if (!session) return null;
+    if (!this.sessions.some((item) => item.workflow_id === sessionId)) {
+      this.sessions = [...this.sessions, session];
+    }
+    return session;
   }
 
   async #loadSessions(): Promise<void> {
     if (this.#sessionsLoad) return this.#sessionsLoad;
     this.#sessionsLoad = (async () => {
-      const sessions = await this.#api.listSessions();
-      this.sessions = sessions;
-      this.#applySessionExecutionStates(sessions);
+      const page = await this.#api.listSessions();
+      this.#mergeFirstPage(page);
+      this.#applySessionExecutionStates(page.sessions);
       this.#sessionsLoaded = true;
     })().finally(() => {
       this.#sessionsLoad = null;
     });
     return this.#sessionsLoad;
+  }
+
+  /**
+   * Take a fresh first page without losing what the list holds past it. Kept beside the page:
+   * sessions this console created that the page does not carry yet, and, while there are older
+   * pages, the older sessions already loaded. A session missing from inside the page's span is
+   * gone, and is dropped.
+   */
+  #mergeFirstPage(page: SessionsPage): void {
+    const listed = new Set(page.sessions.map((session) => session.workflow_id));
+    for (const id of listed) this.#unlistedCreated.delete(id);
+    const created = this.sessions.filter((session) => this.#unlistedCreated.has(session.workflow_id));
+    const oldest = page.sessions.at(-1)?.created_at ?? -Infinity;
+    const older =
+      page.next_page_token === null
+        ? []
+        : this.sessions.filter(
+            (session) =>
+              !listed.has(session.workflow_id) &&
+              !this.#unlistedCreated.has(session.workflow_id) &&
+              session.created_at < oldest
+          );
+    this.sessions = [...created, ...page.sessions, ...older];
+    // The older sessions kept are where the list had paged to, so it carries on from there.
+    if (older.length === 0) this.sessionsNextPageToken = page.next_page_token;
+  }
+
+  /** Load the next page of older sessions, when there is one. */
+  async loadOlderSessions(): Promise<void> {
+    const pageToken = this.sessionsNextPageToken;
+    if (pageToken === null || this.loadingOlderSessions) return;
+    this.loadingOlderSessions = true;
+    this.sessionsError = null;
+    try {
+      const page = await this.#api.listSessions(pageToken);
+      const known = new Set(this.sessions.map((session) => session.workflow_id));
+      this.sessions = [...this.sessions, ...page.sessions.filter((session) => !known.has(session.workflow_id))];
+      this.#applySessionExecutionStates(page.sessions);
+      this.sessionsNextPageToken = page.next_page_token;
+    } catch (error) {
+      this.sessionsError = error instanceof Error ? error.message : "Failed to load older sessions.";
+    } finally {
+      this.loadingOlderSessions = false;
+    }
   }
 
   async refreshSessions(): Promise<void> {
@@ -1282,7 +1313,8 @@ export class AgentRunController {
           : { agent_workflow_type: agent.workflow_type, data }
       );
 
-      this.sessions = [...this.sessions.filter((item) => item.workflow_id !== session.workflow_id), session];
+      this.#unlistedCreated.add(session.workflow_id);
+      this.sessions = [session, ...this.sessions.filter((item) => item.workflow_id !== session.workflow_id)];
       if (!this.#isCurrentConnection(connectionVersion)) return;
 
       connectionVersion = this.#beginConnection();
@@ -1334,6 +1366,21 @@ export class AgentRunController {
       return;
     }
     await this.#switchSession(session);
+  }
+
+  /**
+   * Close the open session's view and return to the console's lists. Its workflow is left as
+   * it is: ending it is `endSession`.
+   */
+  closeSessionView(): void {
+    if (!this.session) return;
+    this.#beginConnection();
+    this.#resetSessionView();
+    this.session = null;
+    this.connecting = false;
+    this.sending = false;
+    this.connectionError = null;
+    clearUrlSessionId();
   }
 
   async #switchSession(session: Session): Promise<void> {
@@ -1802,7 +1849,7 @@ export class AgentRunController {
     ++this.#sendVersion;
     this.sending = true;
     this.connectionError = null;
-    this.#recordInitialUserMessage(displayText);
+    this.#recordTitle(displayText);
 
     const submitted = this.#submitQueue.then(async () => {
       if (this.session?.workflow_id !== session.workflow_id) return;
@@ -1984,11 +2031,10 @@ export class AgentRunController {
   /**
    * Re-list the agents, unconditionally.
    *
-   * `#loadAgents` caches forever, which is right for the registry half — the set of
-   * launchable agents does not change while the page is open — and wrong for the worker
-   * half now riding along with it. A worker can come up or go down between two opens of
-   * the picker, so a cached "Ready" is the exact claim this is meant to stop making.
-   * Hence no age gate anywhere below: every ask goes to the server.
+   * `#loadAgents` keeps the first list, which is wrong for both halves of it: agents are
+   * registered, retired and deleted while the page is open, and a worker can come up or go
+   * down between two opens of the picker, so a cached "Ready" is the exact claim this is
+   * meant to stop making. Hence no age gate anywhere below: every ask goes to the server.
    *
    * One flight at a time: a double-click on New would otherwise race two lists into
    * `agents`, and the loser could be the older answer.
@@ -2041,30 +2087,50 @@ export class AgentRunController {
     }
   }
 
-  #recordInitialUserMessage(message: string): void {
+  /** Register every agent, or none, then re-list them. Throws the server's refusal. */
+  async registerAgents(registrations: AgentRegistration[]): Promise<void> {
+    await this.#api.registerAgents(registrations);
+    await this.#loadAgentsFresh();
+  }
+
+  /** The agent as it was registered: what a download writes and a restore sends back. */
+  agentRegistration(key: string): Promise<AgentRegistration> {
+    return this.#api.agentRegistration(key);
+  }
+
+  async retireAgent(key: string): Promise<void> {
+    await this.#api.retireAgent(key);
+    await this.#loadAgentsFresh();
+  }
+
+  async deleteAgent(key: string): Promise<void> {
+    await this.#api.deleteAgent(key);
+    await this.#loadAgentsFresh();
+  }
+
+  #recordTitle(message: string): void {
     const session = this.session;
     if (!session) return;
     this.sessions = this.sessions.map((item) =>
-      item.workflow_id === session.workflow_id && !item.initial_user_message
-        ? { ...item, initial_user_message: message }
+      item.workflow_id === session.workflow_id && !item.title
+        ? { ...item, title: message }
         : item
     );
-    if (!session.initial_user_message) {
-      this.session = { ...session, initial_user_message: message };
+    if (!session.title) {
+      this.session = { ...session, title: message };
     }
   }
 
   /**
-   * Open the session the URL or storage asks for from what this browser already
+   * Open the session the address bar names from what this browser already
    * stored, before `/api/agents` or the session list. A view paints the chat at
    * once; the run's frames are enough on their own to project the graph, chat
    * and timeline. Names and worker status fill in when the catalog answers.
    * The run the view belonged to is checked once the session list says which
    * run that is.
    */
-  async #paintSnapshot(): Promise<void> {
-    const sessionId = readUrlSessionId() ?? readStoredActiveSessionId();
-    if (!sessionId || this.session) return;
+  async #paintSnapshot(sessionId: string): Promise<void> {
+    if (this.session) return;
     const view = await readLatestView<ViewSnapshot>(sessionId);
     if (this.session) return;
     if (view?.session) {
@@ -2293,7 +2359,7 @@ export class AgentRunController {
       this.sending = false;
     }
     if (isRootFrame && frame.event === "message_accepted" && frame.data.turn_number === 1) {
-      this.#recordInitialUserMessage(
+      this.#recordTitle(
         renderUserMessage(frame.data.handler, frame.data.payload)
       );
     }

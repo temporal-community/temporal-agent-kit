@@ -214,8 +214,12 @@
   --control-height: 28px;
   /* The tallest an image in a reply or tool output draws; a graph card sets a smaller one. */
   --image-max-height: 320px;
+  /* The smallest a pointer target draws: WCAG 2.5.8's 24px square. */
+  --target-min: 24px;
   /* Bare icon toggles that sit inside a text row rather than on a control row. */
-  --icon-target: 20px;
+  --icon-target: var(--target-min);
+  /* One row of a file tree. MountTrees' window estimate is this number. */
+  --tree-row: 20px;
   /* A header row atop a pane or a drawer: one icon target between two --gap-md, and its hairline. */
   --head-height: calc(var(--icon-target) + 2 * var(--gap-md) + 1px);
   /* A folded pane. Wide enough for a sideways kind label and a status pixel. */
@@ -846,6 +850,86 @@ pre[data-language]::before,
 
   .head-button:active:not(:disabled) {
     transform: none;
+  }
+}
+
+/* A popover menu of actions or a checklist, opened from a table's column or row or a pane head
+   and placed with `placeMenu`. */
+.table-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 180px;
+  padding: var(--gap-xs);
+  border: 0;
+  background: var(--surface-3);
+  box-shadow: var(--shadow-dropdown);
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.table-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.table-menu > button,
+.menu-check {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-height: var(--control-height);
+  padding: 0 var(--gap-md) 0 var(--gap-sm);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu-check span:first-of-type {
+  flex: 1;
+}
+
+.menu-check input {
+  accent-color: var(--accent);
+}
+
+.menu-count {
+  color: var(--text-4);
+}
+
+/* One checklist of several in a menu, under the heading that names it. */
+.menu-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-group + .menu-group {
+  margin-top: var(--gap-xs);
+  border-top: 1px solid var(--border);
+}
+
+.menu-heading {
+  padding: var(--gap-sm) var(--gap-sm) var(--gap-xs);
+  color: var(--text-4);
+}
+
+.menu-clear {
+  border-top: 1px solid var(--border) !important;
+  color: var(--accent-soft) !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .table-menu > button:hover,
+  .menu-check:hover {
+    background: var(--control-hover);
+    color: var(--text-1);
   }
 }
 

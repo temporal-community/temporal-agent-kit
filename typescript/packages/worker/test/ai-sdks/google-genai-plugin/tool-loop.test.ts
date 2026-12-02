@@ -9,8 +9,8 @@ import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { GoogleGenAIPlugin } from "../../../src/ai-sdks/google-genai-plugin/index.ts";
-import { AgentClient } from "../../../src/harness/agent-client.ts";
-import { AgentHarnessPlugin, toolActivity } from "../../../src/index.ts";
+import { AgentClient } from "../../../src/agent-client.ts";
+import { AgentKitPlugin, toolActivity } from "../../../src/index.ts";
 import { assertMatch } from "../../match.ts";
 import { collect, one, send, startServer, typesFor, type TemporalServer } from "../../support.ts";
 import { MODEL, getWeather } from "./agents.ts";
@@ -68,7 +68,7 @@ describe("a Gemini Interactions tool loop", () => {
       workflowsPath: AGENTS,
       plugins: [
         new GoogleGenAIPlugin(gemini),
-        new AgentHarnessPlugin({
+        new AgentKitPlugin({
           tools: [toolActivity(getWeather, async ({ city }) => `sunny in ${city}`)],
         }),
       ],
@@ -96,6 +96,9 @@ describe("a Gemini Interactions tool loop", () => {
       await send(handle, "ask", { text: "Weather in Paris?" });
       const events = (await collect(client, workflowId)).map((e) => e.event);
 
+      const [first, second] = events
+        .filter((e) => e.type === "model_interaction_started")
+        .map((e) => (e as { model_interaction_id: string }).model_interaction_id);
       assert.deepStrictEqual(events, [
         {
           type: "message_accepted",
@@ -105,16 +108,22 @@ describe("a Gemini Interactions tool loop", () => {
         },
         { type: "turn_started" },
         { type: "message_handler_start" },
-        { type: "model_interaction_started", model: MODEL },
-        { type: "reply_delta", text: "Let me " },
-        { type: "reply_delta", text: "check." },
+        { type: "model_interaction_started", model_interaction_id: first, model: MODEL },
+        { type: "reply_delta", model_interaction_id: first, text: "Let me " },
+        { type: "reply_delta", model_interaction_id: first, text: "check." },
         {
           type: "tool_requested",
+          model_interaction_id: first,
           tool_id: "call_1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },
         },
-        { type: "model_interaction_ended", model: MODEL, usage: tokenUsage(10) },
+        {
+          type: "model_interaction_ended",
+          model_interaction_id: first,
+          model: MODEL,
+          usage: tokenUsage(10),
+        },
         {
           type: "tool_start",
           tool_id: "call_1",
@@ -127,10 +136,15 @@ describe("a Gemini Interactions tool loop", () => {
           tool_name: "get_weather",
           tool_output: "sunny in Paris",
         },
-        { type: "model_interaction_started", model: MODEL },
-        { type: "reply_delta", text: "It is sunny " },
-        { type: "reply_delta", text: "in Paris." },
-        { type: "model_interaction_ended", model: MODEL, usage: tokenUsage(20) },
+        { type: "model_interaction_started", model_interaction_id: second, model: MODEL },
+        { type: "reply_delta", model_interaction_id: second, text: "It is sunny " },
+        { type: "reply_delta", model_interaction_id: second, text: "in Paris." },
+        {
+          type: "model_interaction_ended",
+          model_interaction_id: second,
+          model: MODEL,
+          usage: tokenUsage(20),
+        },
         { type: "message_handler_end", output: { text: "It is sunny in Paris." } },
         { type: "turn_end" },
       ]);

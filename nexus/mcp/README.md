@@ -37,7 +37,7 @@ uv pip install -e './nexus/mcp[pydantic-ai]'
 To install from GitHub before the package is published, run:
 
 ```sh
-uv add "temporal-nexus-mcp @ git+https://github.com/temporal-community/temporal-agent-harness.git#subdirectory=nexus/mcp"
+uv add "temporal-nexus-mcp @ git+https://github.com/temporal-community/temporal-agent-kit.git#subdirectory=nexus/mcp"
 ```
 
 ## Select an API
@@ -187,15 +187,15 @@ The optional `request_context_factory` callback receives MCP `_meta`, or `None`
 during tool discovery. By default,
 `_meta["io.temporal/idempotencyKey"]` sets the Nexus idempotency key.
 
-### OpenAI Agents in an Agent Harness workflow
+### OpenAI Agents in an Agent Kit workflow
 
-Use the Agent Harness
-[`nexus_native_mcp_server`](../../temporal_agent_harness/ai_sdks/openai_agents/workflow.py)
+Use the Agent Kit
+[`nexus_native_mcp_server`](../../temporal_agent_kit/ai_sdks/openai_agents/workflow.py)
 factory inside a Temporal workflow:
 
 ```python
 from agents import Agent
-from temporal_agent_harness.ai_sdks.openai_agents.workflow import (
+from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
     nexus_native_mcp_server,
 )
 
@@ -225,7 +225,7 @@ nexus_tools = NexusToolset.for_service(
     "weather",
     "weather-endpoint",
 )
-agent = Agent("openai:gpt-5.1", toolsets=[nexus_tools])
+agent = Agent("openai:gpt-6-sol", toolsets=[nexus_tools])
 result = await agent.run("What is the forecast for Boston?")
 ```
 
@@ -327,7 +327,7 @@ become a native Nexus service.
 
 ```python
 from agents import Agent
-from temporal_agent_harness.ai_sdks.openai_agents.workflow import (
+from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
     nexus_tools_gateway,
 )
 

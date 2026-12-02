@@ -3,6 +3,8 @@ import type {
   CallbackResultResponse,
   AgentInterfaceFunction,
   AgentStatusResponse,
+  AgentDescriptor,
+  AgentRegistration,
   AgentRegistryResponse,
   AgentSseFrame,
   ChatRequest,
@@ -13,7 +15,9 @@ import type {
   OKFConcept,
   OKFGraph,
   OKFGraphRequest,
+  RegisterAgentsResponse,
   Session,
+  SessionsPage,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -119,33 +123,96 @@ const montyInterface: AgentInterfaceFunction[] = [
   }
 ];
 
+const MOCK_SESSIONS_PAGE_SIZE = 100;
+
 export class MockAgentApi implements AgentApi {
   #scenario: MockScenario;
   #sessions: Session[];
+  #agents: AgentDescriptor[];
+  #registrations = new Map<string, AgentRegistration>();
 
   constructor(scenario: MockScenario = realisticQaScenario) {
     this.#scenario = scenario;
     this.#sessions = [...scenario.sessions];
+    this.#agents = [...scenario.agents];
   }
 
   async listAgents(): Promise<AgentRegistryResponse> {
-    return { agents: this.#scenario.agents };
+    return { agents: this.#agents };
   }
 
-  async listSessions(): Promise<Session[]> {
-    return this.#sessions;
+  /** Keeps the registry in memory, applying the server's rule that a workflow type has one key. */
+  async registerAgents(agents: AgentRegistration[]): Promise<RegisterAgentsResponse> {
+    const keys = new Set(agents.map((agent) => agent.key));
+    for (const agent of agents) {
+      const owner = this.#agents.find((item) => item.workflow_type === agent.workflow_type && !keys.has(item.key));
+      if (owner) throw new Error(`The workflow type '${agent.workflow_type}' is already registered as '${owner.key}'.`);
+    }
+    const registered: AgentDescriptor[] = agents.map((agent) => ({
+      key: agent.key,
+      workflow_type: agent.workflow_type,
+      task_queue: agent.task_queue,
+      label: agent.label,
+      description: agent.description,
+      init_data: null,
+      retired: false
+    }));
+    for (const agent of agents) this.#registrations.set(agent.key, agent);
+    this.#agents = [...this.#agents.filter((item) => !keys.has(item.key)), ...registered];
+    return { agents: registered };
+  }
+
+  async agentRegistration(key: string): Promise<AgentRegistration> {
+    const agent = this.#agents.find((item) => item.key === key);
+    if (!agent) throw new Error(`No agent '${key}' is registered.`);
+    return (
+      this.#registrations.get(key) ?? {
+        key: agent.key,
+        workflow_type: agent.workflow_type,
+        task_queue: agent.task_queue,
+        label: agent.label,
+        description: agent.description,
+        schema: null
+      }
+    );
+  }
+
+  async retireAgent(key: string): Promise<void> {
+    this.#agents = this.#agents.map((item) => (item.key === key ? { ...item, retired: true } : item));
+  }
+
+  async deleteAgent(key: string): Promise<void> {
+    this.#agents = this.#agents.filter((item) => item.key !== key);
+    this.#registrations.delete(key);
+  }
+
+  /** Pages as the server does, newest first; a token is the offset of the page it names. */
+  async listSessions(pageToken?: string): Promise<SessionsPage> {
+    const newestFirst = [...this.#sessions].sort((a, b) => b.created_at - a.created_at);
+    const start = pageToken ? Number(pageToken) : 0;
+    const end = start + MOCK_SESSIONS_PAGE_SIZE;
+    return {
+      sessions: newestFirst.slice(start, end),
+      next_page_token: end < newestFirst.length ? String(end) : null
+    };
+  }
+
+  async getSession(sessionId: WorkflowId): Promise<Session | null> {
+    return this.#sessions.find((item) => item.workflow_id === sessionId) ?? null;
   }
 
   async createSession(
     request: CreateSessionRequest
   ): Promise<CreateSessionResponse> {
+    if (this.#scenario.createError) throw new Error(this.#scenario.createError);
     const number = this.#sessions.length + 1;
+    const agent = this.#agents.find((item) => item.workflow_type === request.agent_workflow_type);
     const session: Session = {
       workflow_id: `agent-session-mock-${number}`,
       created_at: Date.now() / 1000,
-      label: `Session ${number}`,
+      label: agent?.label ?? request.agent_workflow_type,
       agent_workflow_type: request.agent_workflow_type,
-      initial_user_message: null,
+      title: null,
       execution_status: "RUNNING",
       closed: false
     };

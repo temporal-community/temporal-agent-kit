@@ -1861,8 +1861,46 @@ const SCALE_SCENARIOS: Record<string, ScenarioListing & { build: (name: string) 
   },
   codemode: { label: "Code Mode", group: "Agents", build: () => codeModeScenario() },
   parallel: { label: "Parallel model calls", group: "Agents", build: () => parallelModelsScenario() },
-  rings: { label: "Every ring state", group: "Agents", build: () => ringStatesScenario() }
+  rings: { label: "Every ring state", group: "Agents", build: () => ringStatesScenario() },
+  pipeline: { label: "Long model pipeline", group: "Agents", build: () => pipelineScenario() }
 };
+
+/* A long pipeline in one turn, shaped like a skill-sync agent: its code runs two tools on its own,
+   then keeps two model calls going at a time, each starting as another finishes, and after some of
+   them its code fetches pull requests without any model asking. It ends mid-flight, with two calls
+   and six fetches still running. */
+function pipelineScenario(): MockScenario {
+  let clock = 0;
+  const at = (dt = 0.2) => meta(1, (clock += dt));
+  const calls = 201;
+  const frames: AgentSseFrame[] = [
+    frame("message_accepted", { type: "message_accepted", ...at(), handler: "generate_topics", payload: { since: "2026-11-24", skill_repo: "temporalio/skill-temporal-developer" }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...at() })
+  ];
+  const codeTool = (tool_id: string, tool_name: string, tool_input: JsonRecord, output?: JsonValue) => {
+    frames.push(frame("tool_start", { type: "tool_start", ...at(0.05), tool_id, tool_name, tool_input }));
+    if (output !== undefined) frames.push(frame("tool_end", { type: "tool_end", ...at(0.3), tool_id, tool_name, tool_output: output }));
+  };
+  codeTool("ctx", "get_skill_context", { repository: "temporalio/skill-temporal-developer" }, { description: "Comprehensive skill for Temporal developers" });
+  codeTool("repos", "list_public_repositories", { org: "temporalio" }, [{ name: "temporalio/temporal" }, { name: "temporalio/sdk-python" }]);
+
+  const started = (n: number) =>
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: `pipe-${n}`, ...at(0.05), model: "jev-latest" }));
+  const ended = (n: number) =>
+    frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: `pipe-${n}`, ...at(0.4), model: "jev-latest", usage: usage(3600 + (n % 7) * 20, 55, 0, 0) }));
+  /* Two at a time: call n+2 starts when call n finishes, so no moment has every call idle. */
+  started(1);
+  started(2);
+  for (let n = 1; n <= calls - 2; n += 1) {
+    ended(n);
+    started(n + 2);
+    if (n % 25 === 0) codeTool(`pr-${n}`, "get_pull_request", { url: `https://github.com/temporalio/sdk-python/pull/${1000 + n}` }, { title: `PR ${1000 + n}` });
+  }
+  for (let i = 0; i < 6; i += 1) codeTool(`pr-live-${i}`, "get_pull_request", { url: `https://github.com/temporalio/sdk-go/pull/${2000 + i}` });
+
+  const sessions = [{ ...sessionList(1)[0]!, workflow_id: "agent-session-scale-pipeline", agent_workflow_type: "MontyDynamicAgent", label: "Long model pipeline", execution_status: "RUNNING", closed: false }];
+  return { agents, sessions, frames, instantFrames: frames.length };
+}
 
 /* Every ring the console draws, live at once, with worst-case names: a settled turn whose parallel
    subagents ended mixed, then a turn left mid-flight with parallel model calls (one waiting on its

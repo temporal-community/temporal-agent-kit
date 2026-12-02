@@ -25,6 +25,7 @@ function frame(event, data = {}) {
   };
 }
 
+const live = (frames) => frames.slice(0, frames.findIndex((item) => item.event === "model_interaction_ended"));
 const byId = (graph, id) => graph.nodes.find((node) => node.id === id);
 const edgeBetween = (graph, source, target) =>
   graph.edges.find((edge) => edge.source === source && edge.target === target);
@@ -59,7 +60,9 @@ describe("parallel model interactions", () => {
       frame("turn_end")
     ];
 
-    const graph = buildAgentGraph(frames);
+    /* Running calls each keep a card; once they finish they fold into one (asserted at the end). */
+    const graph = buildAgentGraph(live(frames));
+    const done = buildAgentGraph(frames);
 
     assert.ok(byId(graph, "mi:mi-a"), "first model interaction card exists");
     assert.ok(byId(graph, "mi:mi-b"), "second same-model interaction card exists");
@@ -92,8 +95,10 @@ describe("parallel model interactions", () => {
 
     assert.ok(edgeBetween(graph, "input", "agent-runtime"), "input connects to agent runtime");
     assert.equal(edgeBetween(graph, "input", "mi:mi-a"), undefined, "input does not connect directly to model card");
-    assert.ok(edgeBetween(graph, "agent-runtime", "output"), "multi-source terminal fan-in connects via agent-runtime");
-    assert.equal(edgeBetween(graph, "mi:mi-a", "output"), undefined);
+    assert.ok(edgeBetween(done, "mi-summary", "output"), "the folded calls lead to the output");
+    assert.equal(edgeBetween(done, "mi:mi-a", "output"), undefined);
+    assert.equal(byId(done, "mi:mi-a"), undefined, "finished calls fold, filter or not");
+    assert.equal(byId(done, "mi-summary").data.title, "3 model calls");
     assert.equal(edgeBetween(graph, "mi:mi-a", "mi:mi-b"), undefined, "no sequential edge between concurrent model cards");
     assert.equal(edgeBetween(graph, "mi:mi-b", "mi:mi-c"), undefined, "no sequential edge between concurrent model cards");
   });
@@ -120,7 +125,7 @@ describe("parallel model interactions", () => {
       frame("turn_end")
     ];
 
-    const graph = buildAgentGraph(frames);
+    const graph = buildAgentGraph(live(frames));
 
     assert.ok(edgeBetween(graph, "mi:mi-1", "tool:t-from-1"), "requested tool links from its requesting model");
     assert.equal(edgeBetween(graph, "mi:mi-2", "tool:t-from-1"), undefined, "other concurrent model does not link to tool");
@@ -146,7 +151,7 @@ describe("parallel model interactions", () => {
       frame("turn_end")
     ];
 
-    const graph = buildAgentGraph(frames);
+    const graph = buildAgentGraph(live(frames));
     const pre = byId(graph, "tool:t-pre");
     const mi1 = byId(graph, "mi:mi-1");
     const t1 = byId(graph, "tool:t-1");
@@ -156,7 +161,7 @@ describe("parallel model interactions", () => {
     assert.equal(mi1.data.thought?.text, "Thinking 1");
     assert.equal(mi2.data.thought?.text, "Thinking 2");
 
-    assert.ok(pre.position.y < mi1.position.y, "pre-model direct tool sits above parallel model swimlanes");
+    assert.ok(pre.position.y > mi2.position.y, "a tool the code ran sits in its own row under the model swimlanes");
     assert.equal(mi1.position.y, t1.position.y, "swimlane 1 places requested tool directly beside its model");
     assert.ok(mi1.position.x < t1.position.x, "swimlane 1 flows left-to-right");
     assert.ok(mi2.position.y > mi1.position.y, "second parallel model gets its own swimlane below the first");
@@ -263,11 +268,51 @@ describe("parallel model interactions", () => {
     assert.equal(byId(focused, "mi:mi-2"), undefined);
     assert.ok(byId(focused, "mi:mi-3"), "running model call stays expanded");
 
+    /* The filter hides finished tool calls; finished model calls fold either way. A card each made
+       a long pipeline taller than the smallest zoom can show. */
     const full = buildAgentGraph(frames, { focus: false });
-    assert.equal(byId(full, "mi-summary"), undefined);
-    assert.ok(byId(full, "mi:mi-1"));
-    assert.ok(byId(full, "mi:mi-2"));
-    assert.ok(byId(full, "mi:mi-3"));
+    assert.ok(byId(full, "mi-summary"), "finished model calls fold with the filter off too");
+    assert.equal(byId(full, "mi:mi-1"), undefined);
+    assert.equal(byId(full, "mi:mi-2"), undefined);
+    assert.ok(byId(full, "mi:mi-3"), "running model call stays expanded");
+  });
+
+  /* A pipeline keeping two calls going, with tools its code runs on its own, drew a card per call
+     numbered #1 to #N in one chained group, and linked every card to those tools. */
+  it("keeps a long pipeline to one folded card, splits calls that did not start together, and links no code-run tool to a model", () => {
+    const frames = [
+      frame("message_accepted", { handler: "generate_topics", payload: {}, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" }),
+      frame("tool_start", { tool_id: "t-ctx", tool_name: "get_skill_context", tool_input: {} }),
+      frame("tool_end", { tool_id: "t-ctx", tool_name: "get_skill_context", tool_output: {} })
+    ];
+    const calls = 40;
+    const start = (n) => frame("model_interaction_started", { model: "jev-latest", model_interaction_id: `p-${n}` });
+    const end = (n) => frame("model_interaction_ended", { model: "jev-latest", model_interaction_id: `p-${n}`, usage: { input_tokens: 10, output_tokens: 1 } });
+    frames.push(start(1), start(2));
+    for (let n = 1; n <= calls - 2; n += 1) frames.push(end(n), start(n + 2));
+    frames.push(frame("tool_start", { tool_id: "t-pr", tool_name: "get_pull_request", tool_input: {} }));
+
+    const graph = buildAgentGraph(frames, { focus: false });
+    const modelCards = graph.nodes.filter((node) => node.id.startsWith("mi:"));
+    assert.deepEqual(modelCards.map((node) => node.id), ["mi:p-39", "mi:p-40"], "only the running calls keep a card");
+    assert.equal(byId(graph, "mi-summary").data.title, "38 model calls");
+    assert.deepEqual(
+      modelCards.map((node) => node.data.subtitle),
+      ["#1", "#2"],
+      "the two running together are numbered among themselves, not #39 and #40 of one chained group"
+    );
+    /* Beside the model cards, a fetch the code ran read as the model's next step. */
+    const modelBottom = Math.max(...[byId(graph, "mi-summary"), ...modelCards].map((node) => node.position.y));
+    const codeRow = ["tool:t-ctx", "tool:t-pr"].map((id) => byId(graph, id).position.y);
+    assert.equal(codeRow[0], codeRow[1], "tools the code ran share one row");
+    assert.ok(codeRow[0] > modelBottom, "below the model cards, not beside them");
+    for (const edge of graph.edges) {
+      const ends = [edge.source, edge.target];
+      const touchesModel = ends.some((id) => id.startsWith("mi:") || id === "mi-summary");
+      const touchesCodeTool = ends.some((id) => id === "tool:t-ctx" || id === "tool:t-pr");
+      assert.ok(!(touchesModel && touchesCodeTool), `no model edge to a tool the code ran: ${edge.source} -> ${edge.target}`);
+    }
   });
 
   it("collapses finished nested subagents in focus mode while keeping running subagents expanded", () => {

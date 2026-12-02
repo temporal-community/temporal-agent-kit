@@ -947,7 +947,14 @@ function runtimeLayoutFor(
      out on its own horizontal swimlane row (model -> reasoning -> its requested
      tools) so parallel streams read left-to-right without crossing edges. */
   const parallelModels = order.filter((id) => isModelInteractionNodeId(id));
-  if (parallelModels.length >= 2) {
+  /* Tools the agent's code ran with no model asking (a tool_start with no tool_requested). Beside
+     the model cards they read as the model's next step, so they take a row of their own. */
+  const codeRunTools = order.filter((id) => {
+    if (!isToolRuntimeNodeId(id)) return false;
+    const tool = tools?.get(id.slice("tool:".length));
+    return tool != null && !tool.wasRequested && !tool.parentToolId;
+  });
+  if (parallelModels.length >= 2 || (codeRunTools.length > 0 && order.some(isModelFlowNode))) {
     const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
     const dimsOf = (id: RuntimeNodeId): NodeDimensions => {
       const data = dataById.get(id);
@@ -973,12 +980,13 @@ function runtimeLayoutFor(
       }
     }
 
+    const codeRun = new Set<RuntimeNodeId>(codeRunTools);
     const firstModelIdx = order.findIndex((id) => isModelInteractionNodeId(id));
     const preNodes: RuntimeNodeId[] = [];
     const postNodes: RuntimeNodeId[] = [];
     for (let i = 0; i < order.length; i += 1) {
       const id = order[i]!;
-      if (claimed.has(id)) continue;
+      if (claimed.has(id) || codeRun.has(id)) continue;
       if (i < firstModelIdx) preNodes.push(id);
       else postNodes.push(id);
     }
@@ -994,6 +1002,7 @@ function runtimeLayoutFor(
       rows.push(row);
     }
     if (postNodes.length > 0) rows.push(postNodes);
+    if (codeRunTools.length > 0) rows.push(codeRunTools);
 
     /* Align peer cards in each column to the widest non-container peer in that
        column so titles do not truncate while swimlanes stay crisp and aligned. */
@@ -1433,6 +1442,7 @@ function runtimeEdgeOptions(
 function isModelFlowNode(id: string): boolean {
   return (
     id === "model" ||
+    id === "mi-summary" ||
     isModelInteractionNodeId(id) ||
     parseLaneScopedNodeId(id as LocalNodeId)?.kind === "model"
   );
@@ -1521,6 +1531,9 @@ function addRuntimeFlowEdges(
         }
       }
       for (const source of sources) {
+        /* A model call is linked to the tools it asked for, never to ones the agent's code ran on
+           its own: nothing on the stream says that tool fed this call. */
+        if (isModelFlowNode(target) && isToolRuntimeNodeId(source) && !tools.get(source.slice("tool:".length))?.wasRequested) continue;
         pushEdge(source, target);
       }
     }
@@ -2185,7 +2198,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (model) existing.model = model;
       return existing;
     }
-    if (s.activeModelInteractionIds.size === 0) s.modelInteractionFlowGroup += 1;
+    /* Calls ran together when each started before any of them finished. Joining while any call is
+       still running chained a pipeline that keeps two going into one group of hundreds. */
+    const groupClosed = [...s.modelInteractions.values()].some(
+      (other) => other.flowGroup === s.modelInteractionFlowGroup && other.state !== "running"
+    );
+    if (s.activeModelInteractionIds.size === 0 || groupClosed) s.modelInteractionFlowGroup += 1;
     s.activeModelInteractionIds.add(id);
     const created: ModelInteractionRuntime = {
       id,
@@ -2822,25 +2840,27 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const at = order.indexOf(modelInteractionReasoningNodeId(mi.id));
         if (at >= 0) order.splice(at, 1);
       }
-      const finishedModelIds = order.filter(
-        (id): id is ModelInteractionNodeId =>
-          isModelInteractionNodeId(id) &&
-          s.modelInteractions.get(id.slice("mi:".length))?.state !== "running"
-      );
-      const anyRunningModel = [...s.modelInteractions.values()].some((mi) => mi.state === "running");
-      if (finishedModelIds.length >= 2 || (finishedModelIds.length >= 1 && anyRunningModel)) {
-        const firstAt = order.indexOf(finishedModelIds[0]!);
-        const dropSet = new Set<RuntimeNodeId>(finishedModelIds);
-        const kept = order.filter((id) => !dropSet.has(id));
-        order.splice(0, order.length, ...kept);
-        order.splice(Math.min(firstAt, order.length), 0, "mi-summary");
-      }
-      /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the
-         live card, so a turn whose last tool just settled off the canvas would
-         have no active node at all. The newest survivor is where the run is. */
-      if (activeNodeId && !order.includes(activeNodeId)) {
-        activeNodeId = order.at(-1) ?? null;
-      }
+    }
+    /* Finished model calls fold into one card, filter or not; running ones keep their own. A turn
+       can run hundreds of calls, and a card each grew the graph past the smallest zoom, so the
+       pane showed a sliver of edges. The filter is about tool calls, and says so. */
+    const finishedModelIds = order.filter(
+      (id): id is ModelInteractionNodeId =>
+        isModelInteractionNodeId(id) && s.modelInteractions.get(id.slice("mi:".length))?.state !== "running"
+    );
+    const anyRunningModel = [...s.modelInteractions.values()].some((mi) => mi.state === "running");
+    if (finishedModelIds.length >= 2 || (finishedModelIds.length >= 1 && anyRunningModel)) {
+      const firstAt = order.indexOf(finishedModelIds[0]!);
+      const dropSet = new Set<RuntimeNodeId>(finishedModelIds);
+      const kept = order.filter((id) => !dropSet.has(id));
+      order.splice(0, order.length, ...kept);
+      order.splice(Math.min(firstAt, order.length), 0, "mi-summary");
+    }
+    /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the live card, so a
+       turn whose last tool settled off the canvas, or whose model call just folded, would have no
+       active node at all. The newest survivor is where the run is. */
+    if (activeNodeId && !order.includes(activeNodeId)) {
+      activeNodeId = order.at(-1) ?? null;
     }
 
     const embeddedToolLayout = layoutEmbeddedToolGraphs(options.embeddedToolGraphs ?? []);

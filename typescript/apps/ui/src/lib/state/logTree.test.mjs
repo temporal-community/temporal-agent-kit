@@ -332,6 +332,18 @@ describe("logLines", () => {
     assert.equal(live.status, "", "a running group's ring says how far along it is; its members say what failed");
   });
 
+  /* A pipeline keeping two calls going chained into one "40 parallel model calls" group. */
+  it("groups only calls that started before any of them ended, so a rolling pipeline is not one group", () => {
+    const withMi = (f, model_interaction_id) => ({ ...f, data: { ...f.data, model_interaction_id } });
+    const start = (n, t) => withMi(frame("model_interaction_started", { type: "model_interaction_started", ...meta(1, t), model: "jev-latest" }), `p-${n}`);
+    const end = (n, t) => withMi(frame("model_interaction_ended", { type: "model_interaction_ended", ...meta(1, t), model: "jev-latest" }), `p-${n}`);
+    const frames = [start(1, 0), start(2, 1)];
+    for (let n = 1; n <= 8; n += 1) frames.push(end(n, 2 * n), start(n + 2, 2 * n + 0.5));
+    const groups = chatStepTree(buildReplayLog(frames).rows).filter((step) => step.synthetic);
+    assert.ok(groups.length > 1, "the pipeline splits into the pairs that ran together");
+    assert.ok(groups.every((group) => group.children.length === 2), groups.map((group) => group.name).join(", "));
+  });
+
   it("stepGlyph tells what an awaiting call waits on: an evaluator, the client, or a person", () => {
     const awaiting = (...events) => stepGlyph({ kind: "tool", state: "awaiting", rows: events.map((event) => ({ event })) });
     assert.equal(awaiting("tool_requested", "tool_approval_requested"), "approval");

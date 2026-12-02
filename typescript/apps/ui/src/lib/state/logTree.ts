@@ -115,23 +115,26 @@ function groupParallelSiblings(
     .sort((a, b) => a.ordinal - b.ordinal);
   if (candidates.length < 2) return { nodes: siblings, members };
 
+  /* Steps ran together when each started before any of them ended; State Flow groups model calls
+     by the same rule. Joining while any member still ran chained a pipeline that keeps two calls
+     going into one group of hundreds. */
   const clusters: StepNode[][] = [];
   let current: StepNode[] = [];
-  let clusterEnd = -1;
+  let firstEnd = -1;
   for (const node of candidates) {
     const { start, end } = stepOrdinalRange(node);
     if (current.length === 0) {
       current = [node];
-      clusterEnd = end;
+      firstEnd = end;
       continue;
     }
-    if (start < clusterEnd) {
+    if (start < firstEnd) {
       current.push(node);
-      if (end > clusterEnd) clusterEnd = end;
+      if (end < firstEnd) firstEnd = end;
     } else {
       if (current.length >= 2) clusters.push(current);
       current = [node];
-      clusterEnd = end;
+      firstEnd = end;
     }
   }
   if (current.length >= 2) clusters.push(current);

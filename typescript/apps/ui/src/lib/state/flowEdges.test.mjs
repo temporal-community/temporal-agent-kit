@@ -78,9 +78,11 @@ function assertInto({ nodes, edges }, target, expected) {
 /* Four tools in a row overflow the three-column grid, so the fourth wraps onto the next row. */
 function wrappingGraph() {
   const list = [frame("turn_started", { user_message: "go", turn_number: 1 }), frame("model_interaction_started", { model: "gpt" })];
+  /* Requested by the model, so they flow on in its grid; tools the code runs on its own take a row
+     of their own and never wrap. */
   for (const n of [1, 2, 3, 4]) {
     const call = { tool_id: `w${n}`, tool_name: "step", tool_input: {} };
-    list.push(frame("tool_start", call), frame("tool_end", { ...call, tool_output: "ok" }));
+    list.push(frame("tool_requested", call), frame("tool_start", call), frame("tool_end", { ...call, tool_output: "ok" }));
   }
   return buildAgentGraph(list);
 }

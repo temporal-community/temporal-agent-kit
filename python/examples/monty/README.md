@@ -1,6 +1,6 @@
 # Monty travel-agent example
 
-A Temporal-native agent example built on the harness. A "Monty" agent runs a sandboxed Python
+A Temporal-native agent example built on Agent Kit. A "Monty" agent runs a sandboxed Python
 script ([pydantic-monty](https://pypi.org/project/pydantic-monty/)) whose only escape hatches are
 host functions backed by durable Temporal activities (simulated flight/hotel search + booking).
 Three variants ship here:
@@ -10,9 +10,9 @@ Three variants ship here:
 - **MontyChatAgent** — conversational: you chat in plain text, a model writes its own script and
   runs it via a tool, then replies in prose.
 - **MontyChatSubagentAgent** — same conversational experience, but it drives `MontyDynamicAgent`
-  as a *subagent* (the first end-to-end exercise of the harness subagent toolset).
+  as a *subagent* (the first end-to-end exercise of the Agent Kit subagent toolset).
 
-The agents are driven through the packaged session-manager workflow and shared
+The agents are driven through the packaged server and shared
 Svelte UI (`ui`). The Monty example owns the local app, registry, and recipes, so
 the whole stack runs from this directory.
 
@@ -93,9 +93,8 @@ Each command in its own terminal, all from this directory:
 
 ```bash
 just temporal          # 1. local Temporal dev server (skip if you bring your own)
-just session-manager   # 2. session-manager worker
-just server            # 3. FastAPI API + built Svelte UI  ->  http://localhost:8000
-just worker            # 4. the Monty agents
+just server            # 2. FastAPI API + built Svelte UI  ->  http://localhost:8000
+just worker            # 3. the Monty agents
 ```
 
 Then open <http://localhost:8000> and pick a Monty agent. For frontend

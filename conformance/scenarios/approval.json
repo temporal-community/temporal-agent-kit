@@ -7,23 +7,28 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-deploy",
-            "name": "gated",
-            "args": {
-              "action": "deploy"
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-delete",
-            "name": "gated",
-            "args": {
-              "action": "delete"
-            }
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-deploy",
+                "name": "gated",
+                "args": {
+                  "action": "deploy"
+                }
+              },
+              {
+                "id": "call-delete",
+                "name": "gated",
+                "args": {
+                  "action": "delete"
+                }
+              }
+            ]
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Done."
             ]

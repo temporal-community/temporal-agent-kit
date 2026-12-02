@@ -1,0 +1,230 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+load("//bazel:binary.bzl", "agent_kit_module_binary")
+
+py_library(
+    name = "__init__",
+    srcs = ["__init__.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":app",
+        ":registry",
+        ":sessions",
+    ],
+)
+
+py_library(
+    name = "agent_starts",
+    srcs = ["agent_starts.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [":registry_store"],
+)
+
+py_library(
+    name = "app",
+    srcs = ["app.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":agent_starts",
+        ":file_view",
+        ":nexus_registry_store",
+        ":registry",
+        ":registry_changes",
+        ":registry_store",
+        ":registry_workflow",
+        ":sessions",
+        ":task_queue_status",
+        ":temporal_ui",
+        "//python/temporal_agent_kit:agent_client",
+        "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ui:__init__",
+        "//python/temporal_agent_kit/utils:large_payload",
+        "@pypi//fastapi",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_module_binary(
+    name = "cli",
+    srcs = ["cli.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":agent_commands",
+        ":client",
+        ":doctor",
+        ":nexus_registry_store",
+        ":registry",
+        ":serve",
+        "//python/temporal_agent_kit:agent_schema",
+        "//python/temporal_agent_kit:development",
+    ],
+)
+
+py_library(
+    name = "client",
+    srcs = ["client.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:plugin",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "file_view",
+    srcs = ["file_view.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit/code_mode:activity_fs",
+        "//python/temporal_agent_kit/code_mode:okf",
+        "//python/temporal_agent_kit/code_mode:vfs",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "registry",
+    srcs = ["registry.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":registry_changes",
+        ":registry_store",
+        "//python/temporal_agent_kit:agent_schema",
+        "//python/temporal_agent_kit/utils:task_queue",
+        "@pypi//pydantic",
+    ],
+)
+
+py_library(
+    name = "serve",
+    srcs = ["serve.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":__init__",
+        ":client",
+        ":nexus_registry_store",
+        ":registry",
+        ":registry_workflow",
+        "//python/temporal_agent_kit/ui:__init__",
+        "@pypi//fastapi",
+        "@pypi//uvicorn",
+    ],
+)
+
+py_library(
+    name = "sessions",
+    srcs = ["sessions.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":registry",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "task_queue_status",
+    srcs = ["task_queue_status.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = ["@pypi//temporalio"],
+)
+
+py_library(
+    name = "temporal_ui",
+    srcs = ["temporal_ui.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+)
+
+py_library(
+    name = "doctor",
+    srcs = ["doctor.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":registry",
+        ":task_queue_status",
+        "//python/temporal_agent_kit:development",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "agent_commands",
+    srcs = ["agent_commands.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":registry",
+        "@pypi//pydantic",
+    ],
+)
+
+py_library(
+    name = "memory_registry_store",
+    srcs = ["memory_registry_store.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":registry_store",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "registry_changes",
+    srcs = ["registry_changes.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [":registry_store"],
+)
+
+py_library(
+    name = "registry_store",
+    srcs = ["registry_store.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "registry_workflow",
+    srcs = ["registry_workflow.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":registry_store",
+        "//python/temporal_agent_kit/utils:task_queue",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "nexus_registry_store",
+    srcs = ["nexus_registry_store.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":registry_store",
+        "//python/temporal_agent_kit:agent_schema",
+        "@pypi//nexus_rpc",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)

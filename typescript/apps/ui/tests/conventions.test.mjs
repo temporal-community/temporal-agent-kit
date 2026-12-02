@@ -41,6 +41,14 @@ const HTML_ALLOWED = [
 const HREF_ALLOWED = [
   { file: "lib/components/agent/TranscriptPanel.svelte", expr: "link.url", why: "comes from citationLinks, which runs safeHref" },
   { file: "lib/components/chat/SessionControls.svelte", expr: "temporalHref", why: "temporalWorkflowUrl: an http(s) base plus an encoded workflow id" },
+  { file: "lib/components/chat/HomeView.svelte", expr: "RELEASES", why: "a fixed releases URL" },
+  { file: "lib/components/chat/HomeView.svelte", expr: "sdk.quickstart", why: "a fixed quickstart URL the view builds from its own DOCS constant" },
+  { file: "lib/components/chat/HomeView.svelte", expr: "item.packageUrl", why: "a fixed package registry URL from the view's own SDKS list" },
+  { file: "lib/components/chat/HomeView.svelte", expr: "feature.href", why: "a fixed guide URL from the view's own FEATURES list" },
+  { file: "lib/components/chat/HomeView.svelte", expr: "link.href", why: "a fixed resource URL from the view's own RESOURCES list" },
+  { file: "lib/components/chat/SessionsFooter.svelte", expr: "RELEASES", why: "the fixed releases URL HomeView exports" },
+  { file: "lib/components/chat/SessionsFooter.svelte", expr: "ISSUES", why: "a fixed new-issue URL built from HomeView's REPO" },
+  { file: "lib/components/chat/SessionsFooter.svelte", expr: "link.href", why: "a fixed resource URL from HomeView's RESOURCES list" },
   { file: "lib/components/primitives/Chip.svelte", expr: "href", why: "forwards its prop; every caller's href is scanned here" },
   { file: "lib/components/chat/MarkdownMessage.svelte", expr: "href", why: "citation markup from citationLinks" },
   { file: "lib/components/chat/MarkdownMessage.svelte", expr: "escapeAttribute(href)", why: "link markup from safeHref" }
@@ -48,7 +56,7 @@ const HREF_ALLOWED = [
 const HREF = /\bhref=\{([^}]*)\}|\{(href)\}|\bhref="[^"]*\$?\{([^}]*)\}/g;
 
 /* Each one adds to the bundle; check its weight in a `vite build` and add it here deliberately. */
-const TANSTACK_ALLOWED = ["@tanstack/charts", "@tanstack/highlight", "@tanstack/markdown", "@tanstack/pacer", "@tanstack/svelte-virtual"];
+const TANSTACK_ALLOWED = ["@tanstack/charts", "@tanstack/highlight", "@tanstack/markdown", "@tanstack/pacer", "@tanstack/svelte-store", "@tanstack/svelte-table", "@tanstack/svelte-virtual"];
 const TANSTACK_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](@tanstack\/[a-z0-9-]+)/g;
 
 /* Panes that draw their own cards. Each insets them by the one pane gutter, so a card's stroke is
@@ -72,7 +80,8 @@ const RECIPES_WITH_A_HOME = [
 /* One-sided strokes that are structure, not state. Selected, open, current and changed rows use
    the --selected-bg tint instead; a hairline divider (1px of --border or --border-strong) passes. */
 const SIDE_STROKE_ALLOWED = [
-  { file: "lib/components/chat/MarkdownMessage.svelte", selector: ".markdown-message :global(blockquote)", why: "a markdown quote" }
+  { file: "lib/components/chat/MarkdownMessage.svelte", selector: ".markdown-message :global(blockquote)", why: "a markdown quote" },
+  { file: "lib/components/primitives/DataTable.svelte", selector: ".resize-line", why: "a table column's edge, drawn while it is resized" }
 ];
 const SIDE_BORDER = /\bborder-(?:left|right|inline-start|inline-end)(?:-color|-width|-style)?\s*:\s*([^;]+)/g;
 const DIVIDER = /^(?:0|none|1px solid var\(--border(?:-strong)?\))$/;
@@ -93,8 +102,8 @@ const OWN_BOX = /(?:^|;)\s*(?:height|border(?:-width|-color)?|box-shadow|outline
 
 /* Fields that carry prose an agent, a model or a person wrote, so they may hold markdown. In markup
    each is drawn by MarkdownMessage (`text={…}`) or read through markdownToText, never raw. */
-const PROSE_FIELD = /\.(?:description|reason|question|preview|initial_user_message)\b|\bthought\.text\b/;
-const MARKUP_EXPRESSION = /(\b[\w-]+=)?\{([^{}]*)\}/g;
+const PROSE_FIELD = /\.(?:description|reason|question|preview)\b|\b(?:session|item)\.title\b|\bthought\.text\b/;
+const MARKUP_EXPRESSION = /(\b[\w:-]+=)?\{([^{}]*)\}/g;
 const markupOf = (text) => text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
 
 const ruleOf = (text, selector) =>
@@ -120,6 +129,8 @@ const HOVER_LAYOUT_PROPERTY = /\b(transform|(?:min-|max-)?height|padding(?:-[\w-
 /* Literal times in styles that are a loop's own cycle, not a UI moment's duration. */
 const DURATION_ALLOWED = [
   { file: "lib/components/chat/SessionControls.svelte", literal: "800ms", why: "the refresh button's spinner cycle" },
+  { file: "DevTools.svelte", literal: "800ms", why: "the dev tools mark's turn while Vite applies a change" },
+  { file: "DevTools.svelte", literal: "1600ms", why: "the dev tools mark's two-beat pulse on hover" },
   { file: "lib/components/primitives/StateGlyph.svelte", literal: "1s", why: "the running glyph's spinner cycle" },
   { file: "lib/components/primitives/StatusChip.svelte", literal: "900ms", why: "a live status icon's breathing cycle" },
   { file: "lib/components/primitives/ThinkingOrb.svelte", literal: "3429ms", why: "the working mark's turn, coprime with its trace and breathe" },
@@ -167,7 +178,8 @@ describe("console conventions", () => {
     for (const { file, text } of sources.filter(({ file }) => file.endsWith(".svelte"))) {
       for (const [, attribute, expr] of markupOf(text).matchAll(MARKUP_EXPRESSION)) {
         if (/^[#/:@]/.test(expr.trim()) || !PROSE_FIELD.test(expr)) continue;
-        if (attribute === "text=" || expr.includes("markdownToText(")) continue;
+        /* A bound form control edits the text as written; it draws nothing. */
+        if (attribute === "text=" || attribute === "bind:value=" || expr.includes("markdownToText(")) continue;
         offenders.push(`${file}: ${attribute ?? ""}{${expr.trim()}}`);
       }
     }

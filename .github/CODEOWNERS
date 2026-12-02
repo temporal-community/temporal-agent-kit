@@ -1,7 +1,17 @@
 # Global code owners for this repository.
 * @Alex-Tideman @JasonSteving99 @long-nt-tran @JoshuaFrenchwood
 
-/python/temporal_agent_harness/ @JasonSteving99
+/python/temporal_agent_kit/ @JasonSteving99
 /typescript/apps/ui/ @Alex-Tideman @shphrd
 /nexus/ @long-nt-tran @JoshuaFrenchwood
 /.github/workflows/ @JasonSteving99 @Alex-Tideman 
+
+# Dependency manifests and lockfiles (Dependabot PRs)
+**/uv.lock          @patbeqo @JasonSteving99 @shphrd @Alex-Tideman 
+**/pyproject.toml   @patbeqo @JasonSteving99 @shphrd @Alex-Tideman 
+**/pnpm-lock.yaml   @patbeqo @JasonSteving99 @shphrd @Alex-Tideman 
+**/package.json     @patbeqo @JasonSteving99 @shphrd @Alex-Tideman 
+**/go.mod           @patbeqo @JasonSteving99 @shphrd @Alex-Tideman @long-nt-tran @JoshuaFrenchwood
+**/go.sum           @patbeqo @JasonSteving99 @shphrd @Alex-Tideman @long-nt-tran @JoshuaFrenchwood
+/nexus/**/uv.lock          @patbeqo @JasonSteving99 @shphrd @Alex-Tideman @long-nt-tran @JoshuaFrenchwood
+/nexus/**/pyproject.toml   @patbeqo @JasonSteving99 @shphrd @Alex-Tideman @long-nt-tran @JoshuaFrenchwood

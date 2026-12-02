@@ -419,7 +419,7 @@
     gap: var(--gap-xs);
     width: 100%;
     min-width: 0;
-    height: var(--icon-target);
+    height: var(--tree-row);
     padding-block: 0;
     padding-inline: var(--gap-xs) var(--gap-sm);
     border: 0;
@@ -496,7 +496,7 @@
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
-    line-height: var(--icon-target);
+    line-height: var(--tree-row);
   }
 
   .stem {

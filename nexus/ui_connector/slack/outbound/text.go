@@ -3,7 +3,7 @@ package slackoutbound
 import (
 	"fmt"
 
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/outbound/timeline"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/outbound/timeline"
 )
 
 // Slack wording for timeline output.
@@ -44,4 +44,8 @@ func allowListedNote(toolName, reason string) string {
 
 func errorText(msg string) string {
 	return "_Something went wrong handling that: " + msg + "_"
+}
+
+func noticeText(msg string) string {
+	return ":information_source: *System message:* " + msg
 }

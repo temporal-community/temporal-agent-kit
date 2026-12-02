@@ -13,13 +13,15 @@ import {
   MAX_PINNED_SESSIONS,
   readArchivedSessions,
   readPinnedSessions,
+  readUrlList,
   toggleArchivedSession,
   togglePinnedSession,
   validArchivedSessions,
-  validPinnedSessions
+  validPinnedSessions,
+  writeUrlList
 } from "../src/lib/state/agentRunStorage.ts";
 import { createPaneStack } from "../src/lib/state/paneStack.svelte.ts";
-import { SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT, lastSeenPending, rememberPending } from "../src/lib/state/sessionHistory.ts";
+import { SESSION_HEADING_BUTTON_HEIGHT, SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT, lastSeenPending, rememberPending } from "../src/lib/state/sessionHistory.ts";
 import { installBrowserSurface, sleep, stripComments, waitFor } from "./support/controllerHarness.mjs";
 
 const appSource = readFileSync(
@@ -44,7 +46,7 @@ describe("Session Manager drawer", () => {
     const stack = createPaneStack();
     stack.hydrateFromQuery();
 
-    assert.deepEqual(stack.panes.map((pane) => pane.id), ["graph", "chat"]);
+    assert.deepEqual(stack.panes.map((pane) => pane.id), ["graph", "chat", "usage", "state", "logs", "latency"]);
     assert.deepEqual(stack.unknownPanes, {
       tokens: [{ written: "sessions", meant: null }],
       fellBack: true
@@ -102,7 +104,7 @@ describe("Session Manager rows", () => {
     workflow_id: id,
     agent_workflow_type: "Hello",
     created_at: Date.now() / 1000 - 120,
-    initial_user_message: `Title ${id}`,
+    title: `Title ${id}`,
     ...extra
   });
   const pane = (props) =>
@@ -126,8 +128,11 @@ describe("Session Manager rows", () => {
     assert.match(controls, /new MediaQuery\("pointer: coarse"\)/);
     assert.match(
       controls,
-      /estimateSize: \(index\) =>\s*entries\[index\]\?\.kind === "heading" \|\| entries\[index\]\?\.kind === "archive"\s*\? SESSION_HEADING_HEIGHT\s*: coarsePointer\.current \? SESSION_ROW_HEIGHT\.coarse : SESSION_ROW_HEIGHT\.fine/
+      /estimateSize: \(index\) =>\s*entries\[index\]\?\.kind === "heading"\s*\? SESSION_HEADING_HEIGHT\s*: entries\[index\]\?\.kind === "archive" \|\| entries\[index\]\?\.kind === "older"\s*\? SESSION_HEADING_BUTTON_HEIGHT\s*: coarsePointer\.current \? SESSION_ROW_HEIGHT\.coarse : SESSION_ROW_HEIGHT\.fine/
     );
+    /* The Archived and Load older headings are buttons, so they keep WCAG 2.5.8's 24px target. */
+    assert.equal(Number(appCss.match(/--target-min: (\d+)px;/)?.[1]), SESSION_HEADING_BUTTON_HEIGHT);
+    assert.match(rule(".load-older"), /min-height: var\(--target-min\);/, "Archived and Load older are full targets");
     const row = rule(".session-row");
     assert.match(row, /min-height: var\(--session-row-height\);/);
     assert.match(row, /padding-block: 0;/);
@@ -221,7 +226,7 @@ describe("Session Manager rows", () => {
     const title = `${"顧客データ ".repeat(50)}<b>end</b>`;
     const agents = [{ workflow_type: "MontyConversationAgent", label: "Monty" }];
     const body = pane({
-      sessions: [session("wf-a", { created_at: 1_790_000_000, closed: true, execution_status: "TIMED_OUT", initial_user_message: title, agent_workflow_type: "MontyConversationAgent" })],
+      sessions: [session("wf-a", { created_at: 1_790_000_000, closed: true, execution_status: "TIMED_OUT", title: title, agent_workflow_type: "MontyConversationAgent" })],
       agents,
       sessionId: ""
     });
@@ -369,7 +374,7 @@ describe("Session Manager rows", () => {
   });
 
   it("mutes the Untitled session fallback so it doesn't read as a real title", () => {
-    const body = pane({ sessions: [session("wf-none", { initial_user_message: null, label: "" }), session("wf-real")], sessionId: "" });
+    const body = pane({ sessions: [session("wf-none", { title: null, label: "" }), session("wf-real")], sessionId: "" });
     assert.match(rowOf(body, "wf-none"), /class="session-title fade-end untitled[^"]*" dir="auto">Untitled session</);
     assert.doesNotMatch(rowOf(body, "wf-real"), /untitled/);
     assert.match(rule(".session-title.untitled"), /color: var\(--text-3\);/);
@@ -574,21 +579,25 @@ describe("Session Manager rows", () => {
     toggleArchivedSession("wf-unlisted");
     assert.deepEqual(toggleArchivedSession("wf-y"), ["wf-y", "wf-unlisted", "wf-x", "wf-new", "wf-1"], "no list, no pruning");
 
-    /* Only a list the server sent, with no error, under the discovery limit, is whole. */
-    assert.match(controls, /if \(!sessionsLoaded \|\| sessionsError\) return undefined;/);
-    assert.match(controls, /session\.is_discovered\)\.length >= DISCOVERY_LIMIT\) return undefined;/);
+    /* Only a list the server sent, with no error, down to its oldest page, is whole. */
+    assert.match(controls, /if \(!sessionsLoaded \|\| sessionsError \|\| hasOlderSessions\) return undefined;/);
     assert.match(controls, /toggleArchivedSession\(workflowId, wholeList\(\)\)/);
     assert.match(appSource, /sessionsLoaded=\{run\.sessionsLoaded\}/);
     storage.local.clear();
   });
 
-  it("drops the agent label from sight when one agent is listed or one is filtered", () => {
+  it("offers older sessions below the list only while the server has more", () => {
+    const more = pane({ sessions: [session("wf-a")], sessionId: "", hasOlderSessions: true });
+    assert.match(more, /<button type="button" class="group-heading load-older[^"]*"[^>]*>\s*Load older sessions\s*<\/button>/);
+    const loading = pane({ sessions: [session("wf-a")], sessionId: "", hasOlderSessions: true, loadingOlderSessions: true });
+    assert.match(loading, /class="group-heading load-older[^"]*" disabled[^>]*>\s*Loading older sessions…/);
+    assert.doesNotMatch(pane({ sessions: [session("wf-a")], sessionId: "" }), /load-older/);
+  });
+
+  it("shows every row's agent, even when the list is one agent's sessions", () => {
     const single = pane({ sessions: [session("wf-a"), session("wf-b")], sessionId: "" });
-    assert.match(single, /class="session-agent visually-hidden[^"]*" dir="auto">Hello</);
-    const mixed = pane({ sessions: [session("wf-a"), session("wf-b", { agent_workflow_type: "Other" })], sessionId: "" });
-    assert.match(mixed, /class="session-agent[^"]*" dir="auto">Hello</);
-    assert.doesNotMatch(mixed, /session-agent visually-hidden/);
-    assert.match(controls, /const showAgent = \$derived\(!agentFilter && agentOptions\.length > 1\);/);
+    assert.match(single, /class="session-agent fade-end[^"]*" dir="auto">Hello</);
+    assert.doesNotMatch(single, /session-agent visually-hidden/);
     assert.match(single, /class="session-title[^"]*" dir="auto">Title wf-a</);
   });
 
@@ -614,13 +623,62 @@ describe("Session Manager rows", () => {
     assert.match(controls, /sessionDay\(session\.created_at, today\)/);
   });
 
-  it("puts search and the agent filter on one line that wraps in a narrow drawer", () => {
-    const body = pane({ sessions: [session("wf-a"), session("wf-b", { agent_workflow_type: "Other" })], sessionId: "" });
-    assert.match(body, /<div class="session-filters[^"]*"><label class="field[^"]*">[\s\S]*?aria-label="Search sessions"[\s\S]*?<\/label>\s*<span class="field select[^"]*">\s*<select aria-label="Agent"><option value="" selected="">All agents<[\s\S]*?<\/span><\/div>/);
-    assert.doesNotMatch(body, /select-lead/);
-    assert.match(rule(".session-filters"), /display: flex;\s*flex-wrap: wrap;/);
-    assert.match(rule(".session-filters > .field"), /flex: 1 1 12rem;/);
-    assert.match(rule(".session-filters > :global(.field.select)"), /flex: 0 1 11rem;/);
+  const facet = (body, name) =>
+    body.match(new RegExp(`<div class="menu-group[^"]*" role="group" aria-labelledby="session-filter-${name.toLowerCase()}">([\\s\\S]*?)</div>`))?.[1] ?? "";
+  const checks = (group) => [...group.matchAll(/<span[^>]*>([^<]+)<\/span>\s*<span class="kicker menu-count[^"]*">(\d+)<\/span>/g)].map((m) => `${m[1]} ${m[2]}`);
+
+  it("filters by agent and status from one checklist in the head, with counts, as a table's column does", () => {
+    const body = pane({
+      sessions: [session("wf-a"), session("wf-b", { closed: true }), session("wf-c", { agent_workflow_type: "Other", execution_status: "FAILED" })],
+      sessionId: ""
+    });
+    assert.match(body, /<button type="button" class="head-button[^"]*" aria-label="Filter sessions"[^>]*popovertarget="session-filter"/);
+    assert.deepEqual(checks(facet(body, "Agent")), ["Hello 2", "Other 1"]);
+    assert.deepEqual(checks(facet(body, "Status")), ["Open 1", "Needs attention 1", "Closed 1"], "in a fixed order, only those present");
+    assert.doesNotMatch(body, /<select aria-label="Agent"/, "no dropdown beside the search");
+    assert.match(controls, /\(!chosenAgents\.length \|\| chosenAgents\.includes\(session\.agent_workflow_type\)\) &&\s*\(!chosenStatuses\.length \|\| chosenStatuses\.includes\(sessionStatusFilter\(session\)\)\)/, "either in a facet, both across them");
+  });
+
+  it("shows a facet only when it has two values to choose between, and no filter when neither does", () => {
+    const agentsOnly = pane({ sessions: [session("wf-a"), session("wf-b", { agent_workflow_type: "Other" })], sessionId: "" });
+    assert.ok(facet(agentsOnly, "Agent"));
+    assert.equal(facet(agentsOnly, "Status"), "", "every session is Open");
+    const single = pane({ sessions: [session("wf-a"), session("wf-b")], sessionId: "" });
+    assert.doesNotMatch(single, /Filter sessions/);
+    assert.match(controls, /const STATUS_FILTERS = \["Open", "Needs attention", "No worker", "Closed", "Unavailable"\] as const;/, "a wait seen last time is not a current status, so it is not one to filter by");
+  });
+
+  it("takes its filter from the address bar, so a reload or a link keeps the list as filtered", () => {
+    installBrowserSurface();
+    const sessions = [
+      session("wf-a"),
+      session("wf-b", { agent_workflow_type: "Other" }),
+      session("wf-c", { agent_workflow_type: "Other", closed: true })
+    ];
+    const listed = (body) => [...body.matchAll(/id="session-option-([^"]+)"/g)].map((m) => m[1]).filter((id) => !id.endsWith("-tip"));
+    window.location.search = "?sa=Other&ss=Closed";
+    const linked = pane({ sessions, sessionId: "" });
+    assert.deepEqual(listed(linked), ["wf-c"]);
+    assert.match(linked, /class="head-button on[^"]*" aria-label="Filter sessions: Other, Closed"/);
+    /* An agent the list doesn't have, or doesn't yet while it loads, hides nothing and lights
+       nothing: there would be no checkbox to untick it. */
+    window.location.search = "?sa=Gone";
+    const stale = pane({ sessions, sessionId: "" });
+    assert.deepEqual(listed(stale).sort(), ["wf-a", "wf-b", "wf-c"]);
+    assert.match(stale, /aria-label="Filter sessions"/);
+    assert.match(controls, /\$effect\(\(\) => \{\s*if \(display !== "pane"\) return;\s*writeUrlList\(AGENT_PARAM, agentFilter\);\s*writeUrlList\(STATUS_PARAM, statusFilter\);/);
+  });
+
+  it("writes a list to the address bar one parameter per value, keeping the others", () => {
+    installBrowserSurface();
+    let written = "";
+    window.history.replaceState = (_state, _title, url) => (written = url);
+    window.location.href = "http://localhost/?s=wf-a&sa=Old";
+    window.location.search = "?s=wf-a&sa=Old";
+    writeUrlList("sa", ["Q&A Agent", "a,b"]);
+    assert.equal(written, "/?s=wf-a&sa=Q%26A+Agent&sa=a%2Cb");
+    window.location.search = "?s=wf-a&sa=Q%26A+Agent&sa=a%2Cb";
+    assert.deepEqual(readUrlList("sa"), ["Q&A Agent", "a,b"]);
   });
 });
 
@@ -628,13 +686,13 @@ describe("Session Manager rows", () => {
    worker is different: the workflow is there and only slow, so it keeps its "still
    connecting" state. Only a definitive NotFound makes a session gone. */
 describe("a session whose workflow is gone", () => {
-  const live = (id) => ({ workflow_id: id, agent_workflow_type: "Hello", created_at: Date.now() / 1000 - 60, initial_user_message: `Title ${id}`, execution_status: "RUNNING", closed: false });
+  const live = (id) => ({ workflow_id: id, agent_workflow_type: "Hello", created_at: Date.now() / 1000 - 60, title: `Title ${id}`, execution_status: "RUNNING", closed: false });
 
   function boot({ status, agentStatus }) {
     const calls = { attach: 0, agentStatus: 0 };
     const api = {
       async listAgents() { return { agents: [] }; },
-      async listSessions() { return []; },
+      async listSessions() { return { sessions: [], next_page_token: null }; },
       async agentInterface() { return []; },
       async agentStatus() {
         calls.agentStatus += 1;

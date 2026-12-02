@@ -19,17 +19,26 @@ const TokenUsage = z.object({
   total_tokens: count,
 });
 
-/** One model interaction streaming `reply`. */
+/** One tool call a model interaction requests. */
+const ToolCall = z.strictObject({
+  id: z.string(),
+  name: z.enum(TOOL_NAMES),
+  args: z.record(z.string(), z.json()).default({}),
+});
+
+/** One model interaction streaming `reply` and requesting `tool_calls`, which then run. */
 const ModelStep = z.strictObject({
   step: z.literal("model"),
+  id: z.string(),
   model: z.string().default("scripted"),
   reply: z.array(z.string()).default([]),
+  tool_calls: z.array(ToolCall).default([]),
   usage: TokenUsage.nullable().default(null),
 });
 
-/** One tool call the model requests. */
-const ToolStep = z.strictObject({
-  step: z.literal("tool"),
+/** One standalone tool call the agent's code makes, outside any model interaction. */
+const StandaloneToolCallStep = z.strictObject({
+  step: z.literal("standalone_tool_call"),
   id: z.string(),
   name: z.enum(TOOL_NAMES),
   args: z.record(z.string(), z.json()).default({}),
@@ -56,17 +65,21 @@ const SubagentSendStep = z.strictObject({
 
 const SubagentStopStep = z.strictObject({ step: z.literal("subagent_stop"), name: z.string() });
 
+/** The handler steers the open turn with `text` (`runner.steer`). */
+const SteerStep = z.strictObject({ step: z.literal("steer"), text: z.string() });
+
 /** The handler raises `message`; later steps never run. */
 const RaiseStep = z.strictObject({ step: z.literal("raise"), message: z.string() });
 
 const Step = z.discriminatedUnion("step", [
   ModelStep,
-  ToolStep,
+  StandaloneToolCallStep,
   StateSetStep,
   StateDeleteStep,
   SubagentStartStep,
   SubagentSendStep,
   SubagentStopStep,
+  SteerStep,
   RaiseStep,
 ]);
 

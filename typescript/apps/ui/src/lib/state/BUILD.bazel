@@ -9,6 +9,16 @@ js_library(
 )
 
 js_library(
+    name = "agentRegistration",
+    srcs = ["agentRegistration.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/fflate",
+        "//typescript/apps/ui:node_modules/smol-toml",
+    ],
+)
+
+js_library(
     name = "agentRun.svelte",
     srcs = ["agentRun.svelte.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
@@ -16,14 +26,12 @@ js_library(
         ":agentRunStorage",
         ":agentState",
         ":approvalDecisionTree",
-        ":bootSession",
         ":clientToolProvider",
         ":fileMounts",
         ":flowProjection",
         ":frameStore",
         ":hydration",
         ":inboundMessageText",
-        ":initData",
         ":replayLog",
         ":replayTimeline",
         ":replyRuns",
@@ -54,12 +62,6 @@ js_library(
 js_library(
     name = "approvalDecisionTree",
     srcs = ["approvalDecisionTree.ts"],
-    visibility = ["//typescript/apps/ui:__subpackages__"],
-)
-
-js_library(
-    name = "bootSession",
-    srcs = ["bootSession.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
 )
 
@@ -151,7 +153,7 @@ js_library(
     name = "handlerRouting",
     srcs = ["handlerRouting.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
-    deps = ["//typescript/apps/ui:node_modules/@temporalio/agent-harness-client"],
+    deps = ["//typescript/apps/ui:node_modules/@temporalio/agent-kit-client"],
 )
 
 js_library(
@@ -186,7 +188,7 @@ js_library(
     name = "initData",
     srcs = ["initData.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
-    deps = ["//typescript/apps/ui:node_modules/@temporalio/agent-harness-client"],
+    deps = ["//typescript/apps/ui:node_modules/@temporalio/agent-kit-client"],
 )
 
 js_library(
@@ -209,6 +211,16 @@ js_library(
     name = "logValue",
     srcs = ["logValue.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "nodeLogRows",
+    srcs = ["nodeLogRows.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":replayLog",
+        "//typescript/apps/ui/src/lib/api:types",
+    ],
 )
 
 js_library(
@@ -375,12 +387,20 @@ vitest_test(
     src = "agentNames.test.mjs",
     deps = [
         ":agentRun.svelte",
-        ":agentRunStorage",
         ":frameStore",
         ":sessionHistory",
         "//typescript/apps/ui/src:App",
         "//typescript/apps/ui/tests/support:controllerHarness",
         "//typescript/apps/ui/tests/support:fakeIndexedDb",
+    ],
+)
+
+vitest_test(
+    name = "agentRegistration_test",
+    src = "agentRegistration.test.mjs",
+    deps = [
+        ":agentRegistration",
+        "//typescript/apps/ui:node_modules/smol-toml",
     ],
 )
 
@@ -438,8 +458,6 @@ vitest_test(
     src = "bootSession.test.mjs",
     deps = [
         ":agentRun.svelte",
-        ":agentRunStorage",
-        ":bootSession",
         "//typescript/apps/ui/tests/support:controllerHarness",
     ],
 )
@@ -511,6 +529,14 @@ vitest_test(
     name = "fileMounts_test",
     src = "fileMounts.test.mjs",
     deps = [":fileMounts"],
+)
+
+vitest_test(
+    name = "flowSwimLanes_test",
+    src = "flowSwimLanes.test.mjs",
+    deps = [
+        ":flowProjection",
+    ],
 )
 
 vitest_test(
@@ -648,6 +674,7 @@ vitest_test(
     name = "incrementalProjections_test",
     src = "incrementalProjections.test.mjs",
     deps = [
+        ":flowProjection",
         ":replayTimeline",
         ":replyRuns",
         ":stepTimeline",
@@ -738,6 +765,7 @@ vitest_test(
     deps = [
         ":paneStack.svelte",
         "//typescript/apps/ui/src/lib/panes:PaneRail",
+        "//typescript/apps/ui/src/lib/panes:registry",
         "//typescript/apps/ui/tests/support:controllerHarness",
     ],
 )
@@ -765,7 +793,6 @@ vitest_test(
     src = "reloadSnapshot.test.mjs",
     deps = [
         ":agentRun.svelte",
-        ":agentRunStorage",
         ":frameStore",
         "//typescript/apps/ui/tests/support:controllerHarness",
         "//typescript/apps/ui/tests/support:fakeIndexedDb",
@@ -790,6 +817,7 @@ vitest_test(
     src = "replayLogFold.test.mjs",
     deps = [
         ":replayLog",
+        ":replayTimeline",
         "//typescript/apps/ui/src/lib/mock:jsonReplyScenarios",
         "//typescript/apps/ui/src/lib/mock:scenarios",
     ],
@@ -824,6 +852,17 @@ vitest_test(
 )
 
 vitest_test(
+    name = "heldStepping_test",
+    src = "heldStepping.test.mjs",
+    deps = [
+        ":agentRun.svelte",
+        ":replayHotkeys",
+        "//typescript/apps/ui/src/lib/mock:scenarios",
+        "//typescript/apps/ui/tests/support:controllerHarness",
+    ],
+)
+
+vitest_test(
     name = "replyRuns_test",
     src = "replyRuns.test.mjs",
     deps = [":replyRuns"],
@@ -848,6 +887,7 @@ vitest_test(
         ":toolImages",
         "//typescript/apps/ui/src:app",
         "//typescript/apps/ui/src/lib/components/agent:ReplyStatus",
+        "//typescript/apps/ui/src/lib/components/primitives:ThinkingOrb",
     ],
 )
 
@@ -883,9 +923,28 @@ vitest_test(
 )
 
 vitest_test(
+    name = "sessionPaging_test",
+    src = "sessionPaging.test.mjs",
+    deps = [
+        ":agentRun.svelte",
+        "//typescript/apps/ui/tests/support:controllerHarness",
+    ],
+)
+
+vitest_test(
     name = "statusNote_test",
     src = "statusNote.test.mjs",
     deps = [":replayLog"],
+)
+
+vitest_test(
+    name = "steeringStatus_test",
+    src = "steeringStatus.test.mjs",
+    deps = [
+        ":replayLog",
+        ":transcript",
+        "//typescript/apps/ui/src/lib/mock:scaleScenarios",
+    ],
 )
 
 vitest_test(
@@ -905,7 +964,6 @@ vitest_test(
     src = "temporalActions.test.mjs",
     deps = [
         ":agentRun.svelte",
-        ":agentRunStorage",
         ":frameStore",
         "//typescript/apps/ui/tests/support:controllerHarness",
         "//typescript/apps/ui/tests/support:fakeIndexedDb",
@@ -942,6 +1000,18 @@ vitest_test(
 )
 
 vitest_test(
+    name = "transcriptAt_test",
+    src = "transcriptAt.test.mjs",
+    deps = [
+        ":replayTimeline",
+        ":transcript",
+        "//typescript/apps/ui/src/lib/mock:jsonReplyScenarios",
+        "//typescript/apps/ui/src/lib/mock:scaleScenarios",
+        "//typescript/apps/ui/src/lib/mock:scenarios",
+    ],
+)
+
+vitest_test(
     name = "turnNavigation_test",
     src = "turnNavigation.test.mjs",
     deps = [
@@ -966,5 +1036,39 @@ vitest_test(
     deps = [
         ":replayLog",
         ":workflowTimelineScale",
+    ],
+)
+
+vitest_test(
+    name = "inputTone_test",
+    src = "inputTone.test.mjs",
+    deps = [
+        ":flowProjection",
+    ],
+)
+
+vitest_test(
+    name = "nodeLogRows_test",
+    src = "nodeLogRows.test.mjs",
+    deps = [
+        ":flowProjection",
+        ":nodeLogRows",
+        ":replayLog",
+    ],
+)
+
+vitest_test(
+    name = "outputEdges_test",
+    src = "outputEdges.test.mjs",
+    deps = [
+        ":flowProjection",
+    ],
+)
+
+vitest_test(
+    name = "outputTone_test",
+    src = "outputTone.test.mjs",
+    deps = [
+        ":flowProjection",
     ],
 )

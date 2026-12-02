@@ -11,13 +11,14 @@
 import type {
   AgentEventFrame,
   AgentSseFrame,
+  CloseReason,
   JsonRecord,
   JsonValue
 } from "./frames.ts";
 import { applyOps } from "./jsonPatch.ts";
-import type { HarnessMessage, MessagePart, ToolPart } from "./messages.ts";
+import type { KitMessage, MessagePart, Steering, ToolPart } from "./messages.ts";
 
-type Message = HarnessMessage;
+type Message = KitMessage;
 
 export interface StateDocument {
   value: JsonValue;
@@ -40,6 +41,8 @@ export interface AgentInfo {
   lifecycle: "running" | "stopped";
   /** Why its own events could not be read, if they could not. Its parent's view is unaffected. */
   unavailable: string | null;
+  /** Why it closed, once its `agent_closed` arrives: nothing more will arrive from it. */
+  closeReason: CloseReason | null;
 }
 
 /** One agent's changes since the last flush. `info` is present when it changed, and always the
@@ -51,6 +54,8 @@ export interface AgentChanges {
   messages?: Array<[index: number, message: Message]>;
   states?: Array<[stateId: string, document: StateDocument]>;
   agentStatus?: "idle" | "busy";
+  /** The latest turn the agent opened, whenever `agentStatus` is reported. */
+  turnNumber?: number;
 }
 
 export interface ProjectionChanges {
@@ -79,6 +84,8 @@ export class AgentProjection {
    *  for them does not walk every tool call the agent ever made. */
   readonly #awaiting = new Set<string>();
   readonly #subagentTurns = new Map<string, PartLocation>();
+  /** The message that enqueued each steering not yet claimed or dropped. */
+  readonly #steeringMessages = new Map<string, string>();
   readonly #touchedMessages = new Set<string>();
   readonly #touchedStates = new Set<string>();
   #statusTouched = false;
@@ -161,7 +168,10 @@ export class AgentProjection {
         return doc ? [[id, { ...doc, value: clone(doc.value) }] as [string, StateDocument]] : [];
       });
     }
-    if (this.#statusTouched) changes.agentStatus = this.agentStatus;
+    if (this.#statusTouched) {
+      changes.agentStatus = this.agentStatus;
+      changes.turnNumber = this.lastTurnNumber;
+    }
     this.#touchedMessages.clear();
     this.#touchedStates.clear();
     this.#statusTouched = false;
@@ -194,6 +204,7 @@ export class AgentProjection {
             turnNumber: d.turn_number,
             parts: [],
             error: null,
+            steering: [],
             acceptedAt: d.timestamp,
             startedAt: null,
             endedAt: null
@@ -201,6 +212,31 @@ export class AgentProjection {
         }
         return;
       }
+      case "steering_enqueued": {
+        const message = this.#message(id);
+        if (!message) return;
+        const steering: Steering = {
+          steeringId: frame.data.steering_id,
+          text: frame.data.text,
+          status: "enqueued",
+          toolId: null,
+          turnNumber: data.turn_number,
+          enqueuedAt: data.timestamp,
+          settledAt: null
+        };
+        this.#steeringMessages.set(steering.steeringId, message.id);
+        return this.#update(message.id, { steering: [...message.steering, steering] });
+      }
+      case "steering_claimed": {
+        const toolId = frame.data.tool_id;
+        for (const steeringId of frame.data.steering_ids)
+          this.#settleSteering(steeringId, "claimed", toolId, data.timestamp);
+        return;
+      }
+      case "steering_dropped":
+        for (const steeringId of frame.data.steering_ids)
+          this.#settleSteering(steeringId, "dropped", null, data.timestamp);
+        return;
       case "message_handler_start":
         return this.#update(id, { status: "running", startedAt: data.timestamp });
       case "message_handler_end":
@@ -220,6 +256,8 @@ export class AgentProjection {
         return this.#setStatus("busy");
       case "turn_end":
         return this.#setStatus("idle");
+      case "agent_closed":
+        return this.setInfo({ closeReason: frame.data.reason });
       case "model_interaction_started":
         return this.#append(id, {
           type: "model_interaction",
@@ -377,6 +415,22 @@ export class AgentProjection {
       default:
         frame satisfies never;
     }
+  }
+
+  /** Settle the steering `steeringId` names, on the message that enqueued it. */
+  #settleSteering(
+    steeringId: string,
+    status: "claimed" | "dropped",
+    toolId: string | null,
+    settledAt: number
+  ): void {
+    const message = this.#message(this.#steeringMessages.get(steeringId) ?? null);
+    if (!message) return;
+    this.#steeringMessages.delete(steeringId);
+    const steering = message.steering.map((s) =>
+      s.steeringId === steeringId ? { ...s, status, toolId, settledAt } : s
+    );
+    this.#update(message.id, { steering });
   }
 
   #message(id: string | null): Message | undefined {
@@ -628,7 +682,8 @@ export class SessionProjection {
         agentKey: null,
         workflowId: null,
         lifecycle: "running",
-        unavailable: null
+        unavailable: null,
+        closeReason: null
       });
       this.agents.set(agentId, agent);
     }
@@ -650,7 +705,7 @@ export class SessionProjection {
 /**
  * One fragment of a `thought_summary` delta's text. The delta is whatever the model provider
  * dumped, so its shape is the provider's: Gemini `{content: {text}}`, OpenAI `{delta}`,
- * Pydantic AI `{content}` or `{content_delta}`.
+ * Pydantic AI `{content}` or `{content_delta}`, Strands `{text}`.
  */
 export function thoughtDeltaText(delta: JsonRecord): string {
   const asText = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -658,7 +713,7 @@ export function thoughtDeltaText(delta: JsonRecord): string {
   if (typeof content === "object" && content !== null && "text" in content) {
     return asText((content as { text?: unknown }).text);
   }
-  return asText(content) || asText(delta.content_delta) || asText(delta.delta);
+  return asText(content) || asText(delta.content_delta) || asText(delta.delta) || asText(delta.text);
 }
 
 function clone(value: JsonValue): JsonValue {

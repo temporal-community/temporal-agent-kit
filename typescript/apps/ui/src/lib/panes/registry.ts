@@ -7,7 +7,11 @@ export type PaneKind =
   | "timeline"
   | "usage"
   | "state"
-  | "files";
+  | "files"
+  | "bay"
+  | "setup"
+  | "releases"
+  | "capabilities";
 
 export interface PaneMeta {
   /** Uppercase eyebrow shown in the pane header and on the collapsed spine. */
@@ -25,8 +29,14 @@ export interface PaneMeta {
    * their content in the rows mode that was removed.
    */
   content: "viewport" | "document";
-  /** The column a first visit widens to fill the rail; nothing resizes it after that. */
+  /** The column that stretches over spare room, so none sits empty after the last column. */
   flexible?: boolean;
+  /**
+   * How narrow a column of this kind goes, short of its default, when the window can't
+   * fit the stretching column's own width, before the rail scrolls. Absent, it keeps its
+   * width. A width the reader sets is kept either way.
+   */
+  narrowSize?: number;
   /**
    * What the title this kind is described by actually names.
    *
@@ -43,6 +53,11 @@ export interface PaneMeta {
    * might.
    */
   optIn?: boolean;
+  /**
+   * A pane of the console's home, the desk with no session open. A session's desk never
+   * offers one in its launcher or opens one from a link: they describe no run.
+   */
+  home?: boolean;
 }
 
 /*
@@ -143,6 +158,47 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     content: "viewport",
     titleNames: "kind",
     optIn: true
+  },
+  bay: {
+    kindLabel: "Agent Bay",
+    accent: "--accent",
+    /* Wide enough, inside its insets, for every column, the task queue included. */
+    defaultSize: 600,
+    minSize: 360,
+    content: "viewport",
+    titleNames: "kind",
+    home: true
+  },
+  setup: {
+    kindLabel: "Setup",
+    accent: "--accent",
+    defaultSize: 600,
+    minSize: 300,
+    narrowSize: 464,
+    content: "document",
+    titleNames: "kind",
+    home: true
+  },
+  releases: {
+    kindLabel: "Releases",
+    accent: "--accent",
+    defaultSize: 520,
+    minSize: 320,
+    narrowSize: 464,
+    content: "viewport",
+    titleNames: "kind",
+    home: true
+  },
+  capabilities: {
+    kindLabel: "Features",
+    accent: "--accent",
+    defaultSize: 488,
+    minSize: 300,
+    content: "document",
+    /* The column that stretches over spare room on the home desk. */
+    flexible: true,
+    titleNames: "kind",
+    home: true
   }
 };
 
@@ -155,7 +211,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
  * nothing else, so "root" had stopped distinguishing anything. Derived from
  * PANE_META rather than restated, so a new kind is in both by existing.
  */
-export const PANE_KINDS = Object.keys(PANE_META) as PaneKind[];
+export const PANE_KINDS = (Object.keys(PANE_META) as PaneKind[]).filter((kind) => !PANE_META[kind].home);
 
 /** A folded label. Wide enough for a sideways kind and a status pixel. */
 export const SPINE_SIZE = 42;
@@ -172,26 +228,15 @@ const SINGLETON_KINDS = new Set<PaneKind>([
   "timeline",
   "usage",
   "state",
-  "files"
+  "files",
+  "bay",
+  "setup",
+  "releases",
+  "capabilities"
 ]);
 
 export function isSingletonKind(kind: PaneKind): boolean {
   return SINGLETON_KINDS.has(kind);
-}
-
-/**
- * Whether a pane still means anything once a different session is on screen.
- *
- * A root view does: "the logs" is the logs of whatever is running, so it follows
- * the reader from one session to the next. A keyed root view — `logs:wf-123`,
- * scoped to one workflow of the run it was opened in — is as run-bound as any
- * drill-in, and closing it is kinder than leaving it titled after a workflow
- * that is no longer on screen.
- */
-export function survivesSessionChange(id: string): boolean {
-  const parsed = parsePaneId(id);
-  if (!parsed) return false;
-  return parsed.key == null;
 }
 
 /**

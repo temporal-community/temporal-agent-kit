@@ -62,6 +62,7 @@
   import { dissolveClear, inputClearDissolve } from "$lib/motion/inputClearDissolve";
   import Chip from "$lib/components/primitives/Chip.svelte";
   import Copyable from "$lib/components/primitives/Copyable.svelte";
+  import EmptyState from "$lib/components/primitives/EmptyState.svelte";
   import LongContent from "$lib/components/primitives/LongContent.svelte";
   import { windowedFocus } from "$lib/components/primitives/windowedFocus";
   import IconButton from "$lib/components/primitives/IconButton.svelte";
@@ -79,7 +80,8 @@
     formatElapsedDuration,
     formatTimestamp,
     rowIdentifiers,
-    type ReplayLogRow
+    type ReplayLogRow,
+    type TurnLogGroup
   } from "$lib/state/replayLog";
   import {
     replyAnnouncement,
@@ -101,7 +103,7 @@
     takesScript
   } from "$lib/state/handlerRouting";
   import { singleStringPayload } from "$lib/state/inboundMessageText";
-  import type { TranscriptItem } from "$lib/state/transcript";
+  import type { Steering, TranscriptItem } from "$lib/state/transcript";
   import type { InterfaceStatus } from "$lib/state/agentRun.svelte";
   import JsonReply from "$lib/components/chat/JsonReply.svelte";
   import MarkdownMessage, { markdownBlocks, markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
@@ -113,7 +115,7 @@
   import PendingCard from "./PendingCard.svelte";
   import type { ClientToolStatus } from "$lib/state/clientToolProvider";
   import ReplyStatus from "./ReplyStatus.svelte";
-  import { singleStringField } from "@temporalio/agent-harness-client";
+  import { singleStringField } from "@temporalio/agent-kit-client";
   type MessageTargetRole = "parent" | "subagent";
   /**
    * One agent a message can be addressed to, with its OWN discovered handler surface.
@@ -139,6 +141,12 @@
     /** The conversation as of the replay cursor. */
     items: TranscriptItem[];
     logs?: ReplayLogRow[];
+    /**
+     * `logs` by turn, when the caller has the log's own groups. A turn's rows are read from
+     * here instead of regrouping every row, and a group keeps its identity until its turn
+     * changes, so a cursor step costs the turns rather than the run.
+     */
+    logGroups?: TurnLogGroup[];
     /**
      * The whole run, for what is live state rather than history: pending approvals, the
      * composer's recall, and whether the session has anything in it at all. Default to the
@@ -207,6 +215,10 @@
     citations: FileCitationAnnotation[];
     /** A user message sent as a `script` payload, drawn as code rather than markdown. */
     script?: boolean;
+    /** The handler a user message went to. */
+    handler?: string;
+    /** What a user message's handler queued for the model, and what became of it. */
+    steering?: Steering[];
     streaming?: boolean;
     data?: boolean;
     json?: unknown;
@@ -243,6 +255,7 @@
   let {
     items,
     logs = [],
+    logGroups,
     liveItems,
     liveLogs,
     live = true,
@@ -386,18 +399,18 @@
       .filter((message) => message.role === "user")
       .map((message) => message.text)
   );
-  const logsByTurn = $derived(groupLogsByTurn(logs));
-  /* Every timed row, shown or not: what a turn's duration and tokens are read from. */
-  const timedLogsByTurn = $derived(
-    Map.groupBy(
-      logs.filter((row) => row.timestamp > 0),
-      (row) => row.turnNumber
-    )
+  /* Every row, timed or not: a turn_end stamped 0 still ends its turn. The log's groups
+     only cover turns past 0, so rows before the first turn are grouped here, if ever read. */
+  const allRowsByTurn = $derived(Map.groupBy(logs, (row) => row.turnNumber));
+  const rowsByTurn = $derived(
+    logGroups ? new Map(logGroups.map((group) => [group.turnNumber, group.rows])) : allRowsByTurn
   );
-  /* Every row, timed or not: a turn_end stamped 0 still ends its turn. */
-  const rowsByTurn = $derived(Map.groupBy(logs, (row) => row.turnNumber));
-  const latestTurn = $derived(logs.reduce((max, row) => Math.max(max, row.turnNumber), 0));
-  const latestProgress = $derived(turnProgress(rowsByTurn.get(latestTurn) ?? []));
+  const latestTurn = $derived(
+    logGroups
+      ? logGroups.reduce((max, group) => Math.max(max, group.turnNumber), 0)
+      : logs.reduce((max, row) => Math.max(max, row.turnNumber), 0)
+  );
+  const latestProgress = $derived(turnProgress(rowsOfTurn(latestTurn)));
   /* As of the view: a cursor parked mid-turn reads that turn as running, timed to the cursor. */
   const turnRunning = $derived(!closed && latestTurn > 0 && latestProgress.phase.kind !== "done");
   /* Live, a sent message is pending before its turn has published anything. */
@@ -523,6 +536,8 @@
     return {
       id: `action:${activeTarget?.workflowId ?? sessionId}:${runTurn}`,
       index: -1,
+      // The console's own card, built from no frame: nothing arrived on the wire for it.
+      wire: [],
       ordinal: -1,
       turnNumber: runTurn,
       sourceTurnNumber: runTurn,
@@ -791,7 +806,9 @@
         text: item.text,
         timestamp: item.timestamp,
         citations: [],
-        script: item.field === "script"
+        script: item.field === "script",
+        handler: item.handler,
+        steering: item.steering
       };
     }
     return {
@@ -820,19 +837,28 @@
       "turn_started",
       "turn_end",
       "reply_delta",
-      "text_annotation"
+      "text_annotation",
+      "steering_enqueued",
+      "steering_claimed",
+      "steering_dropped"
     ].includes(row.event);
   }
 
-  function groupLogsByTurn(rows: ReplayLogRow[]): Map<number, ReplayLogRow[]> {
-    const grouped = new Map<number, ReplayLogRow[]>();
-    for (const row of rows) {
-      if (!showLogInApp(row)) continue;
-      const current = grouped.get(row.turnNumber) ?? [];
-      current.push(row);
-      grouped.set(row.turnNumber, current);
-    }
-    return grouped;
+  function rowsOfTurn(turnNumber: number): ReplayLogRow[] {
+    return (turnNumber > 0 ? rowsByTurn : allRowsByTurn).get(turnNumber) ?? [];
+  }
+
+  /* A turn's rows are a new array whenever its turn changes, so a filter of them can be kept. */
+  const shownRowsOf = new WeakMap<ReplayLogRow[], ReplayLogRow[]>();
+  const timedRowsOf = new WeakMap<ReplayLogRow[], ReplayLogRow[]>();
+  function filteredRows(
+    cache: WeakMap<ReplayLogRow[], ReplayLogRow[]>,
+    rows: ReplayLogRow[],
+    keep: (row: ReplayLogRow) => boolean
+  ): ReplayLogRow[] {
+    let kept = cache.get(rows);
+    if (!kept) cache.set(rows, (kept = rows.filter(keep)));
+    return kept;
   }
 
   function resolvedApprovalIds(rows: ReplayLogRow[]): Set<string> {
@@ -875,8 +901,8 @@
   }
 
   function logsForTurn(turnNumber: number | undefined): ReplayLogRow[] {
-    if (turnNumber == null) return [];
-    return logsByTurn.get(turnNumber) ?? [];
+    if (turnNumber == null || turnNumber <= 0) return [];
+    return filteredRows(shownRowsOf, rowsOfTurn(turnNumber), showLogInApp);
   }
 
   function activeLogForTurn(turnNumber: number | undefined): ReplayLogRow | null {
@@ -884,9 +910,10 @@
     return rows[rows.length - 1] ?? null;
   }
 
+  /* Every timed row, shown or not: what a turn's duration and tokens are read from. */
   function allLogsForTurn(turnNumber: number | undefined): ReplayLogRow[] {
     if (turnNumber == null) return [];
-    return timedLogsByTurn.get(turnNumber) ?? [];
+    return filteredRows(timedRowsOf, rowsOfTurn(turnNumber), (row) => row.timestamp > 0);
   }
 
   function turnActivitySummary(
@@ -957,7 +984,7 @@
     duration: string | null,
     thought: TurnThought | null
   ): string {
-    const progress = turnProgress(rowsByTurn.get(turnNumber ?? 0) ?? []);
+    const progress = turnProgress(rowsOfTurn(turnNumber ?? 0));
     const summary = settledSummary(progress.tools, thought?.seconds ?? 0);
     return duration ? `${summary} · ${duration}` : summary;
   }
@@ -1610,10 +1637,10 @@
   async function dispatchMessage(
     handler: AgentInterfaceFunction,
     payload: Record<string, unknown>,
-    displayText: string
+    displayText: string,
+    target = activeTarget
   ): Promise<boolean> {
     const outbound: AgentInboundMessage = { type: handler.name, payload };
-    const target = activeTarget;
     if (onSend) return (await onSend(outbound, target?.workflowId ?? null)) !== false;
 
     const now = Date.now() / 1000;
@@ -1637,6 +1664,24 @@
     ];
     return true;
   }
+
+  /* Dropped steering goes again as a new message to the session agent, to the handler plain
+     typing goes to there; not to the one that steered, which only steers an open turn. */
+  const steeringTarget = $derived(targets.find((target) => target.role === "parent" && !target.closed) ?? null);
+  async function resendSteering(message: ChatMessage, text: string): Promise<void> {
+    const typed = (steeringTarget?.agentInterface ?? []).filter((handler) => textFieldOf(handler) != null);
+    const handler =
+      composerHandler(typed.filter((handler) => handler.name !== message.handler), null) ??
+      composerHandler(typed, null);
+    const field = handler ? textFieldOf(handler) : null;
+    if (!steeringTarget || !handler || !field || composerBusy) return;
+    await dispatchMessage(handler, singleStringPayload(field, text), text, steeringTarget);
+  }
+
+  /* A claimed steering message names the tool call whose result carried it. */
+  const toolNames = $derived(
+    new Map(items.flatMap((item) => (item.kind === "tool" ? [[item.toolId, item.toolName] as const] : [])))
+  );
 
   function selectedPickerItem(): PickerItem | null {
     return pickerItems[pickerSelectionIndex] ?? pickerItems[0] ?? null;
@@ -1883,10 +1928,7 @@
           <span>Connecting to {agentLabel}...</span>
         </div>
       {:else if closed && liveMessages.length === 0}
-        <div class="empty-chat closed-empty">
-          <CheckCircle2 size={18} />
-          <span>{agentLabel} is closed.</span>
-        </div>
+        <EmptyState title="{agentLabel} is closed" icon={CheckCircle2} />
       {:else if error && liveMessages.length === 0}
         <div class="empty-chat error">
           <Copyable value={error} label="Copy error"><span>{error}</span></Copyable>
@@ -1900,10 +1942,9 @@
              Gated on the whole run rather than the view: `messages` empties
              again at scrub position zero, and a 1,830-frame session parked at
              its start has plenty to show. -->
-        <div class="empty-chat">
-          <MessageCircle size={18} />
-          <span>No events yet. Ask {agentLabel} something to start this session.</span>
-        </div>
+        <EmptyState title="No events yet" icon={MessageCircle}>
+          <p>Ask {agentLabel} something to start this session.</p>
+        </EmptyState>
       {/if}
 
       <!-- A feed with no articles is announced as an empty feed, so the role waits for rows. -->
@@ -1989,6 +2030,38 @@
             <span class="message-copy"><Copyable value={message.text} label="Copy message" /></span>
           {/if}
         </article>
+        {#if message.steering?.length}
+          <ul class="steering" aria-label="Steering">
+            {#each message.steering as steering, index (index)}
+              <li class={["steering-status", steering.status]}>
+                {#if steering.status === "enqueued"}
+                  <ClipboardList size={12} aria-hidden="true" />
+                  <span>Queued for the model's next tool result</span>
+                {:else if steering.status === "claimed"}
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                  <span>
+                    Sent to the model with
+                    {#if steering.toolId}<strong class="steering-tool">{toolNames.get(steering.toolId) ?? "a tool result"}</strong>{:else}its input{/if}
+                  </span>
+                {:else}
+                  <CircleAlert size={12} aria-hidden="true" />
+                  <span>Dropped: the turn ended before it reached the model</span>
+                  <Chip
+                    fill="quiet"
+                    title="Send this text again as a new message"
+                    disabled={!steeringTarget || composerBusy}
+                    onclick={() => void resendSteering(message, steering.text)}
+                  >
+                    {#snippet lead()}
+                      <RotateCw size={12} />
+                    {/snippet}
+                    Send as a new message
+                  </Chip>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {/if}
 
         {#if message.role === "user" && message.turnNumber != null && turnOpeners.get(message.turnNumber) === message.id}
@@ -2609,10 +2682,6 @@
     color: var(--error);
   }
 
-  .empty-chat.closed-empty {
-    color: var(--success);
-  }
-
   .message-rows {
     position: relative;
     flex: 0 0 auto;
@@ -2798,6 +2867,43 @@
   .reply-error > :global(svg) {
     flex: none;
     margin-top: 3px;
+  }
+
+  /* Under the message that steered, on its side: one quiet line per steer, saying what became
+     of it. A dropped one keeps its tone and its resend. */
+  .steering {
+    margin: var(--gap-xs) 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--gap-xs);
+  }
+
+  .steering-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-sm);
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    color: var(--text-3);
+    font-size: var(--font-sm);
+  }
+
+  .steering-status > :global(svg) {
+    flex: none;
+  }
+
+  .steering-tool {
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-weight: 500;
+  }
+
+  .steering-status.dropped {
+    color: var(--warning);
   }
 
   /* A setting change is one quiet line, not an exchange: the value, then what the agent said. */
@@ -3233,6 +3339,12 @@
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+
+  /* With no queue drawn the stack is 0px tall, and the banners' 1px live region overflows it:
+     a scroller with nothing focusable inside, which Chrome gives a Tab stop of its own. */
+  .pending-stack:not(:has(:global(.queue))) {
+    overflow-y: hidden;
   }
 
   .reject-reason {

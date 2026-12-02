@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/outbound/markdown"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/presentation"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/protocol"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/outbound/markdown"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/presentation"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/protocol"
 )
 
 // maxToolText limits tool text kept in State.
@@ -34,6 +34,8 @@ type Sink interface {
 	Guide(handlers []protocol.Handler) error
 	Form(h protocol.Handler) error
 	Error(msg string) error
+	// Notice posts a message from the connector itself, labeled as a system message.
+	Notice(msg string) error
 	Warn(msg string, err error)
 }
 
@@ -181,6 +183,8 @@ func (t *timeline) event(ev protocol.Event) {
 		t.standalone(func() error { return t.sink.Form(*ev.Form) }, "Form")
 	case ev.Error != "":
 		t.standalone(func() error { return t.sink.Error(ev.Error) }, "Error")
+	case ev.Notice != "":
+		t.standalone(func() error { return t.sink.Notice(ev.Notice) }, "Notice")
 	}
 }
 

@@ -1,7 +1,7 @@
 # Unified Subagent Event Stream (client-side stream merge)
 
 **Status:** ✅ **Implemented** (W1–W4 landed; see [Workstreams](#workstreams)). The merge layer
-lives in [`harness/stream_merge/`](../temporal_agent_harness/harness/stream_merge) and is wired into
+lives in [`stream_merge/`](../temporal_agent_kit/stream_merge) and is wired into
 `AgentClient.send_message` / `attach`; the protocol deltas + the in-workflow `subagent_reply_received`
 publish shipped. **One known caveat:** the merge can only read a subagent stream while that subagent
 is LIVE — `workflow_streams` cannot yet subscribe to a *completed* (e.g. `stop_subagent`'d) workflow's
@@ -19,7 +19,7 @@ assemble them … only the *consuming* of the child streams is deferred").
 
 **Scope (planned):** a new `agent_client`-side merge layer (its own subdirectory — see
 [Code layout](#code-layout)) consumed transparently by `AgentClient.send_message` / `attach`; small
-protocol deltas in `harness/agent_protocol/` (`SubagentMessageSent.from_offset`, a new
+protocol deltas in `agent_protocol/` (`SubagentMessageSent.from_offset`, a new
 `SubagentReplyReceived` event, `AgentMessageReply.accepted_offset`, and an `agent_id` stamped on
 every `AgentEvent`); one in-workflow publish of the new event in `run_subagent_turn`; and an
 in-workflow read of the `WorkflowStream` head via its existing private `_on_offset()` (no
@@ -151,7 +151,7 @@ small.
 
 ## Protocol deltas
 
-Three small additions. All are sandbox-safe pydantic/stdlib changes in `harness/agent_protocol/`,
+Three small additions. All are sandbox-safe pydantic/stdlib changes in `agent_protocol/`,
 plus one publish site and one offset accessor.
 
 > A fourth, follow-on event — **`subagent_stream_unavailable`** — was added for graceful degradation. Unlike
@@ -495,14 +495,15 @@ holds again.
 ### Graceful degradation <a name="graceful-degradation"></a>
 
 A subagent stream can fail to deliver for reasons short of normal end-of-stream — most importantly a
-**stopped/completed child** whose stream isn't yet replayable (the known `workflow_streams`
-limitation), or the **per-workflow concurrent-in-flight-update cap** (`subscribe()` long-polls via an
+**closed child** whose history has expired or that no compatible worker can answer the
+`__temporal_workflow_stream_poll` query for (a closed run's stream is otherwise drained through that
+read-only query, since temporalio 1.35.0), or the **per-workflow concurrent-in-flight-update cap** (`subscribe()` long-polls via an
 `__temporal_workflow_stream_poll` *update*, and Temporal caps concurrent in-flight updates **per
 workflow at 10**; the 11th poll fails with `RPCError: limit on number of concurrent in-flight
 updates has been reached (10)`). The failure can surface three ways: the pull **raises** (the cap),
-the pull **cleanly ends** mid-turn (`StopAsyncIteration` from a completed workflow whose backlog
-stops before `turn_end`), or — the one we actually saw — the pull **hangs** (a poll against a
-completed child that neither yields nor returns).
+the pull **cleanly ends** mid-turn (`StopAsyncIteration` from a child closed mid-turn, whose backlog
+stops before `turn_end`), or the pull **hangs** (a poll that neither yields nor returns; before
+temporalio 1.35.0 this is what a poll against a completed child did).
 
 The governing principle (**no retries** — recovery is a fresh `attach`, i.e. a page refresh): **a
 subagent stream that can't deliver must never crash *or wedge* the parent.** The parent's own stream
@@ -627,10 +628,11 @@ ever does, document that `attach` replays from the live base, not absolute 0. Ou
    cursor is mid-turn (force-close every cursor on merge exit; the consumer already sees the
    terminal on the root). A child cursor that becomes unreadable mid-stream is likewise dropped, not
    fatal (see [Graceful degradation](#graceful-degradation)).
-4. **Dead/unreadable child on replay (the observed hang).** On replaying a session whose subagent
-   was stopped, the parent's `subagent_reply_received(C,T)` is already in the backlog, but the child
-   `C` is now a completed workflow whose stream can't be read — so mounting it on
-   `subagent_message_sent` yields a pull that hangs (or errors, or cleanly ends mid-turn). The
+4. **Dead/unreadable child on replay.** On replaying a session whose subagent was stopped, the
+   parent's `subagent_reply_received(C,T)` is already in the backlog and the child `C` is a closed
+   workflow. Its retained stream normally replays (temporalio 1.35.0+), so `C` merges like a live
+   child. If the read fails instead (history expired, no compatible worker, or a pre-1.35 hang),
+   mounting it on `subagent_message_sent` yields a pull that hangs, errors, or cleanly ends mid-turn. The
    close gate would then strand `reply_received` and, by within-stream order, the parent's entire
    tail. **Handled** by [Graceful degradation](#graceful-degradation): the merge gives up on the
    child (releasing its close gate, dropping its cursor, emitting a `subagent_stream_unavailable` marker),
@@ -738,17 +740,16 @@ Status legend: 🧭 not started · 🚧 in progress · ✅ done.
   and `attach` (`_merged_attach`, replay policy); `_stream_turn` removed and the subagent activity
   given its own minimal single-child reader (`_consume_child_turn`). BFF (`app.py`) updated to the
   offset-free API.
-- **W4 — Tests** ✅ — `tests/harness/test_stream_merge.py`: pure gate tests + engine tests over
+- **W4 — Tests** ✅ — `tests/test_stream_merge.py`: pure gate tests + engine tests over
   scripted in-memory streams via a fake client, with a validity checker asserting within-stream
   order + both brackets on every ordering, plus replay determinism, reused-child, concurrent
   subagents, grandchild recursion, the resume/skip-preamble cases, and the per-child stall-deadline
   backstop (a dead child is given up on its own deadline despite a chatty sibling). Integration in
   `tests/examples/monty/test_subagent_e2e.py`: a real parent→subagent merged `send_message` against a
-  **live** subagent, plus `test_attach_after_stopped_subagent_degrades_gracefully` — a real
-  attach-after-`stop_subagent` that exercises the actual degradation path (the completed child is
-  unreadable, so the merge releases the close gate, the parent renders fully, and a
-  `subagent_stream_unavailable` marker is surfaced). An upstream `workflow_streams` terminated-stream
-  fix would make that child readable and the degradation moot.
+  **live** subagent, plus `test_attach_after_stopped_subagent_replays_its_turns_in_brackets` — a real
+  attach-after-`stop_subagent` that replays the completed child's retained stream and nests its turns
+  in the parent's brackets with no `subagent_stream_unavailable` marker. The degradation path for a
+  child whose reads fail is covered by the `stream_merge` unit tests.
 
 ```
 W1 ─┐

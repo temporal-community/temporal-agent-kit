@@ -1,0 +1,60 @@
+{
+  "description": "A close signal sent while a turn waits on the client: the waiting callback fails, the turn finishes, agent_closed follows, and a message sent after it is refused.",
+  "actions": [
+    {
+      "action": "send",
+      "handler": "run_enqueue",
+      "script": {
+        "steps": [
+          {
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-hold",
+                "name": "ask_client",
+                "args": {
+                  "question": "Continue?"
+                }
+              }
+            ]
+          },
+          {
+            "step": "model",
+            "id": "model-call-2",
+            "reply": [
+              "Stopped."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "await",
+      "event": "callback_requested",
+      "tool_id": "call-hold"
+    },
+    {
+      "action": "close"
+    },
+    {
+      "action": "await",
+      "event": "agent_closed"
+    },
+    {
+      "action": "send",
+      "handler": "run_enqueue",
+      "script": {
+        "steps": [
+          {
+            "step": "model",
+            "id": "model-call-3",
+            "reply": [
+              "Never runs."
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

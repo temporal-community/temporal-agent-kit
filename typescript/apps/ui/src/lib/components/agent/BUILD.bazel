@@ -16,13 +16,14 @@ js_library(
         ":ReplyStatus",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@tanstack/svelte-virtual",
-        "//typescript/apps/ui:node_modules/@temporalio/agent-harness-client",
+        "//typescript/apps/ui:node_modules/@temporalio/agent-kit-client",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/api:httpClient",
         "//typescript/apps/ui/src/lib/components/chat:JsonReply",
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
         "//typescript/apps/ui/src/lib/components/primitives:Chip",
         "//typescript/apps/ui/src/lib/components/primitives:Copyable",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
         "//typescript/apps/ui/src/lib/components/primitives:IconButton",
         "//typescript/apps/ui/src/lib/components/primitives:LongContent",
         "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
@@ -51,6 +52,7 @@ js_library(
     srcs = ["AgentStatePanel.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui/src/lib/components/primitives:Chip",
         "//typescript/apps/ui/src/lib/components/primitives:Copyable",
         "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
@@ -193,7 +195,7 @@ js_library(
     deps = [
         ":PendingCard",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
-        "//typescript/apps/ui:node_modules/@temporalio/agent-harness-client",
+        "//typescript/apps/ui:node_modules/@temporalio/agent-kit-client",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
         "//typescript/apps/ui/src/lib/components/chat:SchemaForm",
@@ -211,7 +213,7 @@ js_library(
         ":PendingCard",
         ":QueuePager",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
-        "//typescript/apps/ui:node_modules/@temporalio/agent-harness-client",
+        "//typescript/apps/ui:node_modules/@temporalio/agent-kit-client",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/api:httpClient",
         "//typescript/apps/ui/src/lib/components/chat:SchemaForm",
@@ -256,7 +258,10 @@ js_library(
     name = "ReplyStatus",
     srcs = ["ReplyStatus.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
-    deps = ["//typescript/apps/ui/src/lib/state:replyStatus"],
+    deps = [
+        "//typescript/apps/ui/src/lib/components/primitives:ThinkingOrb",
+        "//typescript/apps/ui/src/lib/state:replyStatus",
+    ],
 )
 
 js_library(
@@ -410,6 +415,7 @@ vitest_test(
         "//typescript/apps/ui/src/lib/state:codeModeNesting",
         "//typescript/apps/ui/src/lib/state:replayLog",
         "//typescript/apps/ui/src/lib/state:thoughtSummary",
+        "//typescript/apps/ui/src/lib/state:transcript",
         "//typescript/apps/ui/tests/support:controllerHarness",
     ],
 )
@@ -454,7 +460,7 @@ vitest_test(
     src = "pendingCallback.test.mjs",
     deps = [
         ":AgentChatPanel",
-        "//typescript/apps/ui:node_modules/@temporalio/agent-harness-client",
+        "//typescript/apps/ui:node_modules/@temporalio/agent-kit-client",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/state:replayLog",
     ],

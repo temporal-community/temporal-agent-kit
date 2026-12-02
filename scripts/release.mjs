@@ -11,9 +11,9 @@
 //                                                           dependency order
 //
 // Units:
-//   python  python/pyproject.toml; branch release/python-v<version>; tag <version> (bare, as the
-//           `pypi` GitHub environment's tag policy requires); publish.yml.
-//   npm     every typescript/packages/* manifest named @temporalio/agent-harness[-*], at one
+//   pypi    python/pyproject.toml; branch release/pypi-v<version>; tag <version> (bare, as the
+//           `pypi-agent-kit` GitHub environment's tag policy requires); publish-agent-kit.yml.
+//   npm     every typescript/packages/* manifest named @temporalio/agent-kit[-*], at one
 //           shared version (lockstep); branch release/npm-v<version>; tag npm-v<version>;
 //           publish-npm.yml publishes those that are not private, in dependency order.
 
@@ -24,11 +24,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const units = ['python', 'npm'];
-const bumps = ['patch', 'minor', 'major'];
+const units = ['pypi', 'npm'];
+const bumps = ['patch', 'minor'];
 export const PACKAGES_DIR = 'typescript/packages';
 const WORKSPACE_DIRS = ['typescript/packages', 'typescript/apps', 'typescript/examples'];
-const SCOPE = '@temporalio/agent-harness';
+const SCOPE = '@temporalio/agent-kit';
 const PYPROJECT = 'python/pyproject.toml';
 const README = 'README.md';
 
@@ -43,35 +43,36 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function bumpVersion(version, bump) {
   assert(stableVersion.test(version), `Current version must be stable, not ${version}`);
-  assert(bumps.includes(bump), 'Select patch, minor, or major');
+  assert(bumps.includes(bump), 'Select patch or minor');
   const [major, minor, patch] = version.split('.').map(Number);
-  if (bump === 'major') return `${major + 1}.0.0`;
   if (bump === 'minor') return `${major}.${minor + 1}.0`;
   return `${major}.${minor}.${patch + 1}`;
 }
 
 export function validateInputs(unit, bump) {
-  assert(units.includes(unit), 'Select python or npm');
-  assert(bumps.includes(bump), 'Select patch, minor, or major');
+  assert(units.includes(unit), 'Select pypi or npm');
+  assert(bumps.includes(bump), 'Select patch or minor');
 }
 
 export function unitDetails(unit, version) {
   assert(units.includes(unit), `Unknown release unit ${unit}`);
   assert(stableVersion.test(version), `Release version must be stable, not ${version}`);
+  // 1.0 is a deliberate stability decision, made by changing this check, never by a bump.
+  assert(version.startsWith('0.'), `Releases stay below 1.0.0, not ${version}`);
   return {
     unit,
     version,
     branch: `release/${unit}-v${version}`,
-    tag: unit === 'python' ? version : `npm-v${version}`,
-    publishWorkflow: unit === 'python' ? 'publish.yml' : 'publish-npm.yml',
-    testTargets: unit === 'python'
+    tag: unit === 'pypi' ? version : `npm-v${version}`,
+    publishWorkflow: unit === 'pypi' ? 'publish-agent-kit.yml' : 'publish-npm.yml',
+    testTargets: unit === 'pypi'
       ? '//python/tests:test_packaged_distributions'
       : `//${PACKAGES_DIR}/...`,
   };
 }
 
 export function releaseDetails(branch) {
-  const match = /^release\/(python|npm)-v(.+)$/.exec(branch);
+  const match = /^release\/(pypi|npm)-v(.+)$/.exec(branch);
   assert(match && stableVersion.test(match[2]), `Invalid release branch ${branch}`);
   return unitDetails(match[1], match[2]);
 }
@@ -79,7 +80,7 @@ export function releaseDetails(branch) {
 export function tagDetails(tag) {
   const npm = /^npm-v(.+)$/.exec(tag);
   if (npm) return unitDetails('npm', npm[1]);
-  return unitDetails('python', tag);
+  return unitDetails('pypi', tag);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -106,6 +107,37 @@ export function updateReadmePins(readme, previous, next) {
     `git diff ${previous} ${next}`);
   assert(count > 0, `${README} pins nothing at ${previous}`);
   return text;
+}
+
+// Update consumer instructions wherever they ship, including templates and bundled references.
+export function updateDevelopmentPins(unit, previous, next, root = '.') {
+  const paths = ['README.md', 'python/README.md', 'typescript/README.md'];
+  function walk(directory) {
+    if (!existsSync(join(root, directory))) return;
+    for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(md|tmpl)$/.test(entry.name)) paths.push(path);
+    }
+  }
+  for (const directory of ['docs', 'python/temporal_agent_kit/skills', 'typescript/packages/core/skills']) walk(directory);
+  for (const pkg of lockstepPackages(root)) paths.push(`${pkg.directory}/README.md`);
+  const escaped = escapeRegExp(previous);
+  const pattern = unit === 'pypi'
+    ? new RegExp(`(temporal-agent-kit(?:\\[[^\\]]+\\])?==)${escaped}(?![\\d.])`, 'g')
+    : new RegExp(`(@temporalio/agent-kit(?:-[a-z-]+)?@)${escaped}(?![\\d.])`, 'g');
+  for (const relative of new Set(paths)) {
+    const path = join(root, relative);
+    if (!existsSync(path)) continue;
+    const original = readFileSync(path, 'utf8');
+    let text = original.replace(pattern, `$1${next}`);
+    if (unit === 'pypi' && ['python/README.md', 'docs/guides/examples.md'].includes(relative)) {
+      text = text.replace(new RegExp(`(--branch )${escaped}(?![\\d.])`, 'g'), `$1${next}`)
+        .replace(new RegExp(`git diff \\S+ ${escaped}(?![\\d.])`, 'g'), `git diff ${previous} ${next}`);
+    }
+    if (unit === 'npm') text = text.replaceAll(`npm-v${previous}`, `npm-v${next}`);
+    if (text !== original) writeFileSync(path, text);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -237,14 +269,15 @@ export function prepare(env = process.env, run = execute) {
   let previous;
   let version;
   const lines = [];
-  if (unit === 'python') {
+  if (unit === 'pypi') {
     const pyproject = readFileSync(PYPROJECT, 'utf8');
     previous = pythonVersion(pyproject);
     version = bumpVersion(previous, bump);
     writeFileSync(PYPROJECT, setPythonVersion(pyproject, version));
     run('uv', ['lock'], { cwd: 'python' });
-    writeFileSync(README, updateReadmePins(readFileSync(README, 'utf8'), previous, version));
-    lines.push(`Release \`temporal-agent-harness\` ${previous} → **${version}** to PyPI.`, '',
+    assert(readFileSync(README, 'utf8').includes(`temporal-agent-kit[ui]==${previous}`),
+      `${README} must pin the current Python package version`);
+    lines.push(`Release \`temporal-agent-kit\` ${previous} → **${version}** to PyPI.`, '',
       `Changed: \`${PYPROJECT}\`, \`python/uv.lock\` (\`uv lock\`), the README's install pins.`,
       'Review the lockfile diff for dependency changes beyond the version.');
   } else {
@@ -264,6 +297,7 @@ export function prepare(env = process.env, run = execute) {
     lines.push('Every workspace dependency on these packages now requires `^' + version + '`.');
   }
 
+  updateDevelopmentPins(unit, previous, version);
   const details = unitDetails(unit, version);
   appendFileSync(env.GITHUB_OUTPUT, [
     `unit=${unit}`, `version=${version}`, `branch=${details.branch}`, `tag=${details.tag}`,
@@ -316,7 +350,7 @@ export function finish(event, repository, run = execute) {
   assert(/^[a-f0-9]{40}$/.test(pr.merge_commit_sha), 'Invalid merge commit');
   assert.equal(run('git', ['rev-parse', 'HEAD']), pr.merge_commit_sha,
     'Checkout must point to the merged release commit');
-  if (unit === 'python') {
+  if (unit === 'pypi') {
     assert.equal(pythonVersion(readFileSync(PYPROJECT, 'utf8')), version,
       'Release branch must match the pyproject.toml version');
   } else {

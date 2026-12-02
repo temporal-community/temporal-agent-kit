@@ -24,12 +24,13 @@ import {
   type ConnectionStatus,
   type HandlerInput,
   type HandlerName,
-  type HarnessMessage,
+  type KitMessage,
+  type SteeringView,
   type SubmitMessageResponse,
   type ToolApprovalDecision,
   type UntypedAgent,
   type WaitingToolCall
-} from "@temporalio/agent-harness-client";
+} from "@temporalio/agent-kit-client";
 
 import { ReactSessionState, type SessionSnapshot } from "./state.js";
 
@@ -66,7 +67,7 @@ class SessionEntry<A extends AgentSchema> {
 
 /**
  * Sessions by id, so that components following the same session share one connection and one
- * state. Put one in context with `<HarnessProvider>`; a component using `useAgentSession`
+ * state. Put one in context with `<KitProvider>`; a component using `useAgentSession`
  * outside any provider gets a store of its own.
  *
  * The first component to follow an id decides that session's options (`callbackTools`,
@@ -89,7 +90,7 @@ const StoreContext = createContext<SessionStore | null>(null);
 
 /** Share sessions below this component: every `useAgentSession` in its subtree for the same
  *  session id uses one connection. */
-export function HarnessProvider({ store, children }: { store?: SessionStore; children?: ReactNode }) {
+export function KitProvider({ store, children }: { store?: SessionStore; children?: ReactNode }) {
   const [value] = useState(() => store ?? new SessionStore());
   return createElement(StoreContext.Provider, { value }, children);
 }
@@ -101,13 +102,16 @@ export interface AgentSession<A extends AgentSchema = UntypedAgent> {
   /** The last connection or action failure, until `clearError()`. */
   readonly error: Error | undefined;
   /** The root agent's messages. */
-  readonly messages: readonly HarnessMessage<A>[];
+  readonly messages: readonly KitMessage<A>[];
   /** The root agent's observable state, by state id; each is undefined until its snapshot. */
   readonly states: Readonly<Partial<A["states"]>>;
   /** Whether the root agent has a turn open. */
   readonly agentStatus: "idle" | "busy";
   /** Messages sent from here that the server has not admitted yet, and failed sends. */
-  readonly pending: readonly HarnessMessage<A>[];
+  readonly pending: readonly KitMessage<A>[];
+  /** The root agent's steering in its latest turn: queued now, or claimed or dropped by that
+   *  turn. Empty again when the next turn opens; `useSteering` re-renders on nothing else. */
+  readonly steering: SteeringView<A>;
   /** Every agent in the session's tree — the root and its subagents at any depth — by id. */
   readonly agents: Readonly<Record<string, AgentView>>;
   /** The agent the session was opened for, once the stream has named it. */
@@ -172,6 +176,20 @@ export function useAgentSessionSelector<T, A extends AgentSchema = UntypedAgent>
   return useSyncExternalStore(entry.state.subscribe, get, get);
 }
 
+/**
+ * The root agent's steering in its latest turn, as `useAgentSession(...).steering`, re-rendering
+ * only when a steer is queued, claimed or dropped, or a new turn clears the last one's.
+ */
+export function useSteering<A extends AgentSchema = UntypedAgent>(
+  options: AgentSessionOptions<A>
+): SteeringView<A> {
+  return useAgentSessionSelector(options, selectSteering<A>);
+}
+
+function selectSteering<A extends AgentSchema>(snapshot: SessionSnapshot<A>): SteeringView<A> {
+  return rootView<A>(snapshot).steering;
+}
+
 /** The session's shared entry, held open while the calling component is mounted. */
 function useEntry<A extends AgentSchema>(options: AgentSessionOptions<A>): SessionEntry<A> {
   const context = useContext(StoreContext);
@@ -198,6 +216,7 @@ function sessionView<A extends AgentSchema>(entry: SessionEntry<A>, snapshot: Se
     messages: root.messages,
     states: root.states,
     agentStatus: root.agentStatus,
+    steering: root.steering,
     pending: snapshot.pending,
     agents: snapshot.agents,
     rootAgentId: snapshot.rootAgentId,

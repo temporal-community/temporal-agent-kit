@@ -2,16 +2,22 @@
 // write. For scripts, tests, and bindings to frameworks with an external-store hook.
 
 import type { AgentSseFrame } from "./frames.ts";
-import type { HarnessMessage } from "./messages.ts";
+import type { KitMessage } from "./messages.ts";
 import type { AgentSchema, UntypedAgent } from "./schema.ts";
 import type { ConnectionStatus, SessionState } from "./session.ts";
-import { applyAgentUpdate, rootView, type AgentUpdate, type AgentView } from "./views.ts";
+import {
+  applyAgentUpdate,
+  rootView,
+  type AgentUpdate,
+  type AgentView,
+  type SteeringView
+} from "./views.ts";
 
 export class PlainSessionState<A extends AgentSchema = UntypedAgent> implements SessionState<A> {
   #connection: ConnectionStatus = "stopped";
   #error: Error | undefined = undefined;
   #rootAgentId: string | null = null;
-  #pending: readonly HarnessMessage<A>[] = [];
+  #pending: readonly KitMessage<A>[] = [];
   agents: Readonly<Record<string, AgentView>> = {};
   readonly #frames: AgentSseFrame[] = [];
   #framesCopy: readonly AgentSseFrame[] = [];
@@ -23,7 +29,7 @@ export class PlainSessionState<A extends AgentSchema = UntypedAgent> implements 
   }
 
   /** The root agent's messages. */
-  get messages(): readonly HarnessMessage<A>[] {
+  get messages(): readonly KitMessage<A>[] {
     return rootView<A>(this).messages;
   }
 
@@ -35,6 +41,11 @@ export class PlainSessionState<A extends AgentSchema = UntypedAgent> implements 
   /** Whether the root agent has a turn open. */
   get agentStatus(): "idle" | "busy" {
     return rootView<A>(this).agentStatus;
+  }
+
+  /** The root agent's steering in its latest turn: queued now, or claimed or dropped by that turn. */
+  get steering(): SteeringView<A> {
+    return rootView<A>(this).steering;
   }
 
   /** Any agent in the tree by `agent_id` — e.g. a subagent part's `subagentId` — typed as `B`
@@ -67,10 +78,10 @@ export class PlainSessionState<A extends AgentSchema = UntypedAgent> implements 
     this.#emit();
   }
 
-  get pending(): readonly HarnessMessage<A>[] {
+  get pending(): readonly KitMessage<A>[] {
     return this.#pending;
   }
-  set pending(value: readonly HarnessMessage<A>[]) {
+  set pending(value: readonly KitMessage<A>[]) {
     this.#pending = value;
     this.#emit();
   }

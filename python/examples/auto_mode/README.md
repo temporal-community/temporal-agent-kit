@@ -18,7 +18,7 @@ board. This directory adds only the workflow (`workflow.py`, a copy of Monty's
 - **The rules** — `_AUTO_APPROVAL_CRITERIA`, named criteria sets (`read_only`,
   `books_travel`, `run_travel_code`, and a `cautious` catch-all), each written as plain-language
   `approve_when` / `deny_when` / `escalate_when` rules.
-- **The mechanism** — `jev_evaluator()` from `temporal_agent_harness.ai_sdks.jev`. The
+- **The mechanism** — `jev_evaluator()` from `temporal_agent_kit.ai_sdks.jev`. The
   worker registers `TypeSafePlugin`, which makes the Jev call.
 
 Monty's travel tools are reused **unchanged**. They don't name a criteria set themselves, so
@@ -64,9 +64,8 @@ Each command in its own terminal, all from this directory:
 
 ```bash
 just temporal          # 1. local Temporal dev server (skip if you bring your own)
-just session-manager   # 2. session-manager worker
-just server            # 3. FastAPI API + built Svelte UI  ->  http://localhost:8000
-just worker            # 4. the auto-mode agent
+just server            # 2. FastAPI API + built Svelte UI  ->  http://localhost:8000
+just worker            # 3. the auto-mode agent
 ```
 
 Open <http://localhost:8000>, start a **Travel agent (Jev Auto mode)** session, and plan a trip.

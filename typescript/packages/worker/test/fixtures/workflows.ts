@@ -37,7 +37,7 @@ import {
   type AutoApprovalContext,
   type AutoApprovalDecision,
   type AutoModeEvaluator,
-} from "@temporalio/agent-harness";
+} from "@temporalio/agent-kit";
 
 const TextInput = z.object({ text: z.string() });
 const lastReplyQuery = defineQuery<string | null>("last_reply");
@@ -594,6 +594,70 @@ export const CodeModeProbeAgent = defineAgent({
   },
 });
 
+// -- steering -----------------------------------------------------------------------------------
+
+/**
+ * `steer` joins the open turn and steers it. `hold` waits to be steered and, given "claim", claims
+ * the steering as a hand-written model loop would. `run_code` runs a Code Mode script whose host
+ * call waits to be steered, then claims for the run-code result as an SDK adapter does.
+ */
+export const SteeringProbeAgent = defineAgent({
+  name: "SteeringProbeAgent",
+  approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
+  handlers: {
+    steer: handler({
+      description: "Steer the open turn.",
+      input: TextMessage,
+      output: TextReply,
+      midTurn: MidTurn.ACCEPT,
+    }),
+    hold: handler({
+      description: "Wait to be steered.",
+      input: TextMessage,
+      output: TextReply,
+      midTurn: MidTurn.ENQUEUE,
+    }),
+    run_code: handler({
+      description: "Run a Code Mode script.",
+      input: TextMessage,
+      output: TextReply,
+      midTurn: MidTurn.ENQUEUE,
+    }),
+  },
+  create: ({ runner }) => {
+    let steered = false;
+    const waitForSteering = tool({
+      name: "wait_for_steering",
+      description: "Wait until the agent has been steered, then report what claiming saw inside.",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      inherentlySafe: true,
+      execute: async () => {
+        await condition(() => steered);
+        return runner.claimSteering() === undefined ? "inside: nothing to claim" : "inside: claimed";
+      },
+    });
+    const codeTool = codeModeTool([waitForSteering], { name: "run_code" });
+    return {
+      async steer({ text }) {
+        runner.steer(text);
+        steered = true;
+        return { text: "" };
+      },
+      async hold({ text }) {
+        await condition(() => steered);
+        steered = false;
+        if (text !== "claim") return { text: "held" };
+        return { text: runner.claimSteering()?.appendTo("model input") ?? "nothing" };
+      },
+      async run_code({ text }) {
+        const output = await runner.runTool("code-1", codeTool, { script: text });
+        return { text: runner.claimSteering({ toolId: "code-1" })?.appendTo(output) ?? output };
+      },
+    };
+  },
+});
+
 /** A Code Mode tool with a seeded read-only /skills and a writable /workspace tracked in state. Reads are allow-listed; writes ask. */
 export const VfsProbeAgent = defineAgent({
   name: "VfsProbeAgent",
@@ -701,6 +765,107 @@ export const SubagentParentAgent = defineAgent({
   },
 });
 
+// -- close after idle ---------------------------------------------------------------------------
+
+export const IdleProbeData = z.object({ teardown_ms: z.number().default(0) }).meta({
+  title: "IdleProbeData",
+});
+
+/** Closes after a second idle; records when it started, last finished a turn, and closed. Its
+ *  turns wait on signals rather than timers, so every timer in its history is the idle clock. */
+export const IdleProbeAgent = defineAgent({
+  name: "IdleProbeAgent",
+  approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
+  closeAfterIdleDefault: "1 second",
+  initData: { schema: IdleProbeData, required: false },
+  handlers: {
+    work: handler({
+      description: "Hold the turn open until a release signal arrives.",
+      input: z.object({}),
+      output: TextReply,
+      midTurn: MidTurn.ENQUEUE,
+    }),
+  },
+  create: ({ data }) => {
+    const timeline = {
+      started_at: Date.now(),
+      last_turn_ended_at: null as number | null,
+      closed_at: null as number | null,
+    };
+    setHandler(defineQuery<typeof timeline>("timeline"), () => timeline);
+    let released = false;
+    setHandler(releaseSignal, () => void (released = true));
+    return {
+      async teardown() {
+        timeline.closed_at = Date.now();
+        if (data?.teardown_ms) await sleep(data.teardown_ms);
+      },
+      async work() {
+        await condition(() => released);
+        released = false;
+        timeline.last_turn_ended_at = Date.now();
+        return { text: "done" };
+      },
+    };
+  },
+});
+
+export const IdleChildAgent = defineAgent({
+  name: "IdleChildAgent",
+  approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
+  closeAfterIdleDefault: "300 milliseconds",
+  handlers: {
+    ask: handler({ description: "Echo the question.", input: TextMessage, output: TextReply }),
+  },
+  create: () => ({ ask: async ({ text }) => ({ text }) }),
+});
+
+export const IdleParentAgent = defineAgent({
+  name: "IdleParentAgent",
+  approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
+  handlers: {
+    start_child: handler({
+      description: "Start a child through the generated start tool.",
+      input: z.object({}),
+      output: TextReply,
+      midTurn: MidTurn.ENQUEUE,
+    }),
+    ask_child: handler({
+      description: "Ask a child something, reporting a failed send as text.",
+      input: z.object({ subagent: z.string() }),
+      output: TextReply,
+      midTurn: MidTurn.ENQUEUE,
+    }),
+  },
+  create: ({ runner }) => {
+    const tools = new Map(
+      subagentToolset(IdleChildAgent, { key: "child", taskQueue: workflowInfo().taskQueue }).map(
+        (t) => [t.name, t],
+      ),
+    );
+    return {
+      async start_child() {
+        const start = tools.get("start_child")!;
+        return { text: (await runner.runTool("start", start, {})) as string };
+      },
+      async ask_child({ subagent }) {
+        const send = tools.get("child_ask")!;
+        try {
+          const out = (await runner.runTool("ask", send, {
+            subagent,
+            message: { text: "hello" },
+          })) as { text: string };
+          return out;
+        } catch (e) {
+          const messages: string[] = [];
+          for (let c: unknown = e; c instanceof Error; c = c.cause) messages.push(c.message);
+          return { text: `error: ${messages.join(": ")}` };
+        }
+      },
+    };
+  },
+});
+
 /** An ApprovalProbeAgent whose own policy lets its gated tool run, so it runs as a subagent. */
 export const AllowedToolProbeAgent = defineAgent({
   name: "AllowedToolProbeAgent",
@@ -778,7 +943,7 @@ export const InteropEcho = defineAgent({
   },
   create: ({ runner }) => ({
     ask: async ({ text }) => {
-      runner.publish({ type: "reply_delta", text: `echo: ${text}` });
+      runner.publish({ type: "reply_delta", model_interaction_id: "echo", text: `echo: ${text}` });
       return { text: `echo: ${text}` };
     },
   }),

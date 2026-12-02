@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/outbound/markdown"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/outbound/timeline"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/protocol"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/router"
-	"github.com/temporal-community/temporal-agent-harness/nexus/ui_connector/teams"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/outbound/markdown"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/outbound/timeline"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/protocol"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/router"
+	"github.com/temporal-community/temporal-agent-kit/nexus/ui_connector/teams"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -258,4 +258,8 @@ func (s *sink) Form(h protocol.Handler) error {
 
 func (s *sink) Error(msg string) error {
 	return s.postText("_Something went wrong handling that: " + msg + "_")
+}
+
+func (s *sink) Notice(msg string) error {
+	return s.postText("ℹ️ **System message:** " + msg)
 }

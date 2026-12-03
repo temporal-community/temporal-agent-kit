@@ -7,23 +7,28 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-name",
-            "name": "ask_client",
-            "args": {
-              "question": "Name?"
-            }
-          },
-          {
-            "step": "tool",
-            "id": "call-age",
-            "name": "ask_client",
-            "args": {
-              "question": "Age?"
-            }
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-name",
+                "name": "ask_client",
+                "args": {
+                  "question": "Name?"
+                }
+              },
+              {
+                "id": "call-age",
+                "name": "ask_client",
+                "args": {
+                  "question": "Age?"
+                }
+              }
+            ]
           },
           {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Done."
             ]

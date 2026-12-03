@@ -295,7 +295,13 @@ def test_the_protocol_lists_one_payload_per_event_type():
 def test_the_protocol_is_serialization_mode_throughout():
     defs = protocol_schema()["$defs"]
     # Defaulted on the model, but always on the wire.
-    assert defs["ToolRequested"]["required"] == ["type", "tool_id", "tool_name", "tool_input"]
+    assert defs["ToolRequested"]["required"] == [
+        "type",
+        "model_interaction_id",
+        "tool_id",
+        "tool_name",
+        "tool_input",
+    ]
     assert "message_id" in defs["AgentEvent"]["required"]
 
 

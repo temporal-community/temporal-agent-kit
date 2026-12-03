@@ -435,6 +435,10 @@ export interface MessageHandlerStart {
 export interface ModelInteractionEnded {
   type: "model_interaction_ended";
   /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+  /**
    * The model the call was issued against (the same id as on the matching ModelInteractionStarted), or None if the producer didn't report it.
    */
   model: string | null;
@@ -452,6 +456,10 @@ export interface ModelInteractionEnded {
 export interface ModelInteractionStarted {
   type: "model_interaction_started";
   /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+  /**
    * The model the call was issued against (the requested id), when the producer knows it — None otherwise.
    */
   model: string | null;
@@ -461,6 +469,10 @@ export interface ModelInteractionStarted {
  */
 export interface ReplyDelta {
   type: "reply_delta";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
   /**
    * One incremental text chunk (word/token) of the agent's reply.
    */
@@ -656,6 +668,10 @@ export interface SubagentStreamUnavailable {
 export interface TextAnnotationDelta {
   type: "text_annotation";
   /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+  /**
    * The raw `DeltaTextAnnotationDelta` payload dumped to a dict so consumers can position citations next to the surrounding `ReplyDelta` chunks.
    */
   delta: {
@@ -667,6 +683,10 @@ export interface TextAnnotationDelta {
  */
 export interface ThoughtSummaryDelta {
   type: "thought_summary";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
   /**
    * The raw `DeltaThoughtSummary` payload dumped to a dict.
    */
@@ -837,6 +857,10 @@ export interface ToolProgressDelta {
  */
 export interface ToolRequested {
   type: "tool_requested";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
   /**
    * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
    */

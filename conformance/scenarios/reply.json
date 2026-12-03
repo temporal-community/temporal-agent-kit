@@ -8,6 +8,7 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Hel",
               "lo"

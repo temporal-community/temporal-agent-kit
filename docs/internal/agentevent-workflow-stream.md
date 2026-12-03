@@ -107,8 +107,8 @@ stream, not the resurrected entries.
   [`unified-subagent-event-stream.md`](unified-subagent-event-stream.md)).
 - **One topic**, `turn_events`, typed to `AgentEvent`. The `AgentEvent` envelope carries routing
   metadata (`agent_id` / `turn_id` / `turn_number` / `timestamp`) that only the harness can stamp;
-  producers build only the semantic payload (e.g. `ReplyDelta(text=…)`). Vocabulary lives in
-  `agent_protocol/events.py`.
+  producers build only the semantic payload (e.g. `ReplyDelta(model_interaction_id=…, text=…)`).
+  Vocabulary lives in `agent_protocol/events.py`.
 - **Two publish paths onto the same topic:**
   - *In-workflow* — `_pub` → `WorkflowTopicHandle.publish` (`agent_workflow.py`): lifecycle events,
     the approval cascade, inline-tool `tool_start`/`tool_end`, subagent parent-side markers.

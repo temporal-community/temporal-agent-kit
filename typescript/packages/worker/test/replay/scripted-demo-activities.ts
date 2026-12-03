@@ -1,6 +1,7 @@
 // The scripted demo's "model" and activity-tool bodies. The model streams its reply onto the turn
 // stream from the activity, as a real model activity does.
 
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { publisherFromActivity, toolActivity } from "../../src/index.ts";
 import {
@@ -68,15 +69,17 @@ export const scriptedDemoActivities = {
   }: ScriptedModelInput): Promise<ModelStep> {
     const step = decide(prompt, round, results);
     await using pub = publisherFromActivity(streamContext);
-    pub.publish({ type: "model_interaction_started", model: "scripted-1" });
+    const model_interaction_id = randomUUID();
+    pub.publish({ type: "model_interaction_started", model_interaction_id, model: "scripted-1" });
     for (const word of step.text.split(/(\s+)/)) {
       if (!word) continue;
-      pub.publish({ type: "reply_delta", text: word });
+      pub.publish({ type: "reply_delta", model_interaction_id, text: word });
       await sleep(15);
     }
     for (const c of step.toolCalls)
       pub.publish({
         type: "tool_requested",
+        model_interaction_id,
         tool_id: c.id,
         tool_name: c.name,
         tool_input: c.arguments,
@@ -84,6 +87,7 @@ export const scriptedDemoActivities = {
     const words = step.text.split(/\s+/).filter(Boolean).length;
     pub.publish({
       type: "model_interaction_ended",
+      model_interaction_id,
       model: "scripted-1",
       usage: {
         input_tokens: prompt.length,

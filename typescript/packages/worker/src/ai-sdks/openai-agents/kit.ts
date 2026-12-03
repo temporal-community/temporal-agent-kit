@@ -15,6 +15,7 @@
 // `tool_requested` and the call's `tool_start` / `tool_end` share a `tool_id`. `runTool` owns
 // `tool_start` / `tool_end` / `tool_error`; hosted tools (web_search, file_search, ...) emit none.
 
+import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "@openai/agents-core";
 import type { Duration } from "@temporalio/common";
 import type {
@@ -82,6 +83,7 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
   readonly #model: string | null;
   readonly #batchInterval: Duration | undefined;
   readonly #openPublisher: OpenTurnPublisher;
+  readonly #modelInteractionId = randomUUID();
   #publisher: TurnEventPublisher | null = null;
   // Function-call item id -> its call_id and tool name, from response.output_item.added.
   readonly #fnCalls = new Map<string, { callId: string; name: string }>();
@@ -110,14 +112,23 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
       this.#context,
       this.#batchInterval === undefined ? {} : { batchInterval: this.#batchInterval },
     );
-    this.#publish({ type: "model_interaction_started", model: this.#model });
+    this.#publish({
+      type: "model_interaction_started",
+      model_interaction_id: this.#modelInteractionId,
+      model: this.#model,
+    });
   }
 
   onEvent(event: StreamEvent): void {
     if (this.#publisher === null) return;
     switch (event.type) {
       case "output_text_delta":
-        if (event.delta) this.#publish({ type: "reply_delta", text: event.delta });
+        if (event.delta)
+          this.#publish({
+            type: "reply_delta",
+            model_interaction_id: this.#modelInteractionId,
+            text: event.delta,
+          });
         return;
       case "model":
         this.#onRawEvent(event.event as RawResponsesEvent);
@@ -142,7 +153,12 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
     if (publisher === null) return;
     try {
       // Always close the started bracket, even when the stream failed (usage then stays null).
-      this.#publish({ type: "model_interaction_ended", model: this.#model, usage: this.#usage });
+      this.#publish({
+        type: "model_interaction_ended",
+        model_interaction_id: this.#modelInteractionId,
+        model: this.#model,
+        usage: this.#usage,
+      });
     } finally {
       this.#publisher = null;
       try {
@@ -158,10 +174,18 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
     switch (raw?.type) {
       case "response.reasoning_summary_text.delta":
         // Reasoning summary text, dumped whole so a consumer can position it.
-        this.#publish({ type: "thought_summary", delta: withoutNulls(raw) });
+        this.#publish({
+          type: "thought_summary",
+          model_interaction_id: this.#modelInteractionId,
+          delta: withoutNulls(raw),
+        });
         return;
       case "response.output_text.annotation.added":
-        this.#publish({ type: "text_annotation", delta: withoutNulls(raw) });
+        this.#publish({
+          type: "text_annotation",
+          model_interaction_id: this.#modelInteractionId,
+          delta: withoutNulls(raw),
+        });
         return;
       case "response.output_item.added": {
         if (raw.item?.type !== "function_call") return;
@@ -198,6 +222,7 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
     this.#requested.add(callId);
     this.#publish({
       type: "tool_requested",
+      model_interaction_id: this.#modelInteractionId,
       tool_id: callId,
       tool_name: name,
       tool_input: parseToolArgs(rawArguments),

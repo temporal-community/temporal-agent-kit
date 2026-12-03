@@ -23,6 +23,7 @@ except ModuleNotFoundError as exc:
         "TypeSafe support requires pip install 'temporal-agent-kit[typesafe]'"
     ) from exc
 
+from temporalio import workflow
 from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit.agent_protocol import (
@@ -76,7 +77,12 @@ class KitTypeSafe:
         """
         requested_model = model or self._model
         usage = None
-        self._runner.publish(ModelInteractionStarted(model=requested_model))
+        model_interaction_id = str(workflow.uuid4())
+        self._runner.publish(
+            ModelInteractionStarted(
+                model_interaction_id=model_interaction_id, model=requested_model
+            )
+        )
         try:
             result = await self._proxy.system_one(
                 state,
@@ -94,5 +100,9 @@ class KitTypeSafe:
             return result
         finally:
             self._runner.publish(
-                ModelInteractionEnded(model=requested_model, usage=usage)
+                ModelInteractionEnded(
+                    model_interaction_id=model_interaction_id,
+                    model=requested_model,
+                    usage=usage,
+                )
             )

@@ -100,6 +100,9 @@ async def test_native_round_trip_events_and_replay(mode):
     assert [event["type"] for event in result["events"]] == [
         "model_interaction_started", "model_interaction_ended"]
     assert all(event["model"] == "override" for event in result["events"])
+    started, ended = result["events"]
+    assert started["model_interaction_id"]
+    assert started["model_interaction_id"] == ended["model_interaction_id"]
     if mode in {"success", "retry"}:
         assert result["response"] == response()
         assert result["request_id"] == "req-123"
@@ -112,7 +115,8 @@ async def test_native_round_trip_events_and_replay(mode):
     assert attempts[0]["model"] == "override"
 
 
-async def test_failure_is_propagated_and_span_closed():
+async def test_failure_is_propagated_and_span_closed(monkeypatch):
+    monkeypatch.setattr(workflow, "uuid4", lambda: uuid.UUID(int=1))
     runner = Mock()
     proxy = KitTypeSafe(runner=runner)
     async def fail(*args, **kwargs):
@@ -121,9 +125,12 @@ async def test_failure_is_propagated_and_span_closed():
     with pytest.raises(ValueError, match="provider failure"):
         await proxy.system_one("state", {})
     assert runner.publish.call_count == 2
+    published = [call.args[0] for call in runner.publish.call_args_list]
+    assert {e.model_interaction_id for e in published} == {str(uuid.UUID(int=1))}
 
 
-async def test_cancellation_is_propagated_and_span_closed():
+async def test_cancellation_is_propagated_and_span_closed(monkeypatch):
+    monkeypatch.setattr(workflow, "uuid4", lambda: uuid.UUID(int=1))
     runner = Mock()
     proxy = KitTypeSafe(runner=runner)
     async def fail(*args, **kwargs):
@@ -132,6 +139,8 @@ async def test_cancellation_is_propagated_and_span_closed():
     with pytest.raises(asyncio.CancelledError):
         await proxy.system_one("state", {})
     assert runner.publish.call_count == 2
+    published = [call.args[0] for call in runner.publish.call_args_list]
+    assert {e.model_interaction_id for e in published} == {str(uuid.UUID(int=1))}
 
 
 async def test_typed_example_uses_real_harness_and_sandbox():

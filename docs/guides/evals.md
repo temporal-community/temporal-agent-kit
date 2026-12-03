@@ -57,6 +57,7 @@ one worker, pass their combined evaluator lists to the plugin.
 After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
 returned when the agent accepted the message. Run the suite with a Kit-configured client
 on the task queue where you registered it. A turn with one model call prints `1.0`.
+Try an ordinary greeting, then a request that uses a tool, and compare the counts.
 
 ```python
 from uuid import uuid4

@@ -69,6 +69,13 @@ describe("DataTable", () => {
     assert.match(body, /<td class="td[^"]*"><span>—<\/span><span class="row-actions[^"]*" title="">\s*<button type="button" class="head-button row-more[^"]*" aria-label="More actions"/, "inside the last cell, without the row's title");
   });
 
+  it("centers a row's menu on the row's first line, not below it", async () => {
+    const css = await readFile(new URL("./DataTable.svelte", import.meta.url), "utf8");
+    const rule = css.match(/\n {2}\.row-more \{([^}]*)\}/)?.[1] ?? "";
+    assert.match(rule, /margin-block: calc\(\(1lh - var\(--icon-target\)\) \/ 2\);/, "its target is taller than the line, so the margins give back the difference");
+    assert.match(rule, /line-height: inherit;/, "1lh is the row's line, not the button's own");
+  });
+
   it("names the caller's class on the table's wrapper", () => {
     assert.match(draw({ class: "bay-cols" }), /<div class="data-table bay-cols[^"]*">/);
   });

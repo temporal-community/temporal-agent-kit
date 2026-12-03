@@ -33,6 +33,9 @@ from temporal_agent_kit.agent_protocol import (
     ModelInteractionStarted,
     ReplyDelta,
     TokenUsage,
+    ToolEndEvent,
+    ToolRequested,
+    ToolStartEvent,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, TurnEventPublisher
 from temporal_agent_kit.ai_sdks.google_genai_plugin._errors import translate_gemini_errors
@@ -59,6 +62,7 @@ class _ModelCall:
         self.id = str(uuid.uuid4())
         self.usage: TokenUsage | None = None
         self.publisher = publisher
+        self._tool_id: str | None = None
 
     @classmethod
     @asynccontextmanager
@@ -103,13 +107,58 @@ class _ModelCall:
                 continue
 
             for part in candidate.content.parts or []:
-                if part.text:
+                if part.text is not None:
                     text += part.text
+                elif part.executable_code is not None:
+                    code = part.executable_code
+                    self._tool_call(
+                        code.id, "code_execution", code.model_dump(mode="json", exclude={"id"})
+                    )
+                elif part.code_execution_result is not None:
+                    result = part.code_execution_result
+                    self._tool_end(
+                        result.id, "code_execution", result.model_dump(mode="json", exclude={"id"})
+                    )
+                elif part.tool_call is not None:
+                    call = part.tool_call
+                    self._tool_call(call.id, (call.tool_type or "unknown").lower(), call.args or {})
+                elif part.tool_response is not None:
+                    tool_response = part.tool_response
+                    self._tool_end(
+                        tool_response.id,
+                        (tool_response.tool_type or "unknown").lower(),
+                        tool_response.response,
+                    )
 
         if not text:
             return
 
         self.publisher.publish(ReplyDelta(model_interaction_id=self.id, text=text))
+
+    def _tool_call(self, tool_id: str | None, tool_name: str, tool_input: dict[str, Any]) -> None:
+        assert self.publisher is not None
+        self._tool_id = tool_id or str(uuid.uuid4())
+        self.publisher.publish(
+            ToolRequested(
+                model_interaction_id=self.id,
+                tool_id=self._tool_id,
+                tool_name=tool_name,
+                tool_input=tool_input,
+            )
+        )
+        self.publisher.publish(
+            ToolStartEvent(tool_id=self._tool_id, tool_name=tool_name, tool_input=tool_input)
+        )
+
+    def _tool_end(self, tool_id: str | None, tool_name: str, tool_output: Any) -> None:
+        assert self.publisher is not None
+        self.publisher.publish(
+            ToolEndEvent(
+                tool_id=tool_id or self._tool_id or str(uuid.uuid4()),
+                tool_name=tool_name,
+                tool_output=tool_output,
+            )
+        )
 
     def _update_usage(self, usage: types.GenerateContentResponseUsageMetadata | None) -> None:
         if usage is None:

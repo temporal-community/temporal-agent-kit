@@ -1,0 +1,52 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+load("//bazel:binary.bzl", "agent_kit_module_binary")
+
+agent_kit_module_binary(
+    name = "worker",
+    srcs = ["worker.py"],
+    imports = ["../.."],
+    deps = [
+        ":workflow",
+        "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
+        "//python/temporal_agent_kit/utils:task_queue",
+        "@pypi//google_genai",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "workflow",
+    srcs = ["workflow.py"],
+    imports = ["../.."],
+    deps = [
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
+        "@pypi//google_genai",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_agent(
+    name = "GeminiHelloAgent",
+    agent = "examples.gemini_hello.workflow:GeminiHelloAgentWorkflow",
+    description = """
+A temporary Gemini test agent with one custom tool (roll_dice) plus Gemini's built-in
+google_search, url_context and code_execution tools.""",
+    key = "gemini-hello",
+    label = "Gemini Hello",
+    task_queue = "gemini-hello",
+    deps = [":workflow"],
+)
+
+agent_kit_agent_registry(
+    name = "agents",
+    srcs = [
+        "GeminiHelloAgent.schema.json",
+        "agents.toml",
+    ],
+    agents = [":GeminiHelloAgent"],
+)

@@ -96,7 +96,8 @@ class TemporalApiClient(BaseApiClient):
         )
         # Optional. When set, ``async_request_streamed`` pins the runner's
         # current turn id/number onto the request so the streaming activity
-        # can publish ``reply_delta`` events on the workflow's stream.
+        # can publish model interaction and ``reply_delta`` events on the
+        # workflow's stream.
         self._runner = runner
 
     def _verify_response(self, response_model: Any) -> None:
@@ -236,7 +237,7 @@ class TemporalApiClient(BaseApiClient):
 
         # When a runner is bound, forward its opaque per-turn stream
         # carrier so the streaming activity can ask the harness for a
-        # publisher and republish each chunk's text as ``reply_delta``.
+        # publisher and publish the call as a model interaction.
         stream_context = (
             self._runner.current_stream_context if self._runner is not None else None
         )

@@ -243,13 +243,14 @@ class _StreamEventPublisher:
         executing. The workflow's ``run_tool`` still owns the EXECUTION lifecycle
         (``tool_start`` / ``tool_end`` / ``tool_error``) for these calls; we do NOT
         publish those here.
-      * ``tool_start`` — published ONCE for each BUILT-IN (server-side) tool, when
-        its ``*CallStep`` *stops*. Built-in tools run inside Gemini's backend with no
-        request/dispatch gap the harness controls, so there is no separate
-        ``tool_requested`` for them — the call IS the execution. Deferring to the
-        stop lets a call whose arguments stream over ``DeltaArgumentsDelta`` be
-        consolidated. (file_search takes no args, so its tool_start carries an empty
-        input.)
+      * ``tool_requested`` then ``tool_start`` — published ONCE each for every
+        BUILT-IN (server-side) tool, when its ``*CallStep`` *stops*. Built-in tools
+        run inside Gemini's backend with no request/dispatch gap the harness
+        controls, so there is no approval between the two — the call IS the
+        execution. ``tool_requested`` still ties the call to the model interaction
+        that asked for it, as it does for custom tools. Deferring to the stop lets
+        a call whose arguments stream over ``DeltaArgumentsDelta`` be consolidated.
+        (file_search takes no args, so its events carry an empty input.)
       * ``tool_end`` — published ONCE for each BUILT-IN tool, when its ``*ResultStep``
         *stops*, carrying the final payload. A built-in tool whose result Google
         happens to transmit as deltas (e.g. code_execution) is still a SINGLE logical
@@ -407,13 +408,22 @@ class _StreamEventPublisher:
         """A step is complete. ``StepStop`` carries only ``index``.
 
         Publish the consolidated ``tool_requested`` (if a custom function-call step
-        closed), ``tool_start`` (if a built-in call step closed) or ``tool_end`` (if
-        a built-in result step closed). An index belongs to exactly one step, so it
-        matches at most one pending map. Any other stop closes a step we don't
-        bracket (text/thought/function-result steps) and is ignored.
+        closed), ``tool_requested`` then ``tool_start`` (if a built-in call step
+        closed) or ``tool_end`` (if a built-in result step closed). An index belongs
+        to exactly one step, so it matches at most one pending map. Any other stop
+        closes a step we don't bracket (text/thought/function-result steps) and is
+        ignored.
         """
         start = self._pending_tool_starts.pop(event.index, None)
         if start is not None:
+            self._publisher.publish(
+                ToolRequested(
+                    model_interaction_id=self._model_interaction_id,
+                    tool_id=start.tool_id,
+                    tool_name=start.tool_name,
+                    tool_input=start.tool_input,
+                )
+            )
             self._publisher.publish(
                 ToolStartEvent(
                     tool_id=start.tool_id,

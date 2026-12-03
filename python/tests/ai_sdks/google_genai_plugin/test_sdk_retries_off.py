@@ -95,7 +95,9 @@ async def test_interactions_activity_makes_one_request_on_a_503(server: Threadin
 
 
 _API_REQUEST = _GeminiApiRequest(
-    http_method="post", path="models/gemini-x:generateContent", request_dict={}
+    http_method="post",
+    path="models/gemini-x:generateContent",
+    request_dict={"_url": {"model": "models/gemini-x"}},
 )
 _CALLER_ACTIVITY_INPUTS: dict[str, Any] = {
     "gemini_api_client_async_request": _API_REQUEST,
@@ -119,7 +121,9 @@ async def test_caller_activity_makes_one_request_on_a_503(
     activity_fn = next(fn for fn in activities if fn.__name__ == activity_name)
 
     with pytest.raises(genai_errors.ServerError) as caught:
-        await ActivityEnvironment().run(activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name])
+        await ActivityEnvironment().run(
+            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name].model_copy(deep=True)
+        )
 
     assert caught.value.code == 503
     assert server.requests == 1  # type: ignore[attr-defined]

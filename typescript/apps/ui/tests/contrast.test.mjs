@@ -79,6 +79,18 @@ describe("token contrast", () => {
     }
   });
 
+  /* A search hit's age sits on the highlighted row's --selected-bg over the palette's --surface-1:
+     --text-4 measured 4.18:1 there. */
+  it("keeps a highlighted search hit's age at WCAG AA on the selected tint", () => {
+    const palette = readFileSync(new URL("../src/lib/components/chat/SearchPalette.svelte", import.meta.url), "utf8");
+    assert.match(palette, /\.hit-meta \{\s*color: var\(--text-3\);/);
+    const share = Number(token("selected-bg").match(/^color-mix\(in srgb, var\(--accent\) (\d+)%, transparent\)$/)?.[1]);
+    assert.ok(share, "the selected tint is a share of the accent");
+    const tint = mix(token("accent"), token("surface-1"), share / 100);
+    assert.ok(contrast(token("text-3"), tint) >= 4.5, "--text-3 on the selected tint");
+    assert.ok(contrast(token("text-4"), tint) < 4.5, "why the age is not --text-4");
+  });
+
   /* A timeline cap draws its glyph in the state colour on a fill tinted by that colour. */
   it("keeps a timeline cap's glyph at 3:1 or more on the cap's fill", () => {
     const source = readFileSync(new URL("../src/lib/components/flow/WorkflowTimeline.svelte", import.meta.url), "utf8");

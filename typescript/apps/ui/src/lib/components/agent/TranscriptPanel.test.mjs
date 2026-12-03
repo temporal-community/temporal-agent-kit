@@ -413,7 +413,9 @@ describe("the Logs pane's rows", () => {
     assert.doesNotMatch(classes(started), /\bsignal\b/);
     assert.match(rule(".log-line.signal :global(strong)"), /color: var\(--text-1\);/);
     assert.match(rule(".log-line.routine :global(strong)"), /color: var\(--text-3\);/);
-    assert.match(rule(".log-line.routine :global(.event-type)"), /opacity: 0\.72;/);
+    /* Only the glyph fades: faded words fell under 4.5:1, the grey "turn end" to 3.49:1. */
+    assert.match(rule(".log-line.routine :global(.event-type .chip-lead)"), /opacity: 0\.72;/);
+    assert.doesNotMatch(source, /\.log-line\.routine :global\(\.event-type(?: \.chip-label)?\) \{[^}]*opacity/, "the words keep full strength");
   });
 
   /* The lines of each turn in the order drawn, heads and rows alike. */

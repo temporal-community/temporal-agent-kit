@@ -180,7 +180,7 @@ again for the same `AgentTurn` while the source stream still retains it.
 
 The suite Workflow returns an overall `verdict` alongside the individual results. Among
 evaluators with `pass_fail=True`, a failure gives `fail`. If none fail and at least one
-errors, the verdict is `incomplete`. Otherwise, at least one passing result gives `pass`.
+errors, the verdict is `incomplete`. Otherwise, if there are no failures or errors and at least one `pass`, the result is `pass`.
 If all of those evaluators skip or there are none, the verdict is `unscored`.
 
 ## Choose the events to inspect

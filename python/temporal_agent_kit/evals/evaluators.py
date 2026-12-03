@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from functools import wraps
-from typing import Literal, get_type_hints, overload
+from typing import Literal, NamedTuple, get_type_hints, overload
 
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, model_validator
 from temporalio import activity, workflow
@@ -91,16 +91,35 @@ class EvaluatorResult(BaseModel):
 Evaluator = Callable[[EvaluatorInput], Awaitable[EvaluatorResult]]
 _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
-_PASS_FAIL_ATTR = "__agent_evaluator_pass_fail__"
 _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
 
 
+class _EvaluatorMetadata(NamedTuple):
+    name: str
+    pass_fail: bool
+
+
+def _get_evaluator_metadata(evaluator: object) -> _EvaluatorMetadata | None:
+    metadata = getattr(evaluator, _EVALUATOR_ATTR, None)
+    # A passed-through evaluator can carry a metadata type from outside the Workflow sandbox.
+    if not callable(evaluator) or not isinstance(metadata, tuple) or len(metadata) != 2:
+        return None
+    name, pass_fail = metadata
+    if not isinstance(name, str) or not isinstance(pass_fail, bool):
+        return None
+    return _EvaluatorMetadata(name=name, pass_fail=pass_fail)
+
+
 def _validate_evaluator_result(outcome: EvaluatorResult, *, pass_fail: bool) -> EvaluatorResult:
-    if outcome.status == "completed" and (outcome.verdict is not None) != pass_fail:
-        reason = (
-            "pass_fail=True requires a verdict" if pass_fail else "a verdict requires pass_fail=True"
-        )
-        raise ApplicationError(reason, type="InvalidEvaluatorResult", non_retryable=True)
+    if outcome.status == "completed":
+        if pass_fail and outcome.verdict is None:
+            raise ApplicationError(
+                "pass_fail=True requires a verdict", type="InvalidEvaluatorResult", non_retryable=True
+            )
+        if not pass_fail and outcome.verdict is not None:
+            raise ApplicationError(
+                "a verdict requires pass_fail=True", type="InvalidEvaluatorResult", non_retryable=True
+            )
     outcome.pass_fail = pass_fail
     return outcome
 
@@ -213,8 +232,9 @@ def _define_evaluator(
             vars(dispatch)["activity"] = run
             decorated = dispatch
 
-        vars(decorated)[_EVALUATOR_ATTR] = evaluator_name
-        vars(decorated)[_PASS_FAIL_ATTR] = pass_fail
+        vars(decorated)[_EVALUATOR_ATTR] = _EvaluatorMetadata(
+            name=evaluator_name, pass_fail=pass_fail
+        )
         return decorated
 
     return decorate(fn) if fn is not None else decorate

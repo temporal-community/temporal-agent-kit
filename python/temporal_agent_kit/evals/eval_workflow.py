@@ -19,12 +19,11 @@ from temporalio.exceptions import (
 from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.evals.evaluators import (
-    _EVALUATOR_ATTR,
-    _PASS_FAIL_ATTR,
     Evaluator,
     EvaluatorInput,
     EvaluatorResult,
     PassFail,
+    _get_evaluator_metadata,
     _validate_evaluator_result,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
@@ -80,15 +79,15 @@ def eval_suite_defn(
             )
         named_evaluators: dict[str, tuple[Evaluator, bool]] = {}
         for evaluator in evaluators:
-            evaluator_name = getattr(evaluator, _EVALUATOR_ATTR, None)
-            if not callable(evaluator) or not isinstance(evaluator_name, str):
+            metadata = _get_evaluator_metadata(evaluator)
+            if metadata is None:
                 raise TypeError(
                     f"{suite.__name__}.evaluators accepts only @agent.evaluator_defn "
                     "and @agent.activity_evaluator_defn functions"
                 )
-            if evaluator_name in named_evaluators:
-                raise ValueError(f"duplicate evaluator name {evaluator_name!r} in {suite.__name__}")
-            named_evaluators[evaluator_name] = (evaluator, getattr(evaluator, _PASS_FAIL_ATTR))
+            if metadata.name in named_evaluators:
+                raise ValueError(f"duplicate evaluator name {metadata.name!r} in {suite.__name__}")
+            named_evaluators[metadata.name] = (evaluator, metadata.pass_fail)
         suite.run = _suite_run(suite, named_evaluators)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
@@ -116,7 +115,7 @@ def _suite_run(
         results = dict(zip(evaluators, outcomes, strict=True))
         return EvalSuiteResult(
             source=source,
-            verdict=_suite_verdict(
+            verdict=_determine_suite_verdict(
                 [results[name] for name, (_, pass_fail) in evaluators.items() if pass_fail]
             ),
             results=results,
@@ -128,7 +127,7 @@ def _suite_run(
     return workflow.run(run)
 
 
-def _suite_verdict(checks: Sequence[EvaluatorResult]) -> _SuiteVerdict:
+def _determine_suite_verdict(checks: Sequence[EvaluatorResult]) -> _SuiteVerdict:
     if any(outcome.verdict is PassFail.FAIL for outcome in checks):
         return "fail"
     if any(outcome.status == "error" for outcome in checks):

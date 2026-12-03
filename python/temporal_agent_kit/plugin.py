@@ -62,6 +62,10 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
+from temporal_agent_kit.evals.agent_experiment import (
+    AgentExperiment,
+    _ExperimentActivities,
+)
 from temporal_agent_kit.evals.evaluators import _get_evaluator_metadata
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
@@ -252,6 +256,11 @@ class AgentKitPlugin(SimplePlugin):
         activities = _merge_activities(
             config.get("activities"), [SubagentActivities(client).run_subagent_turn]
         )
+        if AgentExperiment in (config.get("workflows") or ()):
+            experiment = _ExperimentActivities(client)
+            activities = _merge_activities(
+                activities, [experiment.submit_input, experiment.observe_turn]
+            )
         if self._has_evaluators:
             registered = {_activity_name(fn): fn for fn in activities}
             for fn in (

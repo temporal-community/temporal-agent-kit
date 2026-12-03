@@ -1,0 +1,31 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+load("//bazel:binary.bzl", "agent_kit_module_binary")
+
+agent_kit_module_binary(
+    name = "run",
+    srcs = ["run.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":workflows",
+        "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/utils:task_queue",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "workflows",
+    srcs = ["workflows.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:__init__",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)

@@ -1,0 +1,25 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//bazel:js_test.bzl", "agent_kit_js_test")
+
+# Tests of the helpers the model integrations share (worker's src/ai-sdks/integration-helpers/).
+# One target per file.
+
+ts_project(
+    name = "model-interaction.test",
+    testonly = True,
+    srcs = ["model-interaction.test.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/activity",
+        "//typescript/packages/worker:node_modules/@temporalio/testing",
+        "//typescript/packages/worker/src/ai-sdks/integration-helpers:model-interaction",
+    ],
+)
+
+agent_kit_js_test(
+    name = "model-interaction_test",
+    size = "small",
+    data = [":model-interaction.test"],
+    entry_point = "model-interaction.test.js",
+)

@@ -48,6 +48,10 @@ async function* from(events: ModelStreamEvent[]): AsyncIterable<ModelStreamEvent
   yield* events;
 }
 
+// Unit tests run outside an activity, so there is no attempt to stamp and no retry to predict.
+const OUTSIDE_ACTIVITY = { retry_key: null, attempt: null };
+const OK = { outcome: "ok", error: null, will_retry: null, response_started: true };
+
 describe("StrandsStreamObserver", () => {
   it("streams a reply and reasoning inside the model-interaction bracket, with its usage", async () => {
     const { events, opened, openPublisher } = sink();
@@ -81,7 +85,7 @@ describe("StrandsStreamObserver", () => {
 
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "claude", ...OUTSIDE_ACTIVITY },
       { type: "thought_summary", model_interaction_id: mi, delta: { text: "Thinking" } },
       { type: "thought_summary", model_interaction_id: mi, delta: { signature: "sig" } },
       { type: "reply_delta", model_interaction_id: mi, text: "Hello" },
@@ -98,6 +102,7 @@ describe("StrandsStreamObserver", () => {
           cached_tokens: 4,
           tool_use_tokens: null,
         },
+        ...OK,
       },
     ]);
     assert.deepStrictEqual(opened, [{ batchInterval: "50 milliseconds" }]);
@@ -163,9 +168,18 @@ describe("StrandsStreamObserver", () => {
     );
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "claude", ...OUTSIDE_ACTIVITY },
       { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null },
+      {
+        type: "model_interaction_ended",
+        model_interaction_id: mi,
+        model: "claude",
+        usage: null,
+        outcome: "error",
+        error: "Error: provider down",
+        will_retry: null,
+        response_started: true,
+      },
     ]);
   });
 

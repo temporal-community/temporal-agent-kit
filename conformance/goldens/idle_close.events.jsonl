@@ -2,9 +2,9 @@
 {"agent_id": "agent-1", "event": {"disposition": "opened", "handler": "run_enqueue", "payload": {"steps": [{"id": "model-call-1", "model": "scripted", "reply": ["Hello."], "step": "model", "tool_calls": [], "usage": null}]}, "type": "message_accepted"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_started"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "message_handler_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"attempt": null, "model": "scripted", "model_interaction_id": "model-call-1", "retry_key": null, "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "Hello.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"error": null, "model": "scripted", "model_interaction_id": "model-call-1", "outcome": null, "response_started": null, "type": "model_interaction_ended", "usage": null, "will_retry": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "Hello."}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"reason": "idle_timeout_expired", "type": "agent_closed"}, "message_id": null, "turn_id": "", "turn_number": 0}

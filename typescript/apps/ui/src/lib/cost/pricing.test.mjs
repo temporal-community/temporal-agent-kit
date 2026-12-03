@@ -215,6 +215,45 @@ describe("a model call with no usage", () => {
   });
 });
 
+/* A failed attempt of a retried call ends with no usage. Whether it is unknown or a known zero
+   turns on `response_started`: one that failed before any response consumed nothing. */
+describe("a failed attempt with no usage", () => {
+  const attempt = (model, response_started, outcome = "error") => {
+    const frame = ended(model, null);
+    Object.assign(frame.data, { outcome, error: "boom", will_retry: true, response_started });
+    return frame;
+  };
+
+  it("costs nothing when it failed before the model responded", () => {
+    const summary = summarizeCost([attempt(PRICED, false), ended(PRICED, gemini)]);
+    assert.equal(summary.unreportedCalls, 0, "no lower bound: nothing is missing");
+    assert.equal(summary.cacheReadUnreportedCalls, 0);
+    assert.equal(summary.tokens.total, 2090);
+    assert.ok(summary.estimatedCostUsd > 0, "the run keeps its estimate");
+    assert.equal(summary.modelBreakdown.find((item) => item.model === PRICED).unreportedCalls, 0);
+  });
+
+  it("is still unknown when it failed mid-response", () => {
+    const summary = summarizeCost([attempt(PRICED, true), ended(PRICED, gemini)]);
+    assert.equal(summary.unreportedCalls, 1);
+    assert.equal(summary.estimatedCostUsd, null);
+  });
+
+  it("is still unknown when the producer did not say, as an old event does", () => {
+    assert.equal(summarizeCost([attempt(PRICED, null)]).unreportedCalls, 1);
+    assert.equal(summarizeCost([ended(PRICED, null)]).unreportedCalls, 1, "no fields at all");
+  });
+
+  it("leaves the cumulative series measured, and adds no point for it", () => {
+    const points = buildUsageTimeline([attempt(PRICED, false), ended(PRICED, gemini)]);
+    assert.equal(points.length, 1, "it spent nothing to chart");
+    assert.notEqual(points[0].estimatedCostUsd, null);
+    assert.equal(points[0].usage.unreportedCalls, 0);
+    const midStream = buildUsageTimeline([attempt(PRICED, true), ended(PRICED, gemini)]);
+    assert.equal(midStream.at(-1).estimatedCostUsd, null, "a mid-response failure still blanks the estimate");
+  });
+});
+
 describe("cache-read reporting", () => {
   it("distinguishes a reported zero from a missing cache field", () => {
     const summary = summarizeCost([

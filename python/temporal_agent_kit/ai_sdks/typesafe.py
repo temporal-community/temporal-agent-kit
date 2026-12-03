@@ -9,6 +9,7 @@ before ``AgentKitPlugin``. The Jev tool-approval evaluator in
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -24,6 +25,8 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from temporalio import workflow
+from temporalio.exceptions import FailureError
+from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit.agent_protocol import (
@@ -32,6 +35,7 @@ from temporal_agent_kit.agent_protocol import (
     TokenUsage,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.ai_sdks.integration_helpers import describe_error
 
 __all__ = ["KitTypeSafe"]
 
@@ -77,6 +81,7 @@ class KitTypeSafe:
         """
         requested_model = model or self._model
         usage = None
+        error: BaseException | None = None
         model_interaction_id = str(workflow.uuid4())
         self._runner.publish(
             ModelInteractionStarted(
@@ -98,11 +103,39 @@ class KitTypeSafe:
                     output_tokens=native_usage.output_tokens,
                 )
             return result
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
+            # Published from the workflow around the whole activity call, so Temporal's
+            # retries happen inside this one span; a failure seen here is final.
             self._runner.publish(
                 ModelInteractionEnded(
                     model_interaction_id=model_interaction_id,
                     model=requested_model,
                     usage=usage,
+                    **_ended_outcome(error),
                 )
             )
+
+
+def _ended_outcome(error: BaseException | None) -> dict[str, Any]:
+    """``model_interaction_ended`` fields for a call that ended with ``error`` (None: success).
+
+    Temporal has already exhausted the activity's retries when the workflow sees a
+    failure, so ``will_retry`` is False. Whether the provider had started responding is
+    not visible from the workflow.
+    """
+    if error is None:
+        return {"outcome": "ok"}
+    if isinstance(error, asyncio.CancelledError):
+        return {"outcome": "cancelled"}
+    cause: BaseException = error
+    while isinstance(cause, FailureError) and cause.cause is not None:
+        cause = cause.cause
+    timed_out = isinstance(cause, (TimeoutError, TemporalTimeoutError))
+    return {
+        "outcome": "timeout" if timed_out else "error",
+        "error": describe_error(cause),
+        "will_retry": False,
+    }

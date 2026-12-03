@@ -465,13 +465,22 @@ turn_started: {}
 
 turn_end: {}
 
+// One per ATTEMPT of a model call: a call Temporal retries repeats the whole request as a new
+// interaction with the same retry_key and a higher attempt, which supersedes the earlier ones.
 model_interaction_started: {
   model: string | null
+  retry_key: string | null
+  attempt: number | null   // 1-based
 }
 
+// usage null with response_started false: the call failed before any response, so it cost nothing.
 model_interaction_ended: {
   model: string | null
   usage: TokenUsage | null
+  outcome: "ok" | "error" | "timeout" | "cancelled" | null
+  error: string | null
+  will_retry: boolean | null
+  response_started: boolean | null
 }
 
 tool_requested: {

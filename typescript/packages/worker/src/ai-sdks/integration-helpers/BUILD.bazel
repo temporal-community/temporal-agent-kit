@@ -10,3 +10,16 @@ ts_project(
     visibility = ["//visibility:public"],
     deps = ["//typescript/packages/worker:node_modules/@temporalio/common"],
 )
+
+ts_project(
+    name = "model-interaction",
+    srcs = ["model-interaction.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/activity",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/common",
+    ],
+)

@@ -121,6 +121,7 @@ js_library(
         ":handlerReply",
         ":inboundMessageText",
         ":logValue",
+        ":modelAttempt",
         ":replayLog",
         ":thoughtSummary",
         ":toolOutput",
@@ -214,6 +215,13 @@ js_library(
 )
 
 js_library(
+    name = "modelAttempt",
+    srcs = ["modelAttempt.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui/src/lib/api:types"],
+)
+
+js_library(
     name = "nodeLogRows",
     srcs = ["nodeLogRows.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
@@ -273,6 +281,7 @@ js_library(
         ":handlerReply",
         ":historyGap",
         ":inboundMessageText",
+        ":modelAttempt",
         ":replyRuns",
         ":thoughtSummary",
         ":toolOutput",
@@ -301,6 +310,7 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":codeModeNesting",
+        ":modelAttempt",
         "//typescript/apps/ui/src/lib/cost:pricing",
     ],
 )
@@ -328,6 +338,7 @@ js_library(
     deps = [
         ":historyGap",
         ":inboundMessageText",
+        ":modelAttempt",
     ],
 )
 
@@ -722,6 +733,18 @@ vitest_test(
         "//typescript/apps/ui/src/lib/components/agent:AgentChatPanel",
         "//typescript/apps/ui/src/lib/components/agent:TranscriptPanel",
         "//typescript/apps/ui/src/lib/components/flow:AgentStateNode",
+    ],
+)
+
+vitest_test(
+    name = "modelAttempt_test",
+    src = "modelAttempt.test.mjs",
+    deps = [
+        ":flowProjection",
+        ":modelAttempt",
+        ":replayLog",
+        ":replyStatus",
+        ":stepTimeline",
     ],
 )
 

@@ -34,6 +34,16 @@ exist to express.
   its `reply_delta`, `thought_summary` and `text_annotation` deltas and the `tool_requested` of
   each call it asks for included, carries the same `model_interaction_id`, so concurrent model
   calls, and the tool calls each one requested, can be told apart.
+- Retried model calls: a model call made inside an activity is retried by Temporal from scratch,
+  and each attempt is its own interaction (new `model_interaction_id`). The started event's
+  `retry_key` is the same on every attempt of one call and `attempt` counts them; the highest
+  attempt supersedes the others, so whatever an earlier attempt streamed was discarded. The ended
+  event says how the attempt ended (`outcome`, `error`), whether Temporal will try again
+  (`will_retry`), and whether the provider had started responding (`response_started`: a call
+  that failed before any response cost nothing). Integrations that make the provider call
+  themselves (Gemini) also end an attempt before its start-to-close timeout and retry failures
+  after the response started later and at most a few times (`ModelCallAttempt` in
+  `ai_sdks/integration_helpers`), since those attempts may each have been billed.
 
 **Do not group by `turn_id`.** Two `MidTurn.ACCEPT` handlers streaming concurrently publish under 
 one `turn_id`, and keying on the turn merges their text into one indistinguishable stream. 

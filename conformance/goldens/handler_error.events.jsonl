@@ -2,16 +2,16 @@
 {"agent_id": "agent-1", "event": {"disposition": "opened", "handler": "run_reject", "payload": {"steps": [{"id": "model-call-1", "model": "scripted", "reply": ["Thinking."], "step": "model", "tool_calls": [], "usage": null}, {"message": "boom", "step": "raise"}, {"id": "model-call-2", "model": "scripted", "reply": ["Never."], "step": "model", "tool_calls": [], "usage": null}]}, "type": "message_accepted"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_started"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "message_handler_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"attempt": null, "model": "scripted", "model_interaction_id": "model-call-1", "retry_key": null, "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "Thinking.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"error": null, "model": "scripted", "model_interaction_id": "model-call-1", "outcome": null, "response_started": null, "type": "model_interaction_ended", "usage": null, "will_retry": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"message": "boom", "type": "message_handler_error"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"disposition": "opened", "handler": "run_reject", "payload": {"steps": [{"id": "model-call-3", "model": "scripted", "reply": ["Recovered."], "step": "model", "tool_calls": [], "usage": null}]}, "type": "message_accepted"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"type": "turn_started"}, "message_id": null, "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"type": "message_handler_start"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-3", "type": "model_interaction_started"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
+{"agent_id": "agent-1", "event": {"attempt": null, "model": "scripted", "model_interaction_id": "model-call-3", "retry_key": null, "type": "model_interaction_started"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-3", "text": "Recovered.", "type": "reply_delta"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-3", "type": "model_interaction_ended", "usage": null}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
+{"agent_id": "agent-1", "event": {"error": null, "model": "scripted", "model_interaction_id": "model-call-3", "outcome": null, "response_started": null, "type": "model_interaction_ended", "usage": null, "will_retry": null}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"output": {"text": "Recovered."}, "type": "message_handler_end"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-2", "turn_number": 2}

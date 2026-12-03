@@ -541,6 +541,21 @@ class ModelInteractionStarted(
         description="The model the call was issued against (the requested id), when the "
         "producer knows it — None otherwise.",
     )
+    retry_key: str | None = Field(
+        default=None,
+        description="The same on every attempt of one retried model call: the Temporal "
+        "activity that made the call (its workflow run id and activity id). Interactions "
+        "that share it are attempts of ONE call, and the one with the highest ``attempt`` "
+        "supersedes the others — whatever an earlier attempt streamed was discarded and "
+        "the call was made again from scratch. None when the call was not made from "
+        "inside an activity (so retries, if any, are not visible as separate interactions).",
+    )
+    attempt: int | None = Field(
+        default=None,
+        description="Which attempt of the call this is, starting at 1 (Temporal's activity "
+        "attempt). Above 1, an earlier attempt with the same ``retry_key`` failed and this "
+        "one repeats the whole request. None when ``retry_key`` is None.",
+    )
 
 
 class ModelInteractionEnded(
@@ -563,6 +578,31 @@ class ModelInteractionEnded(
         default=None,
         description="The call's TokenUsage when the provider reported it, or None if unavailable "
         "— e.g. the stream errored before completing.",
+    )
+    outcome: Literal["ok", "error", "timeout", "cancelled"] | None = Field(
+        default=None,
+        description="How the call ended: 'ok' if the response completed; 'error' if it failed; "
+        "'timeout' if it ran out of time; 'cancelled' if it was cancelled (by the workflow, a "
+        "worker shutdown, or Temporal after a timeout). None if the producer didn't report it.",
+    )
+    error: str | None = Field(
+        default=None,
+        description="Why the call failed ('error' / 'timeout'): the exception type and message, "
+        "shortened and with credential-like values redacted. None on 'ok'.",
+    )
+    will_retry: bool | None = Field(
+        default=None,
+        description="On a failed call, whether Temporal will make another attempt (a new "
+        "interaction with the same ``retry_key`` and a higher ``attempt``): False when the error "
+        "is non-retryable or this was the last attempt the retry policy allows. None on 'ok', "
+        "and when the producer can't tell.",
+    )
+    response_started: bool | None = Field(
+        default=None,
+        description="Whether the provider had begun responding before the call ended. A call "
+        "that failed before any response (it couldn't connect, or was rejected outright) "
+        "consumed no tokens, so a cost view can count it as free rather than unknown. None if "
+        "the producer didn't report it.",
     )
 
 

@@ -16,6 +16,7 @@ py_library(
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",
         "@pypi//pydantic",
         "@pypi//pydantic_ai_slim",
         "@pypi//pydantic_core",
@@ -30,6 +31,7 @@ py_library(
     deps = [
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",
         "@pypi//temporalio",
         "@pypi//temporalio_typesafe",
         "@pypi//typesafe_sdk",

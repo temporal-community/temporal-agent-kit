@@ -5,7 +5,10 @@ py_library(
     srcs = ["__init__.py"],
     imports = ["../../.."],
     visibility = ["//:__subpackages__"],
-    deps = [":_stream_observer"],
+    deps = [
+        ":_model_interaction",
+        ":_stream_observer",
+    ],
 )
 
 py_library(
@@ -14,4 +17,15 @@ py_library(
     imports = ["../../.."],
     visibility = ["//:__subpackages__"],
     deps = ["@pypi//temporalio"],
+)
+
+py_library(
+    name = "_model_interaction",
+    srcs = ["_model_interaction.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//temporalio",
+    ],
 )

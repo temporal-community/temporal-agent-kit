@@ -541,12 +541,22 @@ const EVENTS: AgentStreamItem[] = [
     tool_input: { city: "boston" },
   },
   { type: "tool_end", tool_id: "call_1", tool_name: "get_weather", tool_output: "72F sunny" },
-  { type: "model_interaction_started", model_interaction_id: "mi-1", model: "gpt-5.1" },
+  {
+    type: "model_interaction_started",
+    model_interaction_id: "mi-1",
+    model: "gpt-5.1",
+    retry_key: "run-1/1",
+    attempt: 2,
+  },
   {
     type: "model_interaction_ended",
     model_interaction_id: "mi-1",
     model: "gpt-5.1",
     usage: null,
+    outcome: "error",
+    error: "ModelInvocationError: Model invocation failed: upstream reset",
+    will_retry: true,
+    response_started: true,
   },
   { type: "state_patch", state_id: "plan", version: 1, ops: [{ op: "remove", path: "/steps/0" }] },
 ];

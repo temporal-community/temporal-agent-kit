@@ -34,6 +34,7 @@ ts_project(
         ":errors",
         ":google-genai-plugin",
         ":interactions-activity",
+        "//typescript/packages/worker/src/ai-sdks/integration-helpers:model-interaction",
     ],
 )
 
@@ -49,6 +50,7 @@ ts_project(
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker/src:agent-workflow",
+        "//typescript/packages/worker/src/ai-sdks/integration-helpers:model-interaction",
         "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
     ],
 )

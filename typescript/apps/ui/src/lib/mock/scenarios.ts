@@ -95,9 +95,23 @@ const searchSubagentId = `${rootAgentId}-b52e04`;
 const searchSubagentWorkflowId = "agent-session-mock-qa-search";
 let resumeOffset = 0;
 
+/* The retry fields of a model call's events. A mock call that leaves them out is one whose
+   producer did not report them, as in a stream from before they existed, which every view
+   draws as it always has; a scenario about retries sets them. */
+const RETRY_DEFAULTS = {
+  model_interaction_started: { retry_key: null, attempt: null },
+  model_interaction_ended: { outcome: null, error: null, will_retry: null, response_started: null }
+} as const;
+type RetryDefaulted = typeof RETRY_DEFAULTS;
+
+type MockFrameData<T extends keyof AgentSseEventMap> = T extends keyof RetryDefaulted
+  ? Omit<AgentSseEventMap[T], keyof RetryDefaulted[T]> &
+      Partial<Pick<AgentSseEventMap[T], Extract<keyof RetryDefaulted[T], keyof AgentSseEventMap[T]>>>
+  : AgentSseEventMap[T];
+
 export function frame<T extends keyof AgentSseEventMap>(
   event: T,
-  data: Omit<AgentSseEventMap[T], "agent_id" | "resume_offset"> &
+  data: Omit<MockFrameData<T>, "agent_id" | "resume_offset"> &
     { agent_id?: string; resume_offset?: number }
 ): AgentSseFrame {
   const agentId = data.agent_id ?? rootAgentId;
@@ -105,6 +119,7 @@ export function frame<T extends keyof AgentSseEventMap>(
   return {
     event,
     data: {
+      ...(event in RETRY_DEFAULTS ? RETRY_DEFAULTS[event as keyof RetryDefaulted] : {}),
       ...data,
       agent_id: agentId,
       // The turn brackets belong to the TURN, so the real server always stamps them
@@ -112,7 +127,8 @@ export function frame<T extends keyof AgentSseEventMap>(
       // drift into attributing them to a message.
       ...(event === "turn_started" || event === "turn_end" ? { message_id: null } : {}),
       resume_offset: data.resume_offset ?? resumeOffset
-    } as AgentSseEventMap[T]
+      /* Through unknown: the defaults' type depends on T, which the checker cannot follow. */
+    } as unknown as AgentSseEventMap[T]
   } as AgentSseFrame;
 }
 
@@ -1195,6 +1211,11 @@ const frames: AgentSseFrame[] = [
     ...meta(10, 225)
   }),
 
+  /* Two model calls, each retried the way Temporal retries a model call's activity: every
+     attempt is its own interaction, repeats the whole request, and shares its call's retry_key.
+     The first attempt of the first call could not connect, so it cost nothing; the first attempt
+     of the second failed mid-reply, after streaming text that the second attempt then repeats
+     (the transcript shows both, until it learns to take a superseded attempt's text back). */
   frame("message_accepted", {
     type: "message_accepted",
     ...meta(11, 240),
@@ -1208,50 +1229,149 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
-    model_interaction_id: "mock",
+    model_interaction_id: "mock-11-plan-1",
     ...meta(11, 241),
-    model: "gemini-3.1-flash-lite"
-  }),
-  frame("message_handler_error", {
-    type: "message_handler_error",
-    ...meta(11, 242),
-    message: "Upstream model stream interrupted after headers were sent."
-  }),
-  frame("model_interaction_started", {
-    type: "model_interaction_started",
-    model_interaction_id: "mock",
-    ...meta(11, 246),
-    model: "gemini-3.1-flash-lite"
-  }),
-  frame("thought_summary", {
-    type: "thought_summary",
-    model_interaction_id: "mock",
-    ...meta(11, 247),
-    delta: {
-      content: {
-        text:
-          "Recover by starting a new model span and answering with an explicit note about retry semantics."
-      }
-    }
+    model: "gemini-3.1-flash-lite",
+    retry_key: "agent-session-mock-qa/run-11:activity-5",
+    attempt: 1
   }),
   frame("model_interaction_ended", {
     type: "model_interaction_ended",
-    model_interaction_id: "mock",
-    ...meta(11, 249),
+    model_interaction_id: "mock-11-plan-1",
+    ...meta(11, 241.4),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1520, 180, 80, 360)
+    usage: null,
+    outcome: "error",
+    error: "ConnectError: [Errno 111] Connection refused",
+    will_retry: true,
+    response_started: false
+  }),
+  frame("model_interaction_started", {
+    type: "model_interaction_started",
+    model_interaction_id: "mock-11-plan-2",
+    ...meta(11, 243),
+    model: "gemini-3.1-flash-lite",
+    retry_key: "agent-session-mock-qa/run-11:activity-5",
+    attempt: 2
+  }),
+  frame("thought_summary", {
+    type: "thought_summary",
+    model_interaction_id: "mock-11-plan-2",
+    ...meta(11, 244),
+    delta: {
+      content: {
+        text:
+          "Look up how activity retries work before explaining what the console shows for a failed attempt."
+      }
+    }
+  }),
+  frame("tool_requested", {
+    type: "tool_requested",
+    model_interaction_id: "mock-11-plan-2",
+    ...meta(11, 245),
+    tool_id: "tool-retry-docs-11",
+    tool_name: "search_docs",
+    tool_input: { query: "Temporal activity retry policy attempts", top_k: 3 }
+  }),
+  frame("model_interaction_ended", {
+    type: "model_interaction_ended",
+    model_interaction_id: "mock-11-plan-2",
+    ...meta(11, 245.5),
+    model: "gemini-3.1-flash-lite",
+    usage: usage(1380, 64, 120, 0, 28),
+    outcome: "ok",
+    error: null,
+    will_retry: null,
+    response_started: true
+  }),
+  frame("tool_start", {
+    type: "tool_start",
+    ...meta(11, 246),
+    tool_id: "tool-retry-docs-11",
+    tool_name: "search_docs",
+    tool_input: { query: "Temporal activity retry policy attempts", top_k: 3 }
+  }),
+  frame("tool_end", {
+    type: "tool_end",
+    ...meta(11, 247),
+    tool_id: "tool-retry-docs-11",
+    tool_name: "search_docs",
+    tool_output: {
+      results: [
+        "A failed activity is retried per its retry policy; each retry is a new attempt of the same activity.",
+        "Non-retryable errors and an exhausted retry policy end the retries."
+      ]
+    }
+  }),
+  frame("model_interaction_started", {
+    type: "model_interaction_started",
+    model_interaction_id: "mock-11-answer-1",
+    ...meta(11, 248),
+    model: "gemini-3.1-flash-lite",
+    retry_key: "agent-session-mock-qa/run-11:activity-9",
+    attempt: 1
+  }),
+  frame("reply_delta", {
+    type: "reply_delta",
+    model_interaction_id: "mock-11-answer-1",
+    ...meta(11, 249),
+    text: "Temporal retries a failed model call as a fresh attempt of the same activity, "
+  }),
+  frame("model_interaction_ended", {
+    type: "model_interaction_ended",
+    model_interaction_id: "mock-11-answer-1",
+    ...meta(11, 250),
+    model: "gemini-3.1-flash-lite",
+    usage: null,
+    outcome: "error",
+    error: "ServerError: 503 UNAVAILABLE. The model is overloaded. Please try again later.",
+    will_retry: true,
+    response_started: true
+  }),
+  frame("model_interaction_started", {
+    type: "model_interaction_started",
+    model_interaction_id: "mock-11-answer-2",
+    ...meta(11, 253),
+    model: "gemini-3.1-flash-lite",
+    retry_key: "agent-session-mock-qa/run-11:activity-9",
+    attempt: 2
+  }),
+  frame("reply_delta", {
+    type: "reply_delta",
+    model_interaction_id: "mock-11-answer-2",
+    ...meta(11, 254),
+    text:
+      "Temporal retries a failed model call as a fresh attempt of the same activity, so each attempt repeats the whole request. "
+  }),
+  frame("reply_delta", {
+    type: "reply_delta",
+    model_interaction_id: "mock-11-answer-2",
+    ...meta(11, 255),
+    text:
+      "The console shows each failed attempt as failed, numbers the attempts after the first, and counts an attempt that never reached the model as free."
+  }),
+  frame("model_interaction_ended", {
+    type: "model_interaction_ended",
+    model_interaction_id: "mock-11-answer-2",
+    ...meta(11, 256),
+    model: "gemini-3.1-flash-lite",
+    usage: usage(1520, 180, 80, 360),
+    outcome: "ok",
+    error: null,
+    will_retry: null,
+    response_started: true
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
-    ...meta(11, 250),
+    ...meta(11, 257),
     output: {
       text:
-        "A transient model failure should show as an error event, followed by a new model span if the worker retries. The replay should preserve both so the UI can explain why a response took longer."
+        "Temporal retries a failed model call as a fresh attempt of the same activity, so each attempt repeats the whole request. The console shows each failed attempt as failed, numbers the attempts after the first, and counts an attempt that never reached the model as free."
     }
   }),
   frame("turn_end", {
     type: "turn_end",
-    ...meta(11, 251)
+    ...meta(11, 258)
   }),
 
   frame("message_accepted", {

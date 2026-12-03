@@ -44,6 +44,10 @@ async function* failing(events: readonly Event[], error: Error): AsyncGenerator<
   throw error;
 }
 
+// Unit tests run outside an activity, so there is no attempt to stamp and no retry to predict.
+const OUTSIDE_ACTIVITY = { retry_key: null, attempt: null };
+const OK = { outcome: "ok", error: null, will_retry: null, response_started: true };
+
 describe("the interactions activity's stream translation", () => {
   it("publishes Python's harness events, in order, for a scripted stream", async () => {
     const annotationDelta: Interactions.StepDelta.TextAnnotationDelta = {
@@ -93,7 +97,7 @@ describe("the interactions activity's stream translation", () => {
 
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test", ...OUTSIDE_ACTIVITY },
       {
         type: "thought_summary",
         model_interaction_id: mi,
@@ -138,6 +142,7 @@ describe("the interactions activity's stream translation", () => {
           tool_use_tokens: 1,
           total_tokens: 25,
         },
+        ...OK,
       },
     ]);
     assert.equal(disposed(), 1);
@@ -153,13 +158,17 @@ describe("the interactions activity's stream translation", () => {
     );
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test", ...OUTSIDE_ACTIVITY },
       { type: "reply_delta", model_interaction_id: mi, text: "Hi" },
       {
         type: "model_interaction_ended",
         model_interaction_id: mi,
         model: "gemini-test",
         usage: null,
+        outcome: "error",
+        error: "Error: connection reset",
+        will_retry: null,
+        response_started: true,
       },
     ]);
     assert.equal(disposed(), 1);
@@ -174,8 +183,10 @@ describe("the interactions activity's stream translation", () => {
     assert.deepStrictEqual(gemini.requests, [
       {
         params: { model: "gemini-test", input: "Hi", stream: true },
-        options: { retries: { strategy: "none" } },
+        options: { retries: { strategy: "none" }, signal: gemini.requests[0]!.options!.signal },
       },
     ]);
+    // The attempt's signal, aborted at its time limit or on the activity's cancellation.
+    assert.ok(gemini.requests[0]!.options!.signal instanceof AbortSignal);
   });
 });

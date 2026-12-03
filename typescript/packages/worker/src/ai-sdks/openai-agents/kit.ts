@@ -24,6 +24,10 @@ import type {
   TurnStreamContext,
 } from "@temporalio/agent-kit/agent-protocol";
 import { publisherFromActivity, type TurnEventPublisher } from "../../agent-workflow.ts";
+import {
+  modelInteractionEnded,
+  modelInteractionStarted,
+} from "../integration-helpers/model-interaction.ts";
 import type { ObserverFactory, StreamObserver } from "../integration-helpers/stream-observer.ts";
 
 /**
@@ -92,6 +96,9 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
   // Call ids already published as tool_requested.
   readonly #requested = new Set<string>();
   #usage: TokenUsage | null = null;
+  // Whether any stream event arrived: a call that fails before the first one cost nothing
+  // (reported on the ended event as response_started).
+  #responseStarted = false;
 
   constructor(
     context: TurnStreamContext,
@@ -112,14 +119,11 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
       this.#context,
       this.#batchInterval === undefined ? {} : { batchInterval: this.#batchInterval },
     );
-    this.#publish({
-      type: "model_interaction_started",
-      model_interaction_id: this.#modelInteractionId,
-      model: this.#model,
-    });
+    this.#publish(modelInteractionStarted(this.#modelInteractionId, this.#model));
   }
 
   onEvent(event: StreamEvent): void {
+    this.#responseStarted = true;
     if (this.#publisher === null) return;
     switch (event.type) {
       case "output_text_delta":
@@ -152,13 +156,14 @@ export class OpenAIStreamObserver implements StreamObserver<StreamEvent> {
     const publisher = this.#publisher;
     if (publisher === null) return;
     try {
-      // Always close the started bracket, even when the stream failed (usage then stays null).
-      this.#publish({
-        type: "model_interaction_ended",
-        model_interaction_id: this.#modelInteractionId,
-        model: this.#model,
-        usage: this.#usage,
-      });
+      // Always close the started bracket, even when the stream failed (usage then stays null),
+      // saying how the call ended.
+      this.#publish(
+        modelInteractionEnded(this.#modelInteractionId, this.#model, this.#usage, {
+          error,
+          responseStarted: this.#responseStarted,
+        }),
+      );
     } finally {
       this.#publisher = null;
       try {

@@ -58,13 +58,15 @@ from strands.types.tools import (
 
 from temporalio.exceptions import ApplicationError
 
-from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    StreamObserver,
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_agent import TemporalAgent
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_mcp_client import TemporalMCPClient
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_sandbox import TemporalSandbox
 from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
     ReplyDelta,
     ThoughtSummaryDelta,
     TokenUsage,
@@ -173,6 +175,9 @@ class StrandsStreamObserver:
         self._context = context
         self._model = model
         self._model_interaction_id = str(uuid.uuid4())
+        # Whether any stream event arrived: a call that fails before the first one cost
+        # nothing (reported on the ended event as response_started).
+        self._response_started = False
         self._batch_interval = batch_interval
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
@@ -188,9 +193,7 @@ class StrandsStreamObserver:
             )
         )
         self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
-            )
+            model_interaction_started(self._model_interaction_id, self._model)
         )
         return self
 
@@ -198,10 +201,12 @@ class StrandsStreamObserver:
         try:
             if self._publisher is not None:
                 self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
+                    model_interaction_ended(
+                        self._model_interaction_id,
+                        self._model,
+                        self._usage,
+                        error=exc,
+                        response_started=self._response_started,
                     )
                 )
         finally:
@@ -213,6 +218,7 @@ class StrandsStreamObserver:
 
     async def on_event(self, event: StreamEvent) -> None:
         """Fold one raw Strands stream event into harness vocabulary."""
+        self._response_started = True
         pub = self._publisher
         if pub is None:
             return

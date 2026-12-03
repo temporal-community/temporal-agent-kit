@@ -18,6 +18,15 @@ sdk-python. Wired into the vendored ``openai_agents`` streaming activity via
 See :py:class:`StreamObserver` for the live-streaming observer contract.
 """
 
+from temporal_agent_kit.ai_sdks.integration_helpers._model_interaction import (
+    COSTLY_RETRIES_EXHAUSTED_ERROR_TYPE,
+    MODEL_CALL_TIMEOUT_ERROR_TYPE,
+    ModelCallAttempt,
+    ModelCallRetryPolicy,
+    describe_error,
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.ai_sdks.integration_helpers._stream_observer import (
     ObserverFactory,
     RawTopicObserver,
@@ -26,8 +35,15 @@ from temporal_agent_kit.ai_sdks.integration_helpers._stream_observer import (
 )
 
 __all__ = [
+    "COSTLY_RETRIES_EXHAUSTED_ERROR_TYPE",
+    "MODEL_CALL_TIMEOUT_ERROR_TYPE",
+    "ModelCallAttempt",
+    "ModelCallRetryPolicy",
     "ObserverFactory",
     "RawTopicObserver",
     "StreamObserver",
+    "describe_error",
+    "model_interaction_ended",
+    "model_interaction_started",
     "select_observer",
 ]

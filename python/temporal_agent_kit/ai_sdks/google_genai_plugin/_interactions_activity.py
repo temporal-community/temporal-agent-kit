@@ -46,8 +46,6 @@ from google.genai._interactions.types.step_delta import (
     DeltaThoughtSummary,
 )
 from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
     ReplyDelta,
     TextAnnotationDelta,
     ThoughtSummaryDelta,
@@ -64,13 +62,25 @@ from temporal_agent_kit.stream_context import TurnStreamContext
 from temporalio import activity
 
 from temporal_agent_kit.ai_sdks.google_genai_plugin._errors import translate_gemini_errors
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    ModelCallAttempt,
+    ModelCallRetryPolicy,
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_models import (
     _InteractionResult,
 )
 
 
-def make_gemini_interactions_create_streamed(client: GeminiClient):
-    """Build the activity that calls ``interactions.create`` against ``client``."""
+def make_gemini_interactions_create_streamed(
+    client: GeminiClient, model_call_retry: ModelCallRetryPolicy | None = None
+):
+    """Build the activity that calls ``interactions.create`` against ``client``.
+
+    ``model_call_retry`` limits retries of attempts that failed after the model had
+    started responding (see :class:`ModelCallRetryPolicy`; None takes its defaults).
+    """
 
     @activity.defn
     async def gemini_interactions_create_streamed(
@@ -89,7 +99,11 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
 
         A Gemini client error (4xx other than 408/429) fails the activity
         non-retryably; every other failure stays retryable. The SDK makes one
-        request per attempt: Temporal's retry policy owns retries.
+        request per attempt: Temporal's retry policy owns retries, except that an
+        attempt that fails after the model started responding is retried later,
+        and only a limited number of times, because it may have been billed (see
+        :class:`ModelCallAttempt`). The attempt also ends itself shortly before its
+        start-to-close timeout, so it never keeps streaming alongside its retry.
         """
         collected: list[dict[str, Any]] = []
 
@@ -112,34 +126,41 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
             # publisher context is still open. Both events carry the requested model; the
             # ended also carries token usage read off the terminal interaction.completed
             # event (so usage stays None if the stream errors before completing).
+            # A failed attempt's ended says why, and whether Temporal will retry; the
+            # started's retry_key/attempt tie the retry to this attempt. ModelCallAttempt
+            # ends the attempt before its start-to-close timeout and limits retries of
+            # failures that happened after the model had started responding.
             model = kwargs.get("model")
             usage: TokenUsage | None = None
+            attempt = ModelCallAttempt(model_call_retry)
             if publisher is not None:
-                publisher.publish(
-                    ModelInteractionStarted(
-                        model_interaction_id=model_interaction_id, model=model
-                    )
-                )
+                publisher.publish(model_interaction_started(model_interaction_id, model))
             try:
-                with translate_gemini_errors():
-                    stream: AsyncStream[
-                        InteractionSSEEvent
-                    ] = await _interactions_without_sdk_retries(client).create(**kwargs)
-                    async for event in stream:
-                        if event_publisher is not None:
-                            event_publisher.handle(event)
-                        if isinstance(event, InteractionCompletedEvent):
-                            usage = _to_token_usage(event.interaction.usage)
-                        collected.append(
-                            event.model_dump(exclude_none=True, mode="json")
+                async with attempt.guard():
+                    with translate_gemini_errors():
+                        stream: AsyncStream[
+                            InteractionSSEEvent
+                        ] = await _interactions_without_sdk_retries(client).create(
+                            **kwargs
                         )
+                        async for event in stream:
+                            attempt.mark_response_started()
+                            if event_publisher is not None:
+                                event_publisher.handle(event)
+                            if isinstance(event, InteractionCompletedEvent):
+                                usage = _to_token_usage(event.interaction.usage)
+                            collected.append(
+                                event.model_dump(exclude_none=True, mode="json")
+                            )
             finally:
                 if publisher is not None:
                     publisher.publish(
-                        ModelInteractionEnded(
-                            model_interaction_id=model_interaction_id,
-                            model=model,
-                            usage=usage,
+                        model_interaction_ended(
+                            model_interaction_id,
+                            model,
+                            usage,
+                            error=attempt.error,
+                            response_started=attempt.response_started,
                         )
                     )
 
@@ -243,13 +264,14 @@ class _StreamEventPublisher:
         executing. The workflow's ``run_tool`` still owns the EXECUTION lifecycle
         (``tool_start`` / ``tool_end`` / ``tool_error``) for these calls; we do NOT
         publish those here.
-      * ``tool_start`` — published ONCE for each BUILT-IN (server-side) tool, when
-        its ``*CallStep`` *stops*. Built-in tools run inside Gemini's backend with no
-        request/dispatch gap the harness controls, so there is no separate
-        ``tool_requested`` for them — the call IS the execution. Deferring to the
-        stop lets a call whose arguments stream over ``DeltaArgumentsDelta`` be
-        consolidated. (file_search takes no args, so its tool_start carries an empty
-        input.)
+      * ``tool_requested`` then ``tool_start`` — published ONCE each for every
+        BUILT-IN (server-side) tool, when its ``*CallStep`` *stops*. Built-in tools
+        run inside Gemini's backend with no request/dispatch gap the harness
+        controls, so there is no approval between the two — the call IS the
+        execution. ``tool_requested`` still ties the call to the model interaction
+        that asked for it, as it does for custom tools. Deferring to the stop lets
+        a call whose arguments stream over ``DeltaArgumentsDelta`` be consolidated.
+        (file_search takes no args, so its events carry an empty input.)
       * ``tool_end`` — published ONCE for each BUILT-IN tool, when its ``*ResultStep``
         *stops*, carrying the final payload. A built-in tool whose result Google
         happens to transmit as deltas (e.g. code_execution) is still a SINGLE logical
@@ -407,13 +429,22 @@ class _StreamEventPublisher:
         """A step is complete. ``StepStop`` carries only ``index``.
 
         Publish the consolidated ``tool_requested`` (if a custom function-call step
-        closed), ``tool_start`` (if a built-in call step closed) or ``tool_end`` (if
-        a built-in result step closed). An index belongs to exactly one step, so it
-        matches at most one pending map. Any other stop closes a step we don't
-        bracket (text/thought/function-result steps) and is ignored.
+        closed), ``tool_requested`` then ``tool_start`` (if a built-in call step
+        closed) or ``tool_end`` (if a built-in result step closed). An index belongs
+        to exactly one step, so it matches at most one pending map. Any other stop
+        closes a step we don't bracket (text/thought/function-result steps) and is
+        ignored.
         """
         start = self._pending_tool_starts.pop(event.index, None)
         if start is not None:
+            self._publisher.publish(
+                ToolRequested(
+                    model_interaction_id=self._model_interaction_id,
+                    tool_id=start.tool_id,
+                    tool_name=start.tool_name,
+                    tool_input=start.tool_input,
+                )
+            )
             self._publisher.publish(
                 ToolStartEvent(
                     tool_id=start.tool_id,

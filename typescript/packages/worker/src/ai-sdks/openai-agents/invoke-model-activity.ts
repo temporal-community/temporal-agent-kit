@@ -150,6 +150,15 @@ export function toModelInvocationFailure(error: unknown): ApplicationFailure {
   });
 }
 
+/** `stream`, failing with `toModelInvocationFailure` of whatever it fails with. */
+async function* classifyFailures<T>(stream: AsyncIterable<T>): AsyncGenerator<T> {
+  try {
+    yield* stream;
+  } catch (error) {
+    throw toModelInvocationFailure(error);
+  }
+}
+
 /**
  * Heartbeat at half the activity's heartbeat timeout, starting now, until the returned function is
  * called, so a long wait for the first token does not trip the timeout. A no-op when the activity
@@ -191,7 +200,10 @@ export function createInvokeModelStreamActivity(
           { context, model: input.modelName },
           { batchInterval: input.streamingBatchInterval ?? DEFAULT_STREAMING_BATCH_INTERVAL },
         );
-        await observeStream(observer, model.getStreamedResponse(request), (event) =>
+        // Classified inside the observed stream, so the observer's model_interaction_ended
+        // reports the failure the activity throws (and so whether Temporal retries it).
+        const stream = classifyFailures(model.getStreamedResponse(request));
+        await observeStream(observer, stream, (event) =>
           events.push(event as unknown as SerializedStreamEvent),
         );
       } catch (error) {

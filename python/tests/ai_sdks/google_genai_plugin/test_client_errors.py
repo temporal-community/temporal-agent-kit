@@ -50,6 +50,9 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._models import (
     _GeminiUploadFileRequest,
     _GeminiUploadToFileSearchStoreRequest,
 )
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    COSTLY_RETRIES_EXHAUSTED_ERROR_TYPE,
+)
 
 # The opening sentence of the 400 a live Interactions call returned, which motivated this.
 _TURN_ORDER_MESSAGE = (
@@ -177,6 +180,73 @@ class _InteractionsCallWorkflow:
         )
 
 
+@workflow.defn(sandboxed=False)
+class _InteractionsCallManyAttemptsWorkflow:
+    """Calls the interactions activity once, allowing Temporal up to ten attempts."""
+
+    @workflow.run
+    async def run(self) -> None:
+        await workflow.execute_activity(
+            "gemini_interactions_create_streamed",
+            args=[{"model": "gemini-x"}, None],
+            start_to_close_timeout=timedelta(seconds=10),
+            retry_policy=RetryPolicy(
+                initial_interval=timedelta(milliseconds=1), maximum_attempts=10
+            ),
+        )
+
+
+async def test_interactions_costly_failures_stop_retrying_on_a_real_worker():
+    """Failures after the stream started may each have been billed, so they are capped
+    (three by default) whatever the retry policy allows, counted across attempts in the
+    activity's heartbeat details. A failure before any response is free and not counted:
+    here attempt 1 cannot connect, attempts 2-4 break mid-stream, and attempt 4 gives up."""
+    connect_error = APIConnectionError(
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com")
+    )
+
+    async def broken_stream() -> AsyncIterator[Any]:
+        yield SimpleNamespace(model_dump=lambda **_: {"event_type": "interaction.start"})
+        raise _interactions_error(503)
+
+    calls = 0
+
+    async def create(**_: Any) -> AsyncIterator[Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise connect_error
+        return broken_stream()
+
+    activity_fn, create_mock = _interactions_activity(connect_error)
+    create_mock.side_effect = create
+    task_queue = f"gemini-client-errors-{uuid.uuid4()}"
+    async with await WorkflowEnvironment.start_time_skipping(
+        data_converter=pydantic_data_converter
+    ) as env:
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[_InteractionsCallManyAttemptsWorkflow],
+            activities=[activity_fn],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            with pytest.raises(WorkflowFailureError) as caught:
+                await env.client.execute_workflow(
+                    _InteractionsCallManyAttemptsWorkflow.run,
+                    id=f"gemini-client-errors-{uuid.uuid4()}",
+                    task_queue=task_queue,
+                )
+
+    assert calls == 4
+    activity_error = caught.value.cause
+    assert isinstance(activity_error, ActivityError)
+    cause = activity_error.cause
+    assert isinstance(cause, ApplicationError)
+    assert cause.type == COSTLY_RETRIES_EXHAUSTED_ERROR_TYPE
+    assert cause.non_retryable
+
+
 @pytest.mark.parametrize(
     ("status_code", "expected_attempts", "expected_non_retryable"),
     [(400, 1, True), (503, 3, False)],
@@ -241,7 +311,9 @@ def _caller(raises: BaseException) -> dict[str, Any]:
 
 
 _API_REQUEST = _GeminiApiRequest(
-    http_method="post", path="models/gemini-x:generateContent", request_dict={}
+    http_method="post",
+    path="models/gemini-x:generateContent",
+    request_dict={"_url": {"model": "models/gemini-x"}},
 )
 _CALLER_ACTIVITY_INPUTS = {
     "gemini_api_client_async_request": _API_REQUEST,
@@ -269,7 +341,7 @@ async def test_caller_client_error_is_non_retryable(activity_name: str, status_c
 
     with pytest.raises(ApplicationError) as caught:
         await ActivityEnvironment().run(
-            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name]
+            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name].model_copy(deep=True)
         )
 
     assert isinstance(original, genai_errors.ClientError)
@@ -288,7 +360,7 @@ async def test_caller_transient_error_stays_retryable(
 
     with pytest.raises(genai_errors.APIError) as caught:
         await ActivityEnvironment().run(
-            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name]
+            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name].model_copy(deep=True)
         )
 
     assert caught.value is original
@@ -323,7 +395,7 @@ async def test_streamed_request_mid_stream_client_error_is_non_retryable():
     activity_fn = _streamed_activity_failing_mid_stream(original)
 
     with pytest.raises(ApplicationError) as caught:
-        await ActivityEnvironment().run(activity_fn, _API_REQUEST)
+        await ActivityEnvironment().run(activity_fn, _API_REQUEST.model_copy(deep=True))
 
     _assert_non_retryable(
         caught.value, original, 400, _INVALID_ARGUMENT_MESSAGE
@@ -334,10 +406,17 @@ async def test_streamed_request_mid_stream_client_error_is_non_retryable():
 async def test_streamed_request_mid_stream_transient_error_stays_retryable(
     status_code: int,
 ):
+    """A transient error after the stream started stays retryable, but is retried later:
+    the attempt may have been billed, so it waits the costly-retry delay rather than the
+    retry policy's backoff (see ModelCallAttempt)."""
     original = _genai_error(status_code)
     activity_fn = _streamed_activity_failing_mid_stream(original)
 
-    with pytest.raises(genai_errors.APIError) as caught:
-        await ActivityEnvironment().run(activity_fn, _API_REQUEST)
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(activity_fn, _API_REQUEST.model_copy(deep=True))
 
-    assert caught.value is original
+    assert not caught.value.non_retryable
+    assert caught.value.type == type(original).__name__
+    assert caught.value.message == str(original)
+    assert caught.value.next_retry_delay == timedelta(seconds=30)
+    assert caught.value.__cause__ is original

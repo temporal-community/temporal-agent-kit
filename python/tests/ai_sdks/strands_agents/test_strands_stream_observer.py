@@ -99,6 +99,8 @@ async def test_a_reply_streams_inside_the_model_interaction_bracket_with_its_usa
             model_interaction_id=mi,
             model="claude",
             usage=TokenUsage(input_tokens=12, output_tokens=5, total_tokens=17, cached_tokens=4),
+            outcome="ok",
+            response_started=True,
         ),
     ]
     assert fake_publisher.opened_with == [{"batch_interval": timedelta(milliseconds=50)}]
@@ -153,7 +155,15 @@ async def test_the_bracket_closes_when_the_stream_fails(fake_publisher: _FakePub
     assert fake_publisher.events == [
         ModelInteractionStarted(model_interaction_id=mi, model="claude"),
         ReplyDelta(model_interaction_id=mi, text="Hel"),
-        ModelInteractionEnded(model_interaction_id=mi, model="claude", usage=None),
+        # Outside an activity: no attempt to report, and whether Temporal retries is unknown.
+        ModelInteractionEnded(
+            model_interaction_id=mi,
+            model="claude",
+            usage=None,
+            outcome="error",
+            error="RuntimeError: provider down",
+            response_started=True,
+        ),
     ]
 
 

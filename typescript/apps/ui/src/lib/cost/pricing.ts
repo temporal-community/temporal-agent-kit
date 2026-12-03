@@ -193,10 +193,18 @@ function meteredUsage(frame: AgentSseFrame): MeteredUsage | null {
   return { model, usage };
 }
 
-/** A closed model call that sent no usage object, which is not a call that spent zero. */
+/**
+ * A closed model call that sent no usage object, which is not a call that spent zero.
+ *
+ * Except one that failed before the provider responded at all (`response_started: false`: it
+ * could not connect, or was turned away): that call consumed no tokens, so it is a known zero
+ * and costs nothing. A call that failed mid-response, or one whose producer did not say, is
+ * still unknown. Neither kind is a measurement of the call's tokens, so neither is metered.
+ */
 function unreportedModel(frame: AgentSseFrame): string | null {
   if (frame.event !== "model_interaction_ended" || !("type" in frame.data)) return null;
-  return frame.data.usage == null ? (frame.data.model ?? "unknown") : null;
+  if (frame.data.usage != null || frame.data.response_started === false) return null;
+  return frame.data.model ?? "unknown";
 }
 
 export function summarizeCost(frames: AgentSseFrame[]): CostSummary {
@@ -534,5 +542,5 @@ export function tokenFigure(value: number, unreportedCalls: number): string {
 }
 
 export const UNREPORTED_TIP =
-  "A model call ended without reporting token usage, so this counts only the calls that did: " +
-  "a lower bound, not a total.";
+  "A model call ended without reporting token usage — one that failed mid-response, for instance — " +
+  "so this counts only the calls that did: a lower bound, not a total.";

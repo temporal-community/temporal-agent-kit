@@ -61,10 +61,12 @@ from openai.types.responses import (
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError
 
-from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    StreamObserver,
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
     ReplyDelta,
     TextAnnotationDelta,
     ThoughtSummaryDelta,
@@ -163,6 +165,9 @@ class OpenAIStreamObserver:
         # first event and corrupt the measured model-call latency.
         self._model = model
         self._model_interaction_id = str(uuid.uuid4())
+        # Whether any stream event arrived: a call that fails before the first one cost
+        # nothing (reported on the ended event as response_started).
+        self._response_started = False
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
         # Function-call item id -> (call_id, tool_name), recorded on
@@ -188,9 +193,7 @@ class OpenAIStreamObserver:
         # Open the model-interaction span at dispatch, before awaiting any event, so the
         # span duration is the real call latency.
         self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
-            )
+            model_interaction_started(self._model_interaction_id, self._model)
         )
         return self
 
@@ -201,10 +204,12 @@ class OpenAIStreamObserver:
                 # stream errored (usage then stays None). Published while the
                 # publisher/stack is still open.
                 self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
+                    model_interaction_ended(
+                        self._model_interaction_id,
+                        self._model,
+                        self._usage,
+                        error=exc,
+                        response_started=self._response_started,
                     )
                 )
         finally:
@@ -217,6 +222,7 @@ class OpenAIStreamObserver:
 
     async def on_event(self, event: "TResponseStreamEvent") -> None:
         """Fold one raw Responses stream event into harness vocabulary."""
+        self._response_started = True
         pub = self._publisher
         if pub is None:
             return

@@ -24,6 +24,10 @@ import {
 } from "@temporalio/agent-kit/agent-protocol";
 import type { KitStreamToken } from "@temporalio/agent-kit/ai-sdks/strands-agents";
 import { publisherFromActivity, type TurnEventPublisher } from "../../agent-workflow.ts";
+import {
+  modelInteractionEnded,
+  modelInteractionStarted,
+} from "../integration-helpers/model-interaction.ts";
 import type { ObserverFactory, StreamObserver } from "../integration-helpers/stream-observer.ts";
 
 /** Opens the turn publisher an observer publishes through: `publisherFromActivity` by default. */
@@ -58,6 +62,9 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
   // The open tool-use block: its toolUseId, name and the input fragments streamed so far.
   #toolUse: { id: string; name: string; input: string } | null = null;
   #usage: TokenUsage | null = null;
+  // Whether any stream event arrived: a call that fails before the first one cost nothing
+  // (reported on the ended event as response_started).
+  #responseStarted = false;
 
   constructor(
     context: TurnStreamContext,
@@ -78,14 +85,11 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
       this.#context,
       this.#batchInterval === undefined ? {} : { batchInterval: this.#batchInterval },
     );
-    this.#publish({
-      type: "model_interaction_started",
-      model_interaction_id: this.#modelInteractionId,
-      model: this.#model,
-    });
+    this.#publish(modelInteractionStarted(this.#modelInteractionId, this.#model));
   }
 
   onEvent(event: ModelStreamEvent): void {
+    this.#responseStarted = true;
     if (this.#publisher === null) return;
     switch (event.type) {
       case "modelContentBlockStartEvent":
@@ -149,13 +153,14 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
     const publisher = this.#publisher;
     if (publisher === null) return;
     try {
-      // Always close the started bracket, even when the stream failed (usage then stays null).
-      this.#publish({
-        type: "model_interaction_ended",
-        model_interaction_id: this.#modelInteractionId,
-        model: this.#model,
-        usage: this.#usage,
-      });
+      // Always close the started bracket, even when the stream failed (usage then stays null),
+      // saying how the call ended.
+      this.#publish(
+        modelInteractionEnded(this.#modelInteractionId, this.#model, this.#usage, {
+          error,
+          responseStarted: this.#responseStarted,
+        }),
+      );
     } finally {
       this.#publisher = null;
       try {

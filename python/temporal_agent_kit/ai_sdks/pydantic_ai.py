@@ -98,9 +98,11 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise RuntimeError(_INSTALL_MESSAGE) from exc
 
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
     ReplyDelta,
     ThoughtSummaryDelta,
     TokenUsage,
@@ -175,6 +177,9 @@ class PydanticAIStreamObserver:
         # stream: doing so would delay `started` past the first event and corrupt the latency.
         self._model = model
         self._model_interaction_id = str(uuid.uuid4())
+        # Whether any stream event arrived: a call that fails before the first one cost
+        # nothing (reported on the ended event as response_started).
+        self._response_started = False
         self._stack: AsyncExitStack | None = None
         self._publisher: TurnEventPublisher | None = None
         # Part index -> the tool-call part seen at PartStart, flushed on the matching PartEnd (or,
@@ -190,9 +195,7 @@ class PydanticAIStreamObserver:
         )
         # Open the model-interaction span at dispatch, before awaiting any event.
         self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
-            )
+            model_interaction_started(self._model_interaction_id, self._model)
         )
         return self
 
@@ -211,10 +214,12 @@ class PydanticAIStreamObserver:
                     self._emit_tool_requested(self._publisher, part)
                 self._pending_tool_calls.clear()
                 self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
+                    model_interaction_ended(
+                        self._model_interaction_id,
+                        self._model,
+                        self._usage,
+                        error=exc,
+                        response_started=self._response_started,
                     )
                 )
         finally:
@@ -232,6 +237,7 @@ class PydanticAIStreamObserver:
 
     async def on_event(self, event: AgentStreamEvent) -> None:
         """Fold one raw model-stream event into harness vocabulary."""
+        self._response_started = True
         pub = self._publisher
         if pub is None:
             return

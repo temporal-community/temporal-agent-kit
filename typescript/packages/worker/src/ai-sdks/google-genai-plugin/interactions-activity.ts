@@ -26,10 +26,12 @@ import type {
 } from "@temporalio/agent-kit/agent-protocol";
 import { publisherFromActivity, type TurnEventPublisher } from "../../agent-workflow.ts";
 import {
-  observeStream,
-  type ObserverFactory,
-  type StreamObserver,
-} from "../integration-helpers/stream-observer.ts";
+  ModelCallAttempt,
+  modelInteractionEnded,
+  modelInteractionStarted,
+  type ModelCallRetryPolicy,
+} from "../integration-helpers/model-interaction.ts";
+import type { ObserverFactory, StreamObserver } from "../integration-helpers/stream-observer.ts";
 import { translateGeminiErrors } from "./errors.ts";
 
 type InteractionSSEEvent = Interactions.InteractionSSEEvent;
@@ -48,24 +50,51 @@ export interface GeminiInteractionsClient {
 // policy owns retries instead.
 const NO_SDK_RETRIES: GoogleGenAIRequestOptions = { retries: { strategy: "none" } };
 
-/** The activity that runs one streamed `interactions.create` against `client`. */
+/**
+ * The activity that runs one streamed `interactions.create` against `client`.
+ *
+ * A Gemini client error (4xx other than 408/429) fails the activity non-retryably; every other
+ * failure stays retryable. The SDK makes one request per attempt: Temporal's retry policy owns
+ * retries, except that an attempt that fails after the model started responding is retried later,
+ * and only a limited number of times, because it may have been billed (`modelCallRetry`, see
+ * `ModelCallAttempt`). The attempt also ends itself shortly before its start-to-close timeout, so
+ * it never keeps streaming alongside its retry.
+ */
 export function makeGeminiInteractionsCreateStreamed(
   client: GeminiInteractionsClient,
+  modelCallRetry?: ModelCallRetryPolicy,
 ): GeminiInteractionsActivity {
   return async function gemini_interactions_create_streamed(params, streamContext) {
     const events: InteractionSSEEvent[] = [];
-    // A Gemini client error (4xx other than 408/429) fails the activity non-retryably, including
-    // one raised mid-stream; every other failure stays retryable.
-    await translateGeminiErrors(async () => {
-      const stream = createStream(client, params);
-      if (streamContext === null) {
-        for await (const event of stream) events.push(event);
-        return;
-      }
-      const model = "model" in params && typeof params.model === "string" ? params.model : null;
-      const observer = interactionsObserver({ context: streamContext, model }, {});
-      await observeStream(observer, stream, (event) => events.push(event));
-    });
+    const attempt = new ModelCallAttempt(modelCallRetry);
+    // The error translation covers the whole stream, including an error raised mid-stream, and
+    // runs inside the attempt, which decides retries from the translated error.
+    const call = (onEvent: (event: InteractionSSEEvent) => void) =>
+      attempt.run((signal) =>
+        translateGeminiErrors(async () => {
+          for await (const event of createStream(client, params, signal)) {
+            // The attempt has ended (timed out or cancelled): drop what still trickles in.
+            if (signal.aborted) break;
+            attempt.markResponseStarted();
+            events.push(event);
+            onEvent(event);
+          }
+        }),
+      );
+    if (streamContext === null) {
+      await call(() => {});
+      return { events };
+    }
+    const model = "model" in params && typeof params.model === "string" ? params.model : null;
+    // A failed attempt's ended says why, and whether Temporal will retry; the started's
+    // retry_key/attempt tie the retry to this attempt.
+    const observer = interactionsObserver({ context: streamContext, model }, {});
+    await observer.start();
+    try {
+      await call((event) => observer.onEvent(event));
+    } finally {
+      await observer.finish(attempt.error);
+    }
     return { events };
   };
 }
@@ -74,8 +103,10 @@ export function makeGeminiInteractionsCreateStreamed(
 async function* createStream(
   client: GeminiInteractionsClient,
   params: InteractionCreateParamsStreaming,
+  signal: AbortSignal,
 ): AsyncGenerator<InteractionSSEEvent> {
-  yield* await client.interactions.create({ ...params, stream: true }, NO_SDK_RETRIES);
+  const options = { ...NO_SDK_RETRIES, signal };
+  yield* await client.interactions.create({ ...params, stream: true }, options);
 }
 
 /** What routes one streamed call's events: the turn to publish to and the model requested. */
@@ -94,9 +125,10 @@ export const interactionsObserver: ObserverFactory<InteractionsStreamToken, Inte
   );
 
 /**
- * Brackets one streamed call as one model interaction: model_interaction_started before the first
- * event, the translated events as they arrive, and model_interaction_ended (with the usage off
- * interaction.completed, or null if the stream failed first) after the last, even on failure.
+ * Brackets one streamed call as one model interaction: model_interaction_started (stamped with the
+ * activity attempt) before the first event, the translated events as they arrive, and
+ * model_interaction_ended (with the usage off interaction.completed, or null if the stream failed
+ * first, and how the call ended) after the last, even on failure.
  */
 export class InteractionsStreamObserver implements StreamObserver<InteractionSSEEvent> {
   readonly #model: string | null;
@@ -105,6 +137,8 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
   #publisher: TurnEventPublisher | null = null;
   #events: StreamEventPublisher | null = null;
   #usage: TokenUsage | null = null;
+  // Whether any stream event arrived: a call that fails before the first one cost nothing.
+  #responseStarted = false;
 
   constructor(model: string | null, openPublisher: () => TurnEventPublisher) {
     this.#model = model;
@@ -118,29 +152,27 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
       (event) => publisher.publish(event),
       this.#modelInteractionId,
     );
-    publisher.publish({
-      type: "model_interaction_started",
-      model_interaction_id: this.#modelInteractionId,
-      model: this.#model,
-    });
+    publisher.publish(modelInteractionStarted(this.#modelInteractionId, this.#model));
   }
 
   onEvent(event: InteractionSSEEvent): void {
+    this.#responseStarted = true;
     this.#events?.handle(event);
     if (event.event_type === "interaction.completed")
       this.#usage = toTokenUsage(event.interaction.usage);
   }
 
-  async finish(): Promise<void> {
+  /** `error` is the error the activity throws, as `ModelCallAttempt` rewrote it (if it did). */
+  async finish(error?: unknown): Promise<void> {
     const publisher = this.#publisher;
     if (publisher === null) return;
     try {
-      publisher.publish({
-        type: "model_interaction_ended",
-        model_interaction_id: this.#modelInteractionId,
-        model: this.#model,
-        usage: this.#usage,
-      });
+      publisher.publish(
+        modelInteractionEnded(this.#modelInteractionId, this.#model, this.#usage, {
+          error,
+          responseStarted: this.#responseStarted,
+        }),
+      );
     } finally {
       await publisher[Symbol.asyncDispose]();
     }

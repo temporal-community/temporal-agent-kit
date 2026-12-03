@@ -66,6 +66,10 @@ const usage = {
   tool_use_tokens: null,
 };
 
+// Unit tests run outside an activity, so there is no attempt to stamp and no retry to predict.
+const OUTSIDE_ACTIVITY = { retry_key: null, attempt: null };
+const OK = { outcome: "ok", error: null, will_retry: null, response_started: true };
+
 describe("OpenAIStreamObserver", () => {
   it(
     "translates a full call into the bracket, reply, thought, annotation and one tool_requested",
@@ -92,7 +96,7 @@ describe("OpenAIStreamObserver", () => {
       );
       const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
       assert.deepStrictEqual(out.events, [
-        { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+        { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1", ...OUTSIDE_ACTIVITY },
         { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
         { type: "reply_delta", model_interaction_id: mi, text: "lo" },
         {
@@ -120,7 +124,7 @@ describe("OpenAIStreamObserver", () => {
           tool_name: "lookup",
           tool_input: { q: "cats" },
         },
-        { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage },
+        { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage, ...OK },
       ]);
       assert.equal(out.disposed(), 1);
     },
@@ -163,7 +167,7 @@ describe("OpenAIStreamObserver", () => {
     await observer.start();
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1", ...OUTSIDE_ACTIVITY },
     ]);
     observer.onEvent(textDelta("hi"));
     await observer.finish();
@@ -178,8 +182,16 @@ describe("OpenAIStreamObserver", () => {
     );
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: null },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: null, usage: null },
+      { type: "model_interaction_started", model_interaction_id: mi, model: null, ...OUTSIDE_ACTIVITY },
+      {
+        type: "model_interaction_ended",
+        model_interaction_id: mi,
+        model: null,
+        usage: null,
+        // Nothing arrived, so the call cannot have cost anything.
+        ...OK,
+        response_started: false,
+      },
     ]);
   });
 
@@ -198,9 +210,18 @@ describe("OpenAIStreamObserver", () => {
     );
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1", ...OUTSIDE_ACTIVITY },
       { type: "reply_delta", model_interaction_id: mi, text: "partial" },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage: null },
+      {
+        type: "model_interaction_ended",
+        model_interaction_id: mi,
+        model: "gpt-5.1",
+        usage: null,
+        outcome: "error",
+        error: "Error: connection reset",
+        will_retry: null,
+        response_started: true,
+      },
     ]);
     assert.equal(out.disposed(), 1);
   });

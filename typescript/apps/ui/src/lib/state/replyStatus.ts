@@ -7,6 +7,7 @@
 
 import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow, codeModeScript } from "$lib/state/codeModeNesting";
+import { attemptEnd, attemptFailed, attemptLabel, outcomeWords, type ModelAttemptEnd } from "$lib/state/modelAttempt";
 import type { ReplayLogRow } from "$lib/state/replayLog";
 
 export type ReplyPhase =
@@ -158,6 +159,8 @@ export interface TraceStep {
   rows: ReplayLogRow[];
 }
 
+const joinWords = (...words: string[]) => words.filter(Boolean).join(" · ");
+
 /** "jev_evaluator" → "jev"; a qualified callable name → its last part. */
 function evaluatorName(evaluator: string | undefined): string {
   return (evaluator ?? "").split(/[.:]/).at(-1)!.replace(/_evaluator$/, "");
@@ -187,6 +190,9 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
   const byKey = new Map<string, TraceStep>();
   const tools = new Map<TraceStep, ToolFold>();
   const openModels = new Map<string, TraceStep[]>();
+  /* Each retried model call's latest attempt, by `retry_key`, and how it ended so far: the
+     step the next attempt of the same call marks as retried. */
+  const attempts = new Map<string, { step: TraceStep; attempt: string; end: ModelAttemptEnd | null }>();
   const runningScripts = new Map<string, Set<string>>();
 
   const open = (key: string | null, row: ReplayLogRow, kind: TraceStep["kind"], name: string): TraceStep => {
@@ -221,19 +227,48 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
     if (row.event === "model_interaction_started") {
       const step = open(null, row, "model", row.model ?? "Model");
       step.state = "running";
+      step.status = attemptLabel(row.attempt);
+      if (row.retryKey) {
+        const earlier = attempts.get(row.retryKey);
+        if (earlier) {
+          /* Superseded: whatever it streamed was discarded and the call made again. One that
+             never said how it ended is over all the same, and only a failure is retried. */
+          const running = openModels.get(scope) ?? [];
+          if (running.includes(earlier.step)) running.splice(running.indexOf(earlier.step), 1);
+          if (earlier.step.state === "running") earlier.step.state = "failed";
+          earlier.step.status = joinWords(
+            earlier.attempt,
+            outcomeWords(earlier.end ?? { outcome: "error", error: null, willRetry: null }, true)
+          );
+        }
+        attempts.set(row.retryKey, { step, attempt: step.status, end: null });
+      }
       openModels.set(scope, [...(openModels.get(scope) ?? []), step]);
       continue;
     }
     if (row.event === "model_interaction_ended") {
       const running = openModels.get(scope) ?? [];
-      const step = running.findLast((item) => item.name === (row.model ?? "Model")) ?? running.at(-1);
+      const step =
+        (row.modelInteractionId != null
+          ? running.findLast((item) => item.rows[0]?.modelInteractionId === row.modelInteractionId)
+          : undefined) ??
+        running.findLast((item) => item.name === (row.model ?? "Model")) ??
+        running.at(-1);
       if (step) {
         running.splice(running.indexOf(step), 1);
         step.rows.push(row);
       }
       const ended = step ?? open(null, row, "model", row.model ?? "Model");
-      ended.state = "done";
-      if (row.usage?.total) ended.note = `${formatTokens(row.usage.total)} tok`;
+      const data = row.wire[0];
+      const end = attemptEnd(data && "type" in data && data.type === "model_interaction_ended" ? data : {});
+      const failed = attemptFailed(end.outcome);
+      ended.state = failed ? "failed" : "done";
+      ended.status = joinWords(attemptLabel(ended.rows[0]?.attempt), outcomeWords(end));
+      if (failed) ended.note = plainLine(end.error ?? undefined);
+      else if (row.usage?.total) ended.note = `${formatTokens(row.usage.total)} tok`;
+      const retryKey = ended.rows[0]?.retryKey;
+      const latest = retryKey ? attempts.get(retryKey) : undefined;
+      if (latest?.step === ended) latest.end = end;
       continue;
     }
     if (row.toolId) {

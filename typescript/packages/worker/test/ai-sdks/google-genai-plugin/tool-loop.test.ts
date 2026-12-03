@@ -96,9 +96,17 @@ describe("a Gemini Interactions tool loop", () => {
       await send(handle, "ask", { text: "Weather in Paris?" });
       const events = (await collect(client, workflowId)).map((e) => e.event);
 
-      const [first, second] = events
-        .filter((e) => e.type === "model_interaction_started")
-        .map((e) => (e as { model_interaction_id: string }).model_interaction_id);
+      const started = events.filter((e) => e.type === "model_interaction_started") as {
+        model_interaction_id: string;
+        retry_key: string;
+      }[];
+      const [first, second] = started.map((e) => e.model_interaction_id);
+      // Each call is attempt 1 of its own activity in this run.
+      const [firstKey, secondKey] = started.map((e) => e.retry_key);
+      const runKey = new RegExp(`^${handle.firstExecutionRunId}/.+`);
+      assertMatch([firstKey, secondKey], [runKey, runKey]);
+      assert.notEqual(firstKey, secondKey);
+      const ok = { outcome: "ok", error: null, will_retry: null, response_started: true };
       assert.deepStrictEqual(events, [
         {
           type: "message_accepted",
@@ -108,7 +116,13 @@ describe("a Gemini Interactions tool loop", () => {
         },
         { type: "turn_started" },
         { type: "message_handler_start" },
-        { type: "model_interaction_started", model_interaction_id: first, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: first,
+          model: MODEL,
+          retry_key: firstKey,
+          attempt: 1,
+        },
         { type: "reply_delta", model_interaction_id: first, text: "Let me " },
         { type: "reply_delta", model_interaction_id: first, text: "check." },
         {
@@ -123,6 +137,7 @@ describe("a Gemini Interactions tool loop", () => {
           model_interaction_id: first,
           model: MODEL,
           usage: tokenUsage(10),
+          ...ok,
         },
         {
           type: "tool_start",
@@ -136,7 +151,13 @@ describe("a Gemini Interactions tool loop", () => {
           tool_name: "get_weather",
           tool_output: "sunny in Paris",
         },
-        { type: "model_interaction_started", model_interaction_id: second, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: second,
+          model: MODEL,
+          retry_key: secondKey,
+          attempt: 1,
+        },
         { type: "reply_delta", model_interaction_id: second, text: "It is sunny " },
         { type: "reply_delta", model_interaction_id: second, text: "in Paris." },
         {
@@ -144,6 +165,7 @@ describe("a Gemini Interactions tool loop", () => {
           model_interaction_id: second,
           model: MODEL,
           usage: tokenUsage(20),
+          ...ok,
         },
         { type: "message_handler_end", output: { text: "It is sunny in Paris." } },
         { type: "turn_end" },

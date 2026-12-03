@@ -304,6 +304,10 @@ describe("an Agents SDK turn on a dev server", () => {
           thought_tokens: 7,
           tool_use_tokens: null,
         },
+        outcome: "ok",
+        error: null,
+        will_retry: null,
+        response_started: true,
       });
     assert.deepStrictEqual(byType("message_handler_end"), [
       { type: "message_handler_end", output: { text: WEATHER_REPLY } },

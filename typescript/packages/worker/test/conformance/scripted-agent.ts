@@ -120,6 +120,9 @@ async function playScript(
           type: "model_interaction_started",
           model_interaction_id: step.id,
           model: step.model,
+          // The Python scripted agent leaves these unset: it publishes from the workflow.
+          retry_key: null,
+          attempt: null,
         });
         for (const chunk of step.reply)
           runner.publish({ type: "reply_delta", model_interaction_id: step.id, text: chunk });
@@ -137,6 +140,10 @@ async function playScript(
           model_interaction_id: step.id,
           model: step.model,
           usage: step.usage,
+          outcome: null,
+          error: null,
+          will_retry: null,
+          response_started: null,
         });
         for (const call of step.tool_calls) {
           await runTool(runner, call);

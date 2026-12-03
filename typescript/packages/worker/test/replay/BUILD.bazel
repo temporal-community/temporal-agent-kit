@@ -83,6 +83,7 @@ ts_project(
     deps = [
         ":scripted-demo",
         "//typescript/packages/worker/src:index",
+        "//typescript/packages/worker/src/ai-sdks/integration-helpers:model-interaction",
     ],
 )
 

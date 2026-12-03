@@ -1,6 +1,14 @@
 import type { AgentSseFrame } from "$lib/api/types";
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { rootLogOffset } from "$lib/state/historyGap";
+import {
+  attemptEnd,
+  attemptFailed,
+  attemptLabel,
+  attemptStart,
+  failureDetail,
+  type ModelAttemptEnd
+} from "$lib/state/modelAttempt";
 import type {
   CollapsedGap,
   WorkflowTimelineBounds
@@ -140,6 +148,8 @@ interface OpenSpan {
   turnNumber: number;
   kind: SpanKind;
   toolId?: string;
+  /** A model call's `retry_key`, which links its attempts. */
+  retryKey?: string;
   label: string;
   detail?: string;
   waitType?: TimelineSpan["waitType"];
@@ -204,6 +214,12 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
   /* Keyed by evaluation_id, NOT tool_id: an agent may chain several evaluators over one
      gated call, and pairing those by tool_id would fuse them into one span. */
   let openEvaluation = new Map<string, OpenSpan>();
+  /* The last attempt of each retried model call that ended without succeeding, by `retry_key`:
+     the span a later attempt of the same call marks as retried. */
+  let unsettledAttempts = new Map<
+    string,
+    { turn: TimelineTurnBase; span: TimelineSpan; end: ModelAttemptEnd; parentTurnNumber: number }
+  >();
   let openSubagent = new Map<string, OpenSubagent>();
   let closedSubagents: WorkflowSubagentLifecycle[] = [];
   let lastSeenByScope = new Map<string, LastSeenFrame>();
@@ -327,10 +343,10 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
     endIndex: number,
     tone: SpanTone,
     detail?: string
-  ): void {
+  ): { turn: TimelineTurnBase; span: TimelineSpan } {
     turnFor(open.scope, open.startTs);
     const turn = turnFor(open.scope, endTs);
-    turn.spans.push({
+    const span: TimelineSpan = {
       id: `${open.kind}-${open.startIndex}`,
       turnNumber: open.turnNumber,
       kind: open.kind,
@@ -346,7 +362,9 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
       endIndex,
       lane: 0,
       ongoing: false
-    });
+    };
+    turn.spans.push(span);
+    return { turn, span };
   }
 
   function closeOpenSpan<TKey>(
@@ -356,12 +374,28 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
     endIndex: number,
     tone: SpanTone,
     detail?: string
-  ): void {
+  ): { turn: TimelineTurnBase; span: TimelineSpan } | undefined {
     const open = map.get(key);
-    if (!open) return;
-    closeSpan(open, endTs, endIndex, tone, detail);
+    if (!open) return undefined;
+    const closed = closeSpan(open, endTs, endIndex, tone, detail);
     idleGaps.close(endTs);
     map.delete(key);
+    return closed;
+  }
+
+  /**
+   * A later attempt of the same model call has started, so the attempt before it is over for
+   * good: its span says it was retried. Replaced rather than edited, because the turns already
+   * handed out share their span objects.
+   */
+  function markRetried(retryKey: string): void {
+    const earlier = unsettledAttempts.get(retryKey);
+    if (!earlier) return;
+    unsettledAttempts.delete(retryKey);
+    const at = earlier.turn.spans.indexOf(earlier.span);
+    if (at === -1) return;
+    earlier.turn.spans[at] = { ...earlier.span, detail: failureDetail(earlier.end, true) };
+    dirty.add(earlier.parentTurnNumber);
   }
 
   function closeOpenSpansForTurn(
@@ -430,27 +464,51 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
         if (scope.role === "parent") turnFor(scope, timestamp).preview = preview;
         break;
       }
-      case "model_interaction_started":
+      case "model_interaction_started": {
+        const { retryKey, attempt } = attemptStart(frame.data);
+        /* The same call again: the open attempt never said how it ended (its worker went away),
+           and this one replaces it. */
+        const retried = retryKey != null && openModel.get(modelKey(scope))?.retryKey === retryKey;
         closeOpenSpan(
           openModel,
           modelKey(scope),
           timestamp,
           index,
           "error",
-          "Model span restarted before completion."
+          retried ? "Retried before this attempt ended." : "Model span restarted before completion."
         );
+        if (retryKey != null) markRetried(retryKey);
         idleGaps.open(timestamp);
+        const name = spanLabel("model", frame.data.model ?? "model");
+        const numbered = attemptLabel(attempt);
         openModel.set(modelKey(scope), {
           scope,
           turnNumber,
           kind: "model",
-          label: spanLabel("model", frame.data.model ?? "model"),
+          label: numbered ? `${name} · ${numbered}` : name,
+          retryKey: retryKey ?? undefined,
           startTs: timestamp,
           startIndex: index
         });
         break;
+      }
       case "model_interaction_ended": {
-        closeOpenSpan(openModel, modelKey(scope), timestamp, index, "done");
+        const end = attemptEnd(frame.data);
+        const retryKey = openModel.get(modelKey(scope))?.retryKey;
+        /* A cancelled call did not fail — it was stopped — so it is neutral-toned, as a
+           superseded approval check is, and a run full of them does not read as one full of
+           errors. */
+        const closed = closeOpenSpan(
+          openModel,
+          modelKey(scope),
+          timestamp,
+          index,
+          attemptFailed(end.outcome) ? "error" : end.outcome === "cancelled" ? "approval" : "done",
+          failureDetail(end) || undefined
+        );
+        if (closed && retryKey != null && end.outcome != null && end.outcome !== "ok") {
+          unsettledAttempts.set(retryKey, { ...closed, end, parentTurnNumber: scope.parentTurnNumber });
+        }
         break;
       }
       case "tool_start": {
@@ -730,6 +788,7 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
       openApproval = new Map();
       openCallback = new Map();
       openEvaluation = new Map();
+      unsettledAttempts = new Map();
       openSubagent = new Map();
       closedSubagents = [];
       lastSeenByScope = new Map();

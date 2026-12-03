@@ -20,6 +20,7 @@ import {
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { handlerReply, outputSchemaTracker, streamingIsData, stripJsonFence } from "$lib/state/handlerReply";
 import { UNKNOWN_TOOL_INPUT } from "$lib/state/logValue";
+import { attemptEnd, attemptFailed, attemptLabel, attemptStart, outcomeWords } from "$lib/state/modelAttempt";
 import { formatDuration } from "$lib/state/replayLog";
 import { NO_THOUGHT_SUMMARY, thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
@@ -234,6 +235,11 @@ interface LaneState {
   handlerState: "joined" | "running" | "replied" | "error";
   currentModel: string;
   modelState: string;
+  /** The current model call's attempt, when it is a retry's; see ModelCall. */
+  modelAttempt: number | null;
+  /** The current model call failed (or timed out), and why, when it said. */
+  modelFailed: boolean;
+  modelError: string;
   reasoningState: string;
   reasoningDetail: string;
   replyText: string;
@@ -1225,6 +1231,42 @@ function returnedOutput(output: unknown): string | null {
   return output === undefined || output === null ? null : JSON.stringify(output, null, 2);
 }
 
+/** The model card's fields for the call it shows: the opener's, or a joined handler's lane's. */
+interface ModelCall {
+  currentModel: string;
+  modelState: string;
+  modelAttempt: number | null;
+  modelFailed: boolean;
+  modelError: string;
+}
+
+function startModelCall(call: ModelCall, data: Parameters<typeof attemptStart>[0]): void {
+  call.modelState = "running";
+  call.modelAttempt = attemptStart(data).attempt;
+  call.modelFailed = false;
+  call.modelError = "";
+}
+
+/** "finished", or how the call failed or stopped in the words the trace uses: "failed, retrying". */
+function endModelCall(call: ModelCall, data: Parameters<typeof attemptEnd>[0]): void {
+  const end = attemptEnd(data);
+  call.modelFailed = attemptFailed(end.outcome);
+  call.modelError = call.modelFailed ? (end.error ?? "") : "";
+  call.modelState = outcomeWords(end) || "finished";
+}
+
+/* Error-toned for a failed call, as a failed tool is; a cancelled one is neutral, as any
+   settled call is. */
+function modelCallTone(call: ModelCall): AgentNodeTone {
+  if (call.modelState === "running") return "model";
+  return call.modelFailed ? "error" : "neutral";
+}
+
+function modelSubtitle(call: ModelCall): string {
+  const numbered = attemptLabel(call.modelAttempt);
+  return numbered ? `${call.currentModel} · ${numbered}` : call.currentModel;
+}
+
 function textSection(
   label: string,
   text: string | undefined,
@@ -1472,6 +1514,9 @@ interface AgentFoldState {
   inputState: string;
   currentModel: string;
   modelState: string;
+  modelAttempt: number | null;
+  modelFailed: boolean;
+  modelError: string;
   reasoningState: string;
   reasoningDetail: string;
   /* When the model call that is doing the thinking opened, and when the last thought
@@ -1544,6 +1589,9 @@ function initialState(): AgentFoldState {
     inputState: "waiting",
     currentModel: "model idle",
     modelState: "idle",
+    modelAttempt: null,
+    modelFailed: false,
+    modelError: "",
     reasoningState: "idle",
     reasoningDetail: "",
     reasoningStartTs: null,
@@ -1640,6 +1688,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       handlerState: "joined",
       currentModel: "model idle",
       modelState: "idle",
+      modelAttempt: null,
+      modelFailed: false,
+      modelError: "",
       reasoningState: "idle",
       reasoningDetail: "",
       replyText: "",
@@ -1670,13 +1721,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       case "model_interaction_started":
         markRuntimeNode(pair.model);
         laneState.currentModel = frame.data.model ?? "unknown model";
-        laneState.modelState = "running";
+        startModelCall(laneState, frame.data);
         laneState.reasoningState = "waiting";
         return true;
       case "model_interaction_ended":
         markRuntimeNode(pair.model);
         laneState.currentModel = frame.data.model ?? laneState.currentModel;
-        laneState.modelState = "finished";
+        endModelCall(laneState, frame.data);
         if (laneState.reasoningState === "running" || frame.data.usage?.thought_tokens) {
           laneState.reasoningState = "captured";
         }
@@ -1895,6 +1946,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       s.queuedByTurn.delete(frame.data.turn_number);
       s.handlerState = "running";
       s.modelState = "waiting";
+      s.modelAttempt = null;
+      s.modelFailed = false;
+      s.modelError = "";
       s.reasoningState = "waiting";
       s.reasoningDetail = "";
       s.reasoningStartTs = null;
@@ -1911,13 +1965,13 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     } else if (frame.event === "model_interaction_started") {
       markRuntimeNode("model");
       s.currentModel = frame.data.model ?? "unknown model";
-      s.modelState = "running";
+      startModelCall(s, frame.data);
       s.reasoningState = "waiting";
       s.reasoningStartTs = frame.data.timestamp;
     } else if (frame.event === "model_interaction_ended") {
       markRuntimeNode("model");
       s.currentModel = frame.data.model ?? s.currentModel;
-      s.modelState = "finished";
+      endModelCall(s, frame.data);
       if (s.reasoningState === "running" || frame.data.usage?.thought_tokens) {
         s.reasoningState = "captured";
       }
@@ -2378,7 +2432,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (scoped && scopedLane) {
         if (scoped.kind === "input") sections.push(...messageSections(scopedLane.message, scopedLane.envelope));
         else if (scoped.kind === "output") sections.push(replySection("Reply", scopedLane.replyText));
-        else if (scoped.kind === "model") sections.push(textSection("Model", scopedLane.currentModel));
+        else if (scoped.kind === "model") {
+          sections.push(textSection("Error", scopedLane.modelError), textSection("Model", scopedLane.currentModel));
+        }
         else sections.push(textSection("Thought summary", scopedLane.reasoningDetail, "markdown"));
       } else if (isSteerNodeId(id)) {
         const steer = s.steers.get(id.slice("steer:".length));
@@ -2397,6 +2453,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
            name. Both were already in this scope; nothing reached them because the
            inspector only ever read `detail`, and this node has never had one. */
         sections.push(
+          textSection("Error", s.modelError),
           replySection("Model output"),
           textSection("Thought summary", reasoningSummary, "markdown"),
           textSection("Model", s.currentModel)
@@ -2488,10 +2545,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       if (kind === "model") {
         return {
-          tone: laneState.modelState === "running" ? "model" : "neutral",
+          tone: modelCallTone(laneState),
           title: "Model interaction",
           state: laneState.modelState,
-          subtitle: laneState.currentModel,
+          subtitle: modelSubtitle(laneState),
           size: "large",
           active
         };
@@ -2562,10 +2619,10 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       if (id === "model") {
         return {
-          tone: s.modelState === "running" ? "model" : "neutral",
+          tone: modelCallTone(s),
           title: "Model interaction",
           state: s.modelState,
-          subtitle: s.currentModel,
+          subtitle: modelSubtitle(s),
           active: activeNodeId === id,
           size: "large",
           metrics: [

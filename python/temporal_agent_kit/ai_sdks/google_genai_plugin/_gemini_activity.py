@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Sequence
-from contextlib import AsyncExitStack
-from typing import Any, Callable, TypeVar
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from typing import Any, Callable, TypeVar, cast
 
 import google.auth.credentials
 from google.genai import Client as GeminiClient
@@ -28,9 +28,17 @@ from google.genai.types import HttpResponse as SdkHttpResponse
 
 from temporalio import activity
 
-from temporal_agent_kit.agent_protocol import ReplyDelta
-from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.agent_protocol import (
+    ReplyDelta,
+    TokenUsage,
+)
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, TurnEventPublisher
 from temporal_agent_kit.ai_sdks.google_genai_plugin._errors import translate_gemini_errors
+from temporal_agent_kit.ai_sdks.integration_helpers import (
+    ModelCallAttempt,
+    model_interaction_ended,
+    model_interaction_started,
+)
 from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_activity import (
     make_gemini_interactions_create_streamed,
 )
@@ -45,33 +53,80 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._models import (
 )
 
 
-def _extract_text_delta(body: str) -> str:
-    """Pull the prose text out of a single streamed Gemini response chunk.
+class _ModelCall:
+    def __init__(
+        self, req: _GeminiApiRequest, publisher: TurnEventPublisher | None
+    ) -> None:
+        url = cast(dict[str, str], req.request_dict["_url"])
+        self.model = url["model"].rpartition("/")[2]
+        self.id = str(uuid.uuid4())
+        self.usage: TokenUsage | None = None
+        self.publisher = publisher
+        self.attempt = ModelCallAttempt()
 
-    Chunks come in as raw HTTP response bodies — usually a JSON object
-    representing one partial ``GenerateContentResponse``, sometimes
-    prefixed with an SSE ``data:`` field. Tolerant of both shapes;
-    returns ``""`` for non-text chunks (function-call parts, malformed
-    bodies, etc.).
-    """
-    body = body.strip()
-    if body.startswith("data:"):
-        body = body[5:].strip()
-    if not body:
-        return ""
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError:
-        return ""
-    text = ""
-    for cand in data.get("candidates", []) or []:
-        content = cand.get("content") or {}
-        for part in content.get("parts") or []:
-            if isinstance(part, dict):
-                t = part.get("text")
-                if isinstance(t, str):
-                    text += t
-    return text
+    @classmethod
+    @asynccontextmanager
+    async def open(cls, req: _GeminiApiRequest) -> AsyncIterator[_ModelCall]:
+        if req.stream_context is None:
+            yield cls(req, None)
+            return
+
+        async with AgentWorkflowRunner.publisher_from_activity(
+            req.stream_context
+        ) as publisher:
+            model_call = cls(req, publisher)
+            publisher.publish(
+                model_interaction_started(model_call.id, model_call.model)
+            )
+
+            try:
+                yield model_call
+            finally:
+                publisher.publish(
+                    model_interaction_ended(
+                        model_call.id,
+                        model_call.model,
+                        model_call.usage,
+                        error=model_call.attempt.error,
+                        response_started=model_call.attempt.response_started,
+                    )
+                )
+
+    def add_chunk(self, body: str) -> None:
+        if self.publisher is None:
+            return
+
+        response = types.GenerateContentResponse._from_response(
+            response=json.loads(body), kwargs={}
+        )
+        self._update_usage(response.usage_metadata)
+
+        text = ""
+        for candidate in response.candidates or []:
+            if candidate.content is None:
+                continue
+
+            for part in candidate.content.parts or []:
+                if part.text:
+                    text += part.text
+
+        if not text:
+            return
+
+        self.publisher.publish(ReplyDelta(model_interaction_id=self.id, text=text))
+
+    def _update_usage(self, usage: types.GenerateContentResponseUsageMetadata | None) -> None:
+        if usage is None:
+            return
+
+        self.usage = TokenUsage(
+            input_tokens=usage.prompt_token_count,
+            output_tokens=usage.candidates_token_count,
+            thought_tokens=usage.thoughts_token_count,
+            cached_tokens=usage.cached_content_token_count,
+            tool_use_tokens=usage.tool_use_prompt_token_count,
+            total_tokens=usage.total_token_count,
+        )
 
 
 def _resolve_http_options(
@@ -160,52 +215,42 @@ class GeminiApiCaller:
         ) -> _GeminiApiStreamedResponse:
             """Execute a streamed Gemini SDK API call, collecting all chunks.
 
-            When ``req.stream_turn_id`` is set, each chunk's text content is
-            republished as a ``reply_delta`` event on the parent workflow's
-            :class:`WorkflowStream` as soon as it arrives — fine-grained,
-            visible to the UI in real time. Function-call chunks (no text
-            parts) are silently skipped.
+            When ``req.stream_context`` is set, the call is published as one
+            model interaction on the parent workflow's :class:`WorkflowStream`:
+            ``model_interaction_started`` before the request, a ``reply_delta``
+            for each chunk's text as soon as it arrives, and
+            ``model_interaction_ended`` once the stream finishes or fails,
+            carrying the model and the usage from the last chunk that reported
+            ``usageMetadata``. Function-call chunks (no text parts) publish no
+            delta.
             """
             chunks: list[_GeminiApiResponse] = []
 
-            # The SDK raises a mid-stream error chunk while iterating, so the
-            # translation covers the whole stream, not just opening it.
-            with translate_gemini_errors():
-                stream = await self._client.aio._api_client.async_request_streamed(
-                    http_method=req.http_method,
-                    path=req.path,
-                    request_dict=req.request_dict,
-                    http_options=_resolve_http_options(req.http_options_overrides),
-                )
-
-                # If a stream context rode in on the request, hand it to the
-                # harness's publisher helper. The activity never unpacks
-                # turn_id/turn_number itself — it just forwards the opaque
-                # carrier and calls ``publish`` per chunk.
-                async with AsyncExitStack() as stack:
-                    publisher = None
-                    model_interaction_id = str(uuid.uuid4())
-                    if req.stream_context is not None:
-                        publisher = await stack.enter_async_context(
-                            AgentWorkflowRunner.publisher_from_activity(
-                                req.stream_context,
-                            )
-                        )
+            async with (
+                _ModelCall.open(req) as model_call,
+                # Ends the attempt before its start-to-close timeout and limits
+                # retries of failures after the model started responding.
+                model_call.attempt.guard(),
+            ):
+                # The SDK raises a mid-stream error chunk while iterating, so
+                # the translation covers the whole stream, not just opening it.
+                with translate_gemini_errors():
+                    stream = await self._client.aio._api_client.async_request_streamed(
+                        http_method=req.http_method,
+                        path=req.path,
+                        request_dict=req.request_dict,
+                        http_options=_resolve_http_options(
+                            req.http_options_overrides
+                        ),
+                    )
 
                     async for chunk in stream:
+                        model_call.attempt.mark_response_started()
                         body = chunk.body or ""
                         chunks.append(
                             _GeminiApiResponse(headers=chunk.headers or {}, body=body)
                         )
-                        if publisher is not None:
-                            delta = _extract_text_delta(body)
-                            if delta:
-                                publisher.publish(
-                                    ReplyDelta(
-                                        model_interaction_id=model_interaction_id,
-                                        text=delta,
-                                    )
-                                )
+                        model_call.add_chunk(body)
 
             return _GeminiApiStreamedResponse(chunks=chunks)
 

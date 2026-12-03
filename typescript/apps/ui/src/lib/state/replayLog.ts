@@ -12,6 +12,13 @@ import { summarizeCost, tokenFigure, type CostSummary, type UsageTotals } from "
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { handlerReply, outputSchemaTracker } from "$lib/state/handlerReply";
 import { HISTORY_GAP_NOTE, rootLogOffset } from "$lib/state/historyGap";
+import {
+  attemptEnd,
+  attemptFailed,
+  attemptLabel,
+  attemptStart,
+  outcomeWords
+} from "$lib/state/modelAttempt";
 import { replyRunKey } from "$lib/state/replyRuns";
 import { thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
@@ -84,6 +91,11 @@ export interface ReplayLogRow {
   body?: string;
   detail?: string;
   model?: string | null;
+  /** A model call's own id, which pairs its start with its end. */
+  modelInteractionId?: string;
+  /** On a model call's start: the `retry_key` its attempts share, and which attempt this is. */
+  retryKey?: string;
+  attempt?: number;
   toolId?: ToolId;
   toolName?: string;
   /** Absent means the frame carried no `tool_input`; `null` means it carried one and it was
@@ -197,6 +209,17 @@ function modelUsageBody({ tokens, unreportedCalls }: CostSummary): string {
     ? "Usage not reported"
     : `${tokenFigure(tokens.total, unreportedCalls)} tokens`;
 }
+
+/** Why a call that ended without usage costs nothing, where it is known to. */
+export const NO_RESPONSE_NO_COST = "Failed before the model responded — no cost";
+
+const MODEL_END_LABELS: Record<string, string> = {
+  failed: "Model failed",
+  "failed, retrying": "Model failed, retrying",
+  "timed out": "Model timed out",
+  "timed out, retrying": "Model timed out, retrying",
+  cancelled: "Model cancelled"
+};
 
 function normalizeReplayLogFrame(item: AgentSseFrame | ReplayLogFrame): ReplayLogFrame {
   return "frame" in item ? item : { frame: item, role: "parent" };
@@ -346,30 +369,48 @@ function rowFromFrame(
   }
 
   if (frame.event === "model_interaction_started") {
+    const { retryKey, attempt } = attemptStart(frame.data);
+    const model = frame.data.model ?? "unknown model";
+    const numbered = attemptLabel(attempt);
     return {
       ...base,
       actor: "model",
       tone: "model",
       label: "Model started",
-      body: frame.data.model ?? "unknown model",
+      body: numbered ? `${model} · ${numbered}` : model,
       model: frame.data.model,
+      modelInteractionId: frame.data.model_interaction_id,
+      retryKey: retryKey ?? undefined,
+      attempt: attempt ?? undefined,
       status: "running"
     };
   }
 
   if (frame.event === "model_interaction_ended") {
     const summary = summarizeCost([frame]);
+    const end = attemptEnd(frame.data);
+    const failed = attemptFailed(end.outcome);
+    const words = outcomeWords(end);
+    /* A call that failed before any response spent nothing, and its row says so rather than
+       "Usage not reported", which would send the reader looking for a number that never existed. */
+    const usageBody =
+      frame.data.usage == null && frame.data.response_started === false ? NO_RESPONSE_NO_COST : modelUsageBody(summary);
     return {
       ...base,
       actor: "model",
-      tone: "done",
-      label: "Model completed",
-      body: modelUsageBody(summary),
+      tone: failed ? "error" : end.outcome === "cancelled" ? "neutral" : "done",
+      label: MODEL_END_LABELS[words] ?? "Model completed",
+      /* The error is what a failed call has to say, as a failed tool's message is; how much it
+         spent moves to the detail. */
+      body: failed && end.error ? end.error : usageBody,
+      ...(failed && end.error && { detail: usageBody }),
       model: frame.data.model,
-      status: "completed",
+      modelInteractionId: frame.data.model_interaction_id,
+      status: failed ? (end.outcome === "timeout" ? "timed out" : "failed") : end.outcome === "cancelled" ? "cancelled" : "completed",
       /* No usage object is no figure: a zero here would be summed into the turn's total. */
       usage: summary.unreportedCalls > 0 ? undefined : summary.tokens,
-      estimatedCostUsd: summary.estimatedCostUsd
+      estimatedCostUsd: summary.estimatedCostUsd,
+      ...(failed && { marker: "error" as const, markerLabel: end.willRetry ? "model call failed, retrying" : "model call failed" })
     };
   }
 

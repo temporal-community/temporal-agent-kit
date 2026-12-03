@@ -117,7 +117,7 @@ To add the SDK to an existing project:
 uv add 'temporal-agent-kit[ui]==0.14.0'
 
 # TypeScript
-npm install --save-exact @temporalio/agent-kit@0.6.1 @temporalio/agent-kit-worker@0.6.1
+npm install --save-exact @temporalio/agent-kit@0.7.0 @temporalio/agent-kit-worker@0.7.0
 ```
 
 The [Python manual setup](python/README.md#build-with-it--install-from-pypi) covers model
@@ -178,6 +178,7 @@ produce a conflict instead of being overwritten. See [coding-agent development](
 | API, sessions, streaming, reconnects | [Agent Kit API](docs/api/README.md) |
 | Tools, approvals, state, and composition | [Capabilities](docs/guides/capabilities.md) |
 | Handler schemas and mid-turn messages | [Messages](docs/guides/messages.md) |
+| Evaluate agent sessions | [Evals](docs/guides/evals.md) |
 | Human approval and auto mode | [Approvals](docs/guides/approvals.md) |
 | Code Mode, virtual files, and subagents | [Code Mode](docs/guides/code-mode.md) |
 | Typed application clients | [React / Svelte](docs/guides/client-ui.md) |

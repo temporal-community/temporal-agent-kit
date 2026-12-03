@@ -38,19 +38,29 @@ class _Step(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ToolCall(_Step):
+    """One tool call a model interaction requests."""
+
+    id: str
+    name: ToolName
+    args: dict[str, JsonValue] = {}
+
+
 class ModelStep(_Step):
-    """One model interaction streaming ``reply``."""
+    """One model interaction streaming ``reply`` and requesting ``tool_calls``, which then run."""
 
     step: Literal["model"] = "model"
+    id: str
     model: str = "scripted"
     reply: list[str] = []
+    tool_calls: list[ToolCall] = []
     usage: TokenUsage | None = None
 
 
-class ToolStep(_Step):
-    """One tool call the model requests."""
+class StandaloneToolCallStep(_Step):
+    """One standalone tool call the agent's code makes, outside any model interaction."""
 
-    step: Literal["tool"] = "tool"
+    step: Literal["standalone_tool_call"] = "standalone_tool_call"
     id: str
     name: ToolName
     args: dict[str, JsonValue] = {}
@@ -100,7 +110,7 @@ class RaiseStep(_Step):
 
 Step = Annotated[
     ModelStep
-    | ToolStep
+    | StandaloneToolCallStep
     | StateSetStep
     | StateDeleteStep
     | SubagentStartStep
@@ -135,11 +145,24 @@ def integration_events(script: Script) -> list[AgentStreamItem]:
     for step in script.steps:
         match step:
             case ModelStep():
-                events.append(ModelInteractionStarted(model=step.model))
-                events.extend(ReplyDelta(text=chunk) for chunk in step.reply)
-                events.append(ModelInteractionEnded(model=step.model, usage=step.usage))
-            case ToolStep():
-                events.append(ToolRequested(tool_id=step.id, tool_name=step.name, tool_input=step.args))
+                events.append(ModelInteractionStarted(model_interaction_id=step.id, model=step.model))
+                events.extend(
+                    ReplyDelta(model_interaction_id=step.id, text=chunk) for chunk in step.reply
+                )
+                events.extend(
+                    ToolRequested(
+                        model_interaction_id=step.id,
+                        tool_id=call.id,
+                        tool_name=call.name,
+                        tool_input=call.args,
+                    )
+                    for call in step.tool_calls
+                )
+                events.append(
+                    ModelInteractionEnded(
+                        model_interaction_id=step.id, model=step.model, usage=step.usage
+                    )
+                )
             case RaiseStep():
                 break
             case _:

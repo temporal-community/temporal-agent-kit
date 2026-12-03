@@ -8,20 +8,23 @@
         "steps": [
           {
             "step": "model",
+            "id": "model-call-1",
             "reply": [
               "Planning."
+            ],
+            "tool_calls": [
+              {
+                "id": "call-city",
+                "name": "ask_client",
+                "args": {
+                  "question": "Which city?"
+                }
+              }
             ]
           },
           {
-            "step": "tool",
-            "id": "call-city",
-            "name": "ask_client",
-            "args": {
-              "question": "Which city?"
-            }
-          },
-          {
             "step": "model",
+            "id": "model-call-2",
             "reply": [
               "Booked."
             ]
@@ -57,12 +60,17 @@
       "script": {
         "steps": [
           {
-            "step": "tool",
-            "id": "call-more",
-            "name": "ask_client",
-            "args": {
-              "question": "Anything else?"
-            }
+            "step": "model",
+            "id": "model-call-3",
+            "tool_calls": [
+              {
+                "id": "call-more",
+                "name": "ask_client",
+                "args": {
+                  "question": "Anything else?"
+                }
+              }
+            ]
           },
           {
             "step": "steer",

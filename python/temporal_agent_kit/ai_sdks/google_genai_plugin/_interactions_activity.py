@@ -18,6 +18,7 @@ directly.
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
@@ -95,11 +96,12 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
         async with AsyncExitStack() as stack:
             publisher: TurnEventPublisher | None = None
             event_publisher: _StreamEventPublisher | None = None
+            model_interaction_id = str(uuid.uuid4())
             if stream_context is not None:
                 publisher = await stack.enter_async_context(
                     AgentWorkflowRunner.publisher_from_activity(stream_context)
                 )
-                event_publisher = _StreamEventPublisher(publisher)
+                event_publisher = _StreamEventPublisher(publisher, model_interaction_id)
 
             # Bracket the whole streaming call as ONE model interaction: the model
             # is doing work between these two events, distinct from the agent's
@@ -113,7 +115,11 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
             model = kwargs.get("model")
             usage: TokenUsage | None = None
             if publisher is not None:
-                publisher.publish(ModelInteractionStarted(model=model))
+                publisher.publish(
+                    ModelInteractionStarted(
+                        model_interaction_id=model_interaction_id, model=model
+                    )
+                )
             try:
                 with translate_gemini_errors():
                     stream: AsyncStream[
@@ -129,7 +135,13 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
                         )
             finally:
                 if publisher is not None:
-                    publisher.publish(ModelInteractionEnded(model=model, usage=usage))
+                    publisher.publish(
+                        ModelInteractionEnded(
+                            model_interaction_id=model_interaction_id,
+                            model=model,
+                            usage=usage,
+                        )
+                    )
 
         return _InteractionResult(events=collected)
 
@@ -262,8 +274,11 @@ class _StreamEventPublisher:
     variant for ``step.start``, the ``Delta`` variant for ``step.delta``).
     """
 
-    def __init__(self, publisher: TurnEventPublisher) -> None:
+    def __init__(
+        self, publisher: TurnEventPublisher, model_interaction_id: str
+    ) -> None:
         self._publisher = publisher
+        self._model_interaction_id = model_interaction_id
         # Call-step index -> the pending tool_start, published on that step's stop
         # (built-in tools only). See :class:`_PendingToolStart`.
         self._pending_tool_starts: dict[int, _PendingToolStart] = {}
@@ -340,10 +355,13 @@ class _StreamEventPublisher:
         """Incremental CONTENT for the open step (``event.delta`` sub-union)."""
         match event.delta:
             case DeltaText(text=text) if text:
-                self._publisher.publish(ReplyDelta(text=text))
+                self._publisher.publish(
+                    ReplyDelta(model_interaction_id=self._model_interaction_id, text=text)
+                )
             case DeltaThoughtSummary() as delta:
                 self._publisher.publish(
                     ThoughtSummaryDelta(
+                        model_interaction_id=self._model_interaction_id,
                         delta=delta.model_dump(exclude_none=True, mode="json")
                     )
                 )
@@ -356,6 +374,7 @@ class _StreamEventPublisher:
                 # string directly only works for pure-ASCII output.
                 self._publisher.publish(
                     TextAnnotationDelta(
+                        model_interaction_id=self._model_interaction_id,
                         delta=delta.model_dump(exclude_none=True, mode="json")
                     )
                 )
@@ -413,6 +432,7 @@ class _StreamEventPublisher:
         if call is not None:
             self._publisher.publish(
                 ToolRequested(
+                    model_interaction_id=self._model_interaction_id,
                     tool_id=call.id,
                     tool_name=call.name,
                     tool_input=self._consolidated_args(event.index, call),

@@ -1315,8 +1315,8 @@ class TurnEventPublisher:
     def publish(self, event: AgentStreamItem) -> None:
         """Wrap ``event`` in an :class:`AgentEvent` envelope and publish it.
 
-        Producers build the typed payload (e.g. ``ReplyDelta(text=…)``); the
-        envelope adds the routing metadata only the harness controls — ``turn_id``
+        Producers build the typed payload (e.g.
+        ``ReplyDelta(model_interaction_id=…, text=…)``); the envelope adds the routing metadata only the harness controls — ``turn_id``
         / ``turn_number`` / ``message_id`` / ``agent_id`` (all from the bound
         :class:`TurnStreamContext`, which the workflow side threaded into the activity) and
         ``timestamp`` (wall-clock; the workflow side uses ``workflow.time()`` — both

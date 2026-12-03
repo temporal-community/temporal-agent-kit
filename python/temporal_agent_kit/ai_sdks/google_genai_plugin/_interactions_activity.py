@@ -20,15 +20,13 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from google.genai import Client as GeminiClient
 from google.genai._interactions import AsyncStream
 from google.genai._interactions.resources import AsyncInteractionsResource
 from google.genai._interactions.types import (
-    FileSearchCallStep,
-    FileSearchResultStep,
     FunctionCallStep,
     InteractionCompletedEvent,
     InteractionSSEEvent,
@@ -39,8 +37,6 @@ from google.genai._interactions.types import (
 from google.genai._interactions.types.usage import Usage
 from google.genai._interactions.types.step_delta import (
     DeltaArgumentsDelta,
-    DeltaFileSearchCall,
-    DeltaFileSearchResult,
     DeltaText,
     DeltaTextAnnotationDelta,
     DeltaThoughtSummary,
@@ -204,6 +200,7 @@ class _PendingToolEnd:
 
     tool_id: str
     tool_name: str
+    tool_output: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -316,9 +313,9 @@ class _StreamEventPublisher:
     def _on_step_start(self, event: StepStart) -> None:
         """A step is opening (``event.step`` is the ``Step`` sub-union).
 
-        Built-in tool call/result steps are recorded here and published on their
-        respective ``step.stop`` (see ``_on_step_stop``); to add another built-in
-        tool, record its call step and result step alongside file_search's.
+        Built-in tool call/result steps (any ``*_call`` / ``*_result`` step other than a
+        function's) are recorded here and published on their respective ``step.stop``
+        (see ``_on_step_stop``).
 
         Custom function calls (``FunctionCallStep``) are recorded here too, but only
         to publish a ``tool_requested`` on their ``step.stop`` — the model's request,
@@ -329,22 +326,27 @@ class _StreamEventPublisher:
         run_tool, not the model stream).
         """
         match event.step:
-            case FileSearchCallStep() as call:
-                # file_search exposes no arguments; another built-in tool would
-                # capture them here (and/or accumulate DeltaArgumentsDelta) so the
-                # deferred tool_start carries the full args.
-                self._pending_tool_starts[event.index] = _PendingToolStart(
-                    tool_id=call.id, tool_name="file_search", tool_input={}
-                )
-            case FileSearchResultStep() as result:
-                self._pending_tool_ends[event.index] = _PendingToolEnd(
-                    tool_id=result.call_id, tool_name="file_search"
-                )
             case FunctionCallStep() as call:
                 # The model is streaming out a custom function-call request. Record
                 # it; its full args may still arrive as DeltaArgumentsDelta, so we
                 # publish the consolidated tool_requested on this step's stop.
                 self._pending_tool_requests[event.index] = call
+            case step if step.type.endswith("_call"):
+                arguments = getattr(step, "arguments", None)
+                self._pending_tool_starts[event.index] = _PendingToolStart(
+                    tool_id=getattr(step, "id"),
+                    tool_name=step.type.removesuffix("_call"),
+                    tool_input=(
+                        arguments.model_dump(mode="json", exclude_none=True)
+                        if arguments is not None
+                        else {}
+                    ),
+                )
+            case step if step.type.endswith("_result") and step.type != "function_result":
+                self._pending_tool_ends[event.index] = _PendingToolEnd(
+                    tool_id=getattr(step, "call_id"),
+                    tool_name=step.type.removesuffix("_result"),
+                )
 
             # Other step kinds — FunctionResultStep (see docstring) and content
             # steps like ModelOutputStep/ThoughtStep (content arrives on
@@ -386,21 +388,24 @@ class _StreamEventPublisher:
                 self._tool_request_arg_buffers[event.index] = (
                     self._tool_request_arg_buffers.get(event.index, "") + args
                 )
-            # file_search's call/result deltas are empty {type, signature}
-            # markers (confirmed via live logs). For future built-in tools:
-            #   * call-arg deltas (DeltaArgumentsDelta) would be accumulated and
-            #     folded into the single tool_start published on the call stop;
-            #   * content-bearing result deltas (e.g. DeltaCodeExecutionResult)
-            #     would be accumulated and folded into the single tool_end payload
-            #     — NOT streamed as tool_progress_delta. Google chunking one logical
-            #     output into deltas is a transport detail, not the genuine
-            #     multi-step progress that tool_progress_delta is for.
-            # Nothing to collect for file_search, so skip.
-            case DeltaFileSearchCall() | DeltaFileSearchResult():
-                pass
+            case delta if event.index in self._pending_tool_starts:
+                arguments = getattr(delta, "arguments", None)
+                if arguments is not None:
+                    self._pending_tool_starts[event.index] = replace(
+                        self._pending_tool_starts[event.index],
+                        tool_input=arguments.model_dump(mode="json", exclude_none=True),
+                    )
+            case delta if event.index in self._pending_tool_ends:
+                output = {
+                    key: value
+                    for key, value in delta.model_dump(mode="json", exclude_none=True).items()
+                    if key not in ("type", "signature")
+                }
+                if output:
+                    self._pending_tool_ends[event.index] = replace(
+                        self._pending_tool_ends[event.index], tool_output=output
+                    )
 
-            # Other delta kinds (DeltaImage, DeltaCodeExecutionCall, …) belong to
-            # tools/modalities this agent doesn't use. Skip.
             case _:
                 pass
 
@@ -435,7 +440,9 @@ class _StreamEventPublisher:
         end = self._pending_tool_ends.pop(event.index, None)
         if end is not None:
             self._publisher.publish(
-                ToolEndEvent(tool_id=end.tool_id, tool_name=end.tool_name)
+                ToolEndEvent(
+                    tool_id=end.tool_id, tool_name=end.tool_name, tool_output=end.tool_output
+                )
             )
             return
         call = self._pending_tool_requests.pop(event.index, None)

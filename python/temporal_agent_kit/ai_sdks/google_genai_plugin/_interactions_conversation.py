@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
+from typing import Any, cast
 
 from google.genai._interactions.types import (
     ErrorEvent,
@@ -58,6 +59,7 @@ from google.genai._interactions.types.function_result_step_param import (
 from google.genai._interactions.types.step_delta import (
     DeltaArgumentsDelta,
     DeltaText,
+    DeltaTextAnnotationDelta,
     DeltaThoughtSignature,
     DeltaThoughtSummary,
 )
@@ -111,6 +113,7 @@ class InteractionConversation:
         calls: dict[int, FunctionCallStep] = {}
         arguments: dict[int, str] = {}
         outputs: dict[int, str] = {}
+        built_ins: dict[int, dict[str, Any]] = {}
         interaction_id: str | None = None
         async for event in stream:
             match event:
@@ -129,6 +132,12 @@ class InteractionConversation:
                     calls[index] = call
                 case StepStart(index=index, step=ModelOutputStep(content=content)):
                     outputs[index] = "".join(_text_param(c)["text"] for c in content or ())
+                case StepStart(index=index, step=step) if _is_built_in_tool_step(step.type):
+                    built_ins[index] = {
+                        key: value
+                        for key, value in step.model_dump(mode="json", exclude_none=True).items()
+                        if value != ""
+                    }
                 case StepStart(step=step):
                     raise _unsupported(f"produced a {step.type!r} step")
                 case StepDelta(index=index, delta=DeltaText(text=chunk)) if index in outputs:
@@ -150,6 +159,16 @@ class InteractionConversation:
                             *thoughts[index].get("summary", ()),
                             _text_param(content),
                         ]
+                case StepDelta(index=index, delta=delta) if (
+                    index in built_ins and delta.type == built_ins[index]["type"]
+                ):
+                    _merge_built_in_delta(
+                        built_ins[index], delta.model_dump(mode="json", exclude_none=True)
+                    )
+                case StepDelta(index=index, delta=DeltaTextAnnotationDelta()) if (
+                    index in outputs
+                ):
+                    pass
                 case StepDelta(delta=delta):
                     raise _unsupported(f"streamed a {delta.type!r} delta")
                 case InteractionCompletedEvent(interaction=interaction):
@@ -161,9 +180,11 @@ class InteractionConversation:
 
         model_steps: list[StepParam] = []
         function_calls: list[FunctionCallStep] = []
-        for index in sorted(thoughts.keys() | calls.keys() | outputs.keys()):
+        for index in sorted(thoughts.keys() | calls.keys() | outputs.keys() | built_ins.keys()):
             if index in thoughts:
                 model_steps.append(thoughts[index])
+            elif index in built_ins:
+                model_steps.append(cast(StepParam, built_ins[index]))
             elif index in calls:
                 call = calls[index]
                 if index in arguments:
@@ -195,6 +216,24 @@ class InteractionConversation:
             function_calls=function_calls,
             interaction_id=interaction_id,
         )
+
+
+def _is_built_in_tool_step(step_type: str) -> bool:
+    return step_type.endswith(("_call", "_result")) and not step_type.startswith("function_")
+
+
+def _merge_built_in_delta(step: dict[str, Any], delta: dict[str, Any]) -> None:
+    for key, value in delta.items():
+        if key == "type" or value == "":
+            continue
+
+        existing = step.get(key)
+        if isinstance(existing, list) and isinstance(value, list):
+            step[key] = existing + value
+        elif key == "result" and isinstance(existing, str) and isinstance(value, str):
+            step[key] = existing + value
+        else:
+            step[key] = value
 
 
 def _text_param(content: object) -> TextContentParam:

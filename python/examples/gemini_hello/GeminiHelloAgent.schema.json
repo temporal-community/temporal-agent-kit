@@ -4,8 +4,8 @@
   "init_data": null,
   "handlers": {
     "ask": {
-      "description": "Chat with the assistant. Ask it to roll dice, search the web, read a URL, or run\nsome Python.",
-      "mid_turn": "reject",
+      "description": "Chat with the assistant. Ask it to roll dice, run some Python, or search the web.",
+      "mid_turn": "enqueue",
       "input": {
         "$ref": "#/$defs/TextMessage"
       },

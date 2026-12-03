@@ -38,6 +38,9 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_activity impor
     _StreamEventPublisher,
 )
 from temporal_agent_kit.ai_sdks.google_genai_plugin._models import _GeminiApiRequest
+from temporal_agent_kit.ai_sdks.google_genai_plugin._temporal_interactions import (
+    _deserialize_event,
+)
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
@@ -82,6 +85,64 @@ def test_built_in_tool_call_publishes_requested_start_and_end():
         ),
         ToolStartEvent(tool_id="call-1", tool_name="file_search", tool_input={}),
         ToolEndEvent(tool_id="call-1", tool_name="file_search"),
+    ]
+
+
+def test_code_execution_publishes_its_code_and_result():
+    recorder = _Recorder()
+    publisher = _StreamEventPublisher(recorder, "mi-1")  # type: ignore[arg-type]
+
+    for event in [
+        _deserialize_event(
+            {
+                "event_type": "step.start",
+                "index": 0,
+                "step": {"type": "code_execution_call", "id": "call-1", "signature": ""},
+            }
+        ),
+        _deserialize_event(
+            {
+                "event_type": "step.delta",
+                "index": 0,
+                "delta": {
+                    "type": "code_execution_call",
+                    "arguments": {"code": "print(1)\n", "language": "python"},
+                },
+            }
+        ),
+        _deserialize_event({"event_type": "step.stop", "index": 0}),
+        _deserialize_event(
+            {
+                "event_type": "step.start",
+                "index": 1,
+                "step": {"type": "code_execution_result", "call_id": "call-1", "signature": ""},
+            }
+        ),
+        _deserialize_event(
+            {
+                "event_type": "step.delta",
+                "index": 1,
+                "delta": {"type": "code_execution_result", "result": "1\n", "is_error": False},
+            }
+        ),
+        _deserialize_event({"event_type": "step.stop", "index": 1}),
+    ]:
+        publisher.handle(event)
+
+    code = {"code": "print(1)\n", "language": "python"}
+    assert recorder.events == [
+        ToolRequested(
+            model_interaction_id="mi-1",
+            tool_id="call-1",
+            tool_name="code_execution",
+            tool_input=code,
+        ),
+        ToolStartEvent(tool_id="call-1", tool_name="code_execution", tool_input=code),
+        ToolEndEvent(
+            tool_id="call-1",
+            tool_name="code_execution",
+            tool_output={"result": "1\n", "is_error": False},
+        ),
     ]
 
 

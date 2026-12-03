@@ -68,6 +68,7 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_gemini_activity",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_interactions_activity",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_models",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_temporal_interactions",
         "//python/tests:conftest",
         "@pypi//google_genai",
         "@pypi//pytest",

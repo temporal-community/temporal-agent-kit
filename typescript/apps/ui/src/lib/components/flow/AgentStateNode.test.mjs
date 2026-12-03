@@ -8,7 +8,11 @@ import assert from "node:assert/strict";
 import { render } from "svelte/server";
 import { describe, it, vi } from "vitest";
 
-import AgentStateNode, { resultScrollTop, setNodeOpener } from "./AgentStateNode.svelte";
+import AgentStateNode, {
+  resultScrollTop,
+  setNodeOpener,
+  setParallelModelsToggler
+} from "./AgentStateNode.svelte";
 import AgentWorkflowNode from "./AgentWorkflowNode.svelte";
 import { buildAgentGraph } from "$lib/state/flowProjection.ts";
 
@@ -198,5 +202,54 @@ describe("a card with several labels", () => {
       ["claude-sonnet-4-6", "claude-sonnet-4-6"]
     ]);
     assert.doesNotMatch(html, /gpt-5\.4-mini, claude/);
+  });
+});
+
+/* Parallel running model calls fold into one card with a chevron, like Subagent activity. */
+describe("a parallel-running model card", () => {
+  const members = [
+    { id: "a", model: "jev-latest", number: 1, state: "running", thinking: false },
+    { id: "b", model: "jev-latest", number: 2, state: "running", thinking: true }
+  ];
+
+  function parallelCard(data, { toggler = true } = {}) {
+    const Component = toggler
+      ? (...args) => {
+          setParallelModelsToggler(() => {});
+          return AgentStateNode(...args);
+        }
+      : AgentStateNode;
+    return render(Component, { props: { id: "mi-parallel", data } }).body;
+  }
+
+  it("keeps members inside the card and hides them while collapsed", () => {
+    const html = parallelCard({
+      tone: "model",
+      variant: "model",
+      title: "2 model calls",
+      state: "running",
+      pills: [{ label: "jev-latest ×2", tip: "jev-latest ×2" }],
+      parallelMembers: members,
+      parallelExpanded: false
+    });
+    assert.match(html, /aria-label="Expand 2 model calls"/);
+    assert.doesNotMatch(html, /class="parallel-members"|#1|#2/);
+  });
+
+  it("lists each call when expanded, with numbers and a Cpu group mark", () => {
+    const html = parallelCard({
+      tone: "model",
+      variant: "model",
+      title: "2 model calls",
+      state: "running",
+      pills: [{ label: "jev-latest ×2", tip: "jev-latest ×2" }],
+      parallelMembers: members,
+      parallelExpanded: true
+    });
+    assert.match(html, /aria-label="Collapse 2 model calls"/);
+    assert.match(html, /class="parallel-members\b/);
+    assert.match(html, /#1/);
+    assert.match(html, /#2/);
+    assert.match(html, /class="[^"]*\bmodel-mark\b/);
   });
 });

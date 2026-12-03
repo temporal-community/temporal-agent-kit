@@ -72,6 +72,18 @@ export interface AgentNodeData {
   thought?: { label: string; text: string; streaming?: boolean };
   /** Compact icon+count summary for collapsed subagent cards. */
   summaryCounts?: { models: number; tools: number; subagents: number };
+  /**
+   * Running parallel model calls folded into one card (like Subagent activity): each row is one
+   * call, and `parallelExpanded` says whether the list is open.
+   */
+  parallelMembers?: readonly {
+    id: string;
+    model: string;
+    number: number | null;
+    state: string;
+    thinking: boolean;
+  }[];
+  parallelExpanded?: boolean;
   interfaces?: AgentInterfaceSummary[];
   /** Never empty — see contextFor(). The inspector renders these in order. */
   context?: AgentNodeContext[];
@@ -328,6 +340,8 @@ interface AgentGraphOptions {
   linger?: ReadonlySet<ToolId>;
   /** No edge is `animated`, so an open step's edge keeps its dash standing still. */
   reducedMotion?: boolean;
+  /** Whether the folded parallel-running model card lists its members open. */
+  expandedParallelModels?: boolean;
 }
 
 type RuntimeNodeId =
@@ -335,6 +349,7 @@ type RuntimeNodeId =
   | "model"
   | "reasoning"
   | "mi-summary"
+  | "mi-parallel"
   | "tool-container"
   | "subagent"
   | "output"
@@ -954,7 +969,10 @@ function runtimeLayoutFor(
     const tool = tools?.get(id.slice("tool:".length));
     return tool != null && !tool.wasRequested && !tool.parentToolId;
   });
-  if (parallelModels.length >= 2 || (codeRunTools.length > 0 && order.some(isModelFlowNode))) {
+  /* mi-summary counts as a model-flow node for edges, but it is not a swimlane peer: with only
+     the folded card left, fall through to the wrapping 3-column grid. Otherwise every settled
+     tool dumped onto one row and fitView zoomed the pane to a hairline. */
+  if (parallelModels.length >= 2 || (codeRunTools.length > 0 && parallelModels.length >= 1)) {
     const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
     const dimsOf = (id: RuntimeNodeId): NodeDimensions => {
       const data = dataById.get(id);
@@ -991,8 +1009,20 @@ function runtimeLayoutFor(
       else postNodes.push(id);
     }
 
+    /* Bundles that are not a model→tools swimlane wrap like the ordinary 3-column grid. A single
+       infinite row is what made filter-off skill-sync captures unreadable. */
+    const wrapRows = (ids: RuntimeNodeId[]): RuntimeNodeId[][] => {
+      if (ids.length === 0) return [];
+      if (ids.length <= layout.columns) return [ids];
+      const wrapped: RuntimeNodeId[][] = [];
+      for (let i = 0; i < ids.length; i += layout.columns) {
+        wrapped.push(ids.slice(i, i + layout.columns));
+      }
+      return wrapped;
+    };
+
     const rows: RuntimeNodeId[][] = [];
-    if (preNodes.length > 0) rows.push(preNodes);
+    rows.push(...wrapRows(preNodes));
     for (const modelNodeId of parallelModels) {
       const row: RuntimeNodeId[] = [modelNodeId];
       const reasoningId = attachedByModel.get(modelNodeId);
@@ -1001,8 +1031,8 @@ function runtimeLayoutFor(
       row.push(...requested);
       rows.push(row);
     }
-    if (postNodes.length > 0) rows.push(postNodes);
-    if (codeRunTools.length > 0) rows.push(codeRunTools);
+    rows.push(...wrapRows(postNodes));
+    rows.push(...wrapRows(codeRunTools));
 
     /* Align peer cards in each column to the widest non-container peer in that
        column so titles do not truncate while swimlanes stay crisp and aligned. */
@@ -1443,6 +1473,7 @@ function isModelFlowNode(id: string): boolean {
   return (
     id === "model" ||
     id === "mi-summary" ||
+    id === "mi-parallel" ||
     isModelInteractionNodeId(id) ||
     parseLaneScopedNodeId(id as LocalNodeId)?.kind === "model"
   );
@@ -2841,20 +2872,42 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         if (at >= 0) order.splice(at, 1);
       }
     }
-    /* Finished model calls fold into one card, filter or not; running ones keep their own. A turn
-       can run hundreds of calls, and a card each grew the graph past the smallest zoom, so the
-       pane showed a sliver of edges. The filter is about tool calls, and says so. */
+    /* Finished model calls fold into one card, filter or not. Bare running peers (no thought, no
+       requested tool still on the canvas) fold into one expandable card too — like Subagent
+       activity — so a mid-turn fan-out of empty cards stays readable. Calls that are thinking or
+       driving tools keep their own swimlane cards. The filter is about tool calls, and says so. */
     const finishedModelIds = order.filter(
       (id): id is ModelInteractionNodeId =>
         isModelInteractionNodeId(id) && s.modelInteractions.get(id.slice("mi:".length))?.state !== "running"
     );
-    const anyRunningModel = [...s.modelInteractions.values()].some((mi) => mi.state === "running");
+    const runningModelIds = order.filter(
+      (id): id is ModelInteractionNodeId =>
+        isModelInteractionNodeId(id) && s.modelInteractions.get(id.slice("mi:".length))?.state === "running"
+    );
+    const anyRunningModel = runningModelIds.length > 0;
     if (finishedModelIds.length >= 2 || (finishedModelIds.length >= 1 && anyRunningModel)) {
       const firstAt = order.indexOf(finishedModelIds[0]!);
       const dropSet = new Set<RuntimeNodeId>(finishedModelIds);
       const kept = order.filter((id) => !dropSet.has(id));
       order.splice(0, order.length, ...kept);
       order.splice(Math.min(firstAt, order.length), 0, "mi-summary");
+    }
+    const runningMiIds = new Set(runningModelIds.map((id) => id.slice("mi:".length)));
+    const bareRunning =
+      runningModelIds.length >= 2 &&
+      runningModelIds.every((id) => {
+        const mi = s.modelInteractions.get(id.slice("mi:".length));
+        return mi != null && mi.reasoningState !== "running" && mi.reasoningState !== "captured";
+      }) &&
+      ![...shownTools.values()].some(
+        (tool) => tool.requestedByModelId != null && runningMiIds.has(tool.requestedByModelId)
+      );
+    if (bareRunning) {
+      const firstAt = order.indexOf(runningModelIds[0]!);
+      const dropSet = new Set<RuntimeNodeId>(runningModelIds);
+      const kept = order.filter((id) => !dropSet.has(id));
+      order.splice(0, order.length, ...kept);
+      order.splice(Math.min(firstAt, order.length), 0, "mi-parallel");
     }
     /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the live card, so a
        turn whose last tool settled off the canvas, or whose model call just folded, would have no
@@ -2940,6 +2993,22 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
               state: mi.state,
               input_tokens: mi.inputTokens,
               output_tokens: mi.outputTokens
+            })),
+            null,
+            2
+          ),
+          kind: "json"
+        });
+      } else if (id === "mi-parallel") {
+        const running = [...s.modelInteractions.values()].filter((mi) => mi.state === "running");
+        sections.push({
+          label: `Running model interactions (${running.length})`,
+          text: JSON.stringify(
+            running.map((mi) => ({
+              id: mi.id,
+              model: mi.model,
+              state: mi.state,
+              thinking: mi.reasoningState === "running"
             })),
             null,
             2
@@ -3151,6 +3220,41 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
             tokenMetric("input", inputSum, false, unreported),
             tokenMetric("output", outputSum, false, unreported)
           ]
+        };
+      }
+      if (id === "mi-parallel") {
+        const running = [...s.modelInteractions.values()].filter((mi) => mi.state === "running");
+        const numbers = sameModelNumbers(running.map((mi) => mi.model));
+        const calls = new Map<string, number>();
+        for (const mi of running) calls.set(mi.model, (calls.get(mi.model) ?? 0) + 1);
+        const named = [...calls].map(([model, count]) => (count > 1 ? `${model} ×${count}` : model));
+        const pills =
+          named.length <= 2
+            ? named.map((label) => ({ label, tip: label }))
+            : [...named.slice(0, 2).map((label) => ({ label, tip: label })), { label: `+${named.length - 2}`, tip: named.slice(2).join(", ") }];
+        const expanded = Boolean(options.expandedParallelModels);
+        const visibleRows = expanded ? Math.min(running.length, 4) : 0;
+        const memberRow = 22;
+        const listPad = expanded ? 8 : 0;
+        return {
+          tone: "model",
+          variant: "model",
+          title: `${running.length} model calls`,
+          state: "running",
+          pills,
+          active: activeNodeId === id || running.some((mi) => activeNodeId === modelInteractionNodeId(mi.id)),
+          size: "large",
+          summaryCounts: { models: running.length, tools: 0, subagents: 0 },
+          parallelExpanded: expanded,
+          parallelMembers: running.map((mi, index) => ({
+            id: mi.id,
+            model: mi.model,
+            number: numbers[index] ?? null,
+            state: mi.state,
+            thinking: mi.reasoningState === "running"
+          })),
+          /* Header + optional member list; capped so a 10-wide fan-out stays a card, not a column. */
+          nodeHeight: 86 + listPad + visibleRows * memberRow
         };
       }
       if (isModelInteractionNodeId(id)) {
@@ -4001,7 +4105,10 @@ function composeStatus(statuses: AgentGraph["status"][]): AgentGraph["status"] {
   return "idle";
 }
 
-type TreeGraphOptions = Pick<AgentGraphOptions, "focus" | "linger" | "reducedMotion"> & {
+type TreeGraphOptions = Pick<
+  AgentGraphOptions,
+  "focus" | "linger" | "reducedMotion" | "expandedParallelModels"
+> & {
   /** Drill into one workflow in the tree as the top-level stage (breadcrumbs). */
   scopeWorkflowId?: string | null;
   /** Render settled child subagents as compact one-level cards while auto-expanding active ones. */
@@ -4063,7 +4170,8 @@ function agentGraphOptions(
     agentInterface: agent.agentInterface,
     focus: options.focus,
     linger: options.linger,
-    reducedMotion: options.reducedMotion
+    reducedMotion: options.reducedMotion,
+    expandedParallelModels: options.expandedParallelModels
   };
 }
 

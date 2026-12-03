@@ -37,3 +37,6 @@ pyrightconfig.json
 /bazel-*
 user.bazelrc
 .venv-bazel
+
+# Local SSE captures for ?mock=skillsync (see typescript/apps/ui/AGENTS.md)
+typescript/apps/ui/public/fixtures/

@@ -528,6 +528,8 @@ export class AgentRunController {
   graphScopeWorkflowId = $state<string | null>(null);
   graphExpandedSubagents = $state<Record<string, boolean>>({});
   #graphExpandedSubagentsMap = $derived(new Map(Object.entries(this.graphExpandedSubagents)));
+  /** Whether the folded parallel-running model card lists its members open. */
+  graphExpandedParallelModels = $state(false);
   effectiveGraphScopeWorkflowId = $derived.by(() => {
     const id = this.graphScopeWorkflowId;
     if (!id) return null;
@@ -572,7 +574,8 @@ export class AgentRunController {
       reducedMotion: prefersReducedMotion.current,
       scopeWorkflowId: this.effectiveGraphScopeWorkflowId,
       compactSubagents: true,
-      expandedSubagents: this.#graphExpandedSubagentsMap
+      expandedSubagents: this.#graphExpandedSubagentsMap,
+      expandedParallelModels: this.graphExpandedParallelModels
     })
   );
   messageTargets = $derived(this.#messageTargets());
@@ -2808,6 +2811,7 @@ export class AgentRunController {
   setGraphFocus(focus: boolean): void {
     this.graphFocus = focus;
     this.graphExpandedSubagents = {};
+    this.graphExpandedParallelModels = false;
     writeOperatorPrefs({ graphFocus: focus });
   }
 
@@ -2829,6 +2833,10 @@ export class AgentRunController {
       ...this.graphExpandedSubagents,
       [workflowId]: expanded
     };
+  }
+
+  toggleParallelModelsExpanded(expanded: boolean): void {
+    this.graphExpandedParallelModels = expanded;
   }
 
   setPlaybackSpeed(speed: PlaybackSpeed): void {

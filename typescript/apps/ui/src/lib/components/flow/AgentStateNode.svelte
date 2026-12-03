@@ -11,6 +11,10 @@
   export const [getNodeLogViewer, setNodeLogViewer, hasNodeLogViewer] =
     createContext<(nodeId: string) => void>();
 
+  /** Open or close the folded parallel-running model list (like Subagent activity expand). */
+  export const [getParallelModelsToggler, setParallelModelsToggler, hasParallelModelsToggler] =
+    createContext<(expanded: boolean) => void>();
+
   /**
    * Which chip a card wears, read off the words already on it.
    *
@@ -112,10 +116,22 @@
 
   const openNode = hasNodeOpener() ? getNodeOpener() : null;
   const viewInLogs = hasNodeLogViewer() ? getNodeLogViewer() : null;
+  const toggleParallelModels = hasParallelModelsToggler() ? getParallelModelsToggler() : null;
 
   let resultBody = $state<HTMLElement | null>(null);
   let thoughtOpenOverride = $state<boolean | null>(null);
   const thoughtOpen = $derived(thoughtOpenOverride ?? Boolean(data.thought?.streaming));
+  const parallelMembers = $derived(data.parallelMembers ?? []);
+  const isParallel = $derived(parallelMembers.length > 0);
+  const parallelExpanded = $derived(Boolean(data.parallelExpanded));
+  /* Cap the open list so a wide fan-out stays a card; the inspector has every call. */
+  const parallelVisibleCap = 4;
+  const parallelVisible = $derived(
+    parallelExpanded ? parallelMembers.slice(0, parallelVisibleCap) : []
+  );
+  const parallelOverflow = $derived(
+    parallelExpanded ? Math.max(0, parallelMembers.length - parallelVisibleCap) : 0
+  );
   const metricsWithIcons = $derived(
     data.metrics?.map((metric) => {
       if (metric.icon) return metric;
@@ -214,7 +230,8 @@
       Boolean(data.pills?.length) ||
       hasResult ||
       metricsWithIcons.length > 0 ||
-      Boolean(data.thought)
+      Boolean(data.thought) ||
+      (isParallel && parallelExpanded)
   );
   /* Same vocabulary kindFromState reads. Only the node the cursor is on tails
      its text, so a scrub never drags a card the reader is not looking at. */
@@ -229,7 +246,8 @@
       statusKind !== "blocked" &&
       statusKind !== "approval"
   );
-  const showModelMark = $derived(data.variant === "model" && showKindIcon);
+  /* Parallel fold keeps Cpu even while running — the group mark, like Bot on Subagent activity. */
+  const showModelMark = $derived((data.variant === "model" && showKindIcon) || isParallel);
   const showToolMark = $derived(data.variant === "tool" && showKindIcon);
   const showSubagentMark = $derived(data.variant === "subagent" && showKindIcon);
   const streaming = $derived(data.active === true && running);
@@ -305,7 +323,30 @@
       {/if}
       <span class="title" dir="auto">{data.title}</span>
     </span>
-    <StatusChip label={data.state} kind={statusKind} plain />
+    <span class="head-end">
+      <StatusChip label={data.state} kind={statusKind} plain />
+      {#if isParallel && toggleParallelModels}
+        <!-- Pane-header chrome (`head-button`), not IconButton: a bordered 28px
+             control overfills this 32px band and fights the status word. -->
+        <button
+          type="button"
+          class="head-button nodrag nopan"
+          aria-expanded={parallelExpanded}
+          aria-label={parallelExpanded ? `Collapse ${data.title}` : `Expand ${data.title}`}
+          data-tip={parallelExpanded ? "Collapse model calls" : "Expand model calls"}
+          onclick={(event) => {
+            event.stopPropagation();
+            toggleParallelModels(!parallelExpanded);
+          }}
+        >
+          {#if parallelExpanded}
+            <ChevronDown size={13} aria-hidden="true" />
+          {:else}
+            <ChevronRight size={13} aria-hidden="true" />
+          {/if}
+        </button>
+      {/if}
+    </span>
   </div>
   {#snippet cardActions()}
     <!-- On hover and keyboard focus, over the foot of the body (or the top-right band
@@ -392,6 +433,25 @@
       {/if}
       {#if metricsWithIcons.length}
         <MetricStrip metrics={metricsWithIcons} dense bare />
+      {/if}
+      {#if parallelVisible.length}
+        <ul class="parallel-members" aria-label="Running model calls">
+          {#each parallelVisible as member (member.id)}
+            <li class="parallel-member">
+              <StateGlyph
+                kind={member.thinking ? "reasoning" : "thinking"}
+                running={true}
+              />
+              <span class="parallel-model" dir="auto">{member.model}</span>
+              {#if member.number != null}
+                <span class="parallel-num">#{member.number}</span>
+              {/if}
+            </li>
+          {/each}
+          {#if parallelOverflow > 0}
+            <li class="parallel-more">+{parallelOverflow} more</li>
+          {/if}
+        </ul>
       {/if}
       {#if data.thought}
         <div class="thought-disclosure nodrag nopan">
@@ -490,6 +550,13 @@
   .head :global(.chip) {
     flex: 0 0 auto;
     max-width: 128px;
+  }
+
+  .head-end {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-xs);
   }
 
   .title-wrap {
@@ -613,6 +680,53 @@
     display: flex;
     gap: var(--gap-xs);
     overflow: hidden;
+  }
+
+  .parallel-members {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .parallel-member {
+    min-width: 0;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    gap: var(--gap-sm);
+    color: var(--color-content-secondary);
+    font-size: var(--font-sm);
+  }
+
+  .parallel-model {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .parallel-num {
+    flex: 0 0 auto;
+    color: var(--color-content-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .parallel-more {
+    height: 20px;
+    display: flex;
+    align-items: center;
+    color: var(--color-content-tertiary);
+    font-size: var(--font-sm);
+    padding-left: calc(13px + var(--gap-sm));
+  }
+
+  .head-end :global(.head-button) {
+    flex: none;
   }
 
   .kinds > .kind {

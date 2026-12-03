@@ -18,6 +18,7 @@ describe("the mock fixture catalog", () => {
       assert.ok(entry.group.trim(), `${entry.name} has no group`);
     }
     assert.ok(names.includes("demo") && names.includes("sessions200") && names.includes("codemode"), "reply and scale fixtures both");
+    assert.ok(names.includes("skillsync"), "skill-sync capture fixture");
   });
 
   it("keeps each group's fixtures together, as a menu draws one heading per run", () => {

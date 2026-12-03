@@ -11,6 +11,7 @@ js_library(
         ":AgentStateNode",
         ":AgentWorkflowNode",
         ":AutoFitView",
+        ":FitGraphButton",
         ":StateFlowEmpty",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
@@ -75,6 +76,18 @@ js_library(
     srcs = ["AutoFitView.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        "//typescript/apps/ui:node_modules/@xyflow/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+    ],
+)
+
+js_library(
+    name = "FitGraphButton",
+    srcs = ["FitGraphButton.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":AutoFitView",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
         "//typescript/apps/ui:node_modules/svelte",
     ],

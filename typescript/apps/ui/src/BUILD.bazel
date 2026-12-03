@@ -109,7 +109,9 @@ js_library(
         "//typescript/apps/ui/src/lib/components/primitives:tipFocus",
         "//typescript/apps/ui/src/lib/mock:catalog",
         "//typescript/apps/ui/src/lib/mock:jsonReplyScenarios",
+        "//typescript/apps/ui/src/lib/mock:parseSseTranscript",
         "//typescript/apps/ui/src/lib/mock:scaleScenarios",
+        "//typescript/apps/ui/src/lib/mock:skillSyncScenario",
         "//typescript/apps/ui/src/lib/state:agentRunStorage",
     ],
 )

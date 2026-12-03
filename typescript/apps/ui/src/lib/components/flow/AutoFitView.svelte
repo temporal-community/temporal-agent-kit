@@ -1,5 +1,4 @@
 <script lang="ts" module>
-  import { getViewportForBounds } from "@xyflow/svelte";
   import type { FitViewOptions, Node, Viewport } from "@xyflow/svelte";
 
   export function nextFrame(): Promise<void> {
@@ -40,6 +39,9 @@
    * nothing from the DOM. xyflow's own fitView waits until it has measured every
    * node, which is a frame after they mount at best, and never while a stream
    * keeps handing it new ones. Null until the pane has a size.
+   *
+   * Tall graphs (filter-off tool stacks) frame to width and pin to the top: fitting
+   * height as well would zoom to a hairline. Short graphs still fit both axes.
    */
   export function knownFitViewport(
     nodes: readonly Node[],
@@ -58,20 +60,37 @@
       maxX = Math.max(maxX, node.position.x + (node.width ?? 0));
       maxY = Math.max(maxY, node.position.y + (node.height ?? 0));
     }
-    return getViewportForBounds(
-      { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
-      width,
-      height,
-      options.minZoom ?? 0.5,
-      options.maxZoom ?? 2,
-      options.padding ?? 0.1
-    );
+    const boundsW = Math.max(maxX - minX, 1);
+    const boundsH = Math.max(maxY - minY, 1);
+    const minZoom = options.minZoom ?? 0.5;
+    const maxZoom = options.maxZoom ?? 2;
+    const padding = typeof options.padding === "number" ? options.padding : 0.1;
+    const pad = Math.min(width, height) * padding;
+    const zoomX = (width - 2 * pad) / boundsW;
+    const zoomY = (height - 2 * pad) / boundsH;
+    /* Prefer width. Only take height into account when the graph is short enough to
+       show end-to-end above the floor — otherwise a skill-sync tool stack becomes a line. */
+    let zoom = Math.min(zoomX, maxZoom);
+    if (boundsH * Math.min(zoomX, maxZoom) <= height - 2 * pad) {
+      zoom = Math.min(zoomX, zoomY, maxZoom);
+    }
+    zoom = Math.min(maxZoom, Math.max(minZoom, zoom));
+
+    const contentW = boundsW * zoom;
+    const contentH = boundsH * zoom;
+    const x = -minX * zoom + (width - contentW) / 2;
+    const y =
+      contentH > height - 2 * pad
+        ? -minY * zoom + pad
+        : -minY * zoom + (height - contentH) / 2;
+    return { x, y, zoom };
   }
 </script>
 
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { useStore, useSvelteFlow } from "@xyflow/svelte";
+  import type { FitViewOptions, Node } from "@xyflow/svelte";
 
   interface Props {
     signature: string;

@@ -29,9 +29,15 @@
   import { readOperatorPrefs, writeOperatorPrefs } from "$lib/state/agentRunStorage";
   import { keepUnchanged, lerpNodes, nodesMovedInPlace } from "$lib/state/nodeTween";
   import AgentLaneNode from "./AgentLaneNode.svelte";
-  import AgentStateNode, { kindFromState, setNodeLogViewer, setNodeOpener } from "./AgentStateNode.svelte";
+  import AgentStateNode, {
+    kindFromState,
+    setNodeLogViewer,
+    setNodeOpener,
+    setParallelModelsToggler
+  } from "./AgentStateNode.svelte";
   import AgentWorkflowNode, { setWorkflowDriller } from "./AgentWorkflowNode.svelte";
   import AutoFitView from "./AutoFitView.svelte";
+  import FitGraphButton from "./FitGraphButton.svelte";
   import StateFlowEmpty from "./StateFlowEmpty.svelte";
 
   /* Asked per rearrangement rather than cached, so the setting takes effect
@@ -71,6 +77,8 @@
     onScopeChange?: (workflowId: string | null) => void;
     /** Toggle a child subagent's inline expanded/collapsed state. */
     onToggleSubagentExpanded?: (workflowId: string, expanded: boolean) => void;
+    /** Open or close the folded parallel-running model calls card. */
+    onToggleParallelModelsExpanded?: (expanded: boolean) => void;
   }
 
   let {
@@ -85,7 +93,8 @@
     accepts = [],
     breadcrumbs = [],
     onScopeChange,
-    onToggleSubagentExpanded
+    onToggleSubagentExpanded,
+    onToggleParallelModelsExpanded
   }: Props = $props();
   let nodes = $state.raw<Node<AgentNodeData>[]>([]);
   let edges = $state.raw<Edge[]>([]);
@@ -102,6 +111,7 @@
   /* Long enough to be followed across the pane, short enough that a reader
      toggling the view twice is not waiting on the first one. */
   const tweenMs = 260;
+  /* Manual zoom can still pull out for an overview of a huge filter-off graph. */
   const minZoom = 0.04;
   const maxZoom = 2.5;
   /* Auto-fit frames the graph but never magnifies it. A fit that runs while the
@@ -109,8 +119,11 @@
      the pane with it lands at maxZoom — so every page load opened at 2.5x and then
      swept back out to the real framing. Capping the fit at 1:1 means that early
      framing is somewhere the graph can sit, not a place to escape from. Manual
-     zoom is unaffected and still reaches maxZoom. */
-  const fitViewOptions = { padding: 0.16, minZoom, maxZoom: 1 };
+     zoom is unaffected and still reaches maxZoom.
+     The fit floor stays above the canvas minZoom: wrapping hundreds of settled tools
+     into a tall grid and then fitting to 0.04× made every card a hairline again. */
+  const fitMinZoom = 0.28;
+  const fitViewOptions = { padding: 0.16, minZoom: fitMinZoom, maxZoom: 1 };
   const nodeTypes: NodeTypes = {
     agentState: AgentStateNode,
     agentWorkflow: AgentWorkflowNode,
@@ -269,6 +282,10 @@
     currentScope: () => currentScopeWorkflowId
   });
 
+  setParallelModelsToggler((expanded) => {
+    onToggleParallelModelsExpanded?.(expanded);
+  });
+
   setNodeOpener((nodeId) => {
     const node = nodes.find((item) => item.id === nodeId);
     if (node) handleNodeClick(node);
@@ -371,7 +388,10 @@
          The tool switch takes its place rather than sitting in a bar of its own,
          because "show me less of this graph" and "show me this graph smaller"
          are the same question and belong in the same corner. -->
-    <Controls {fitViewOptions} showLock={false}>
+    <!-- showFitView off: xyflow's fit centers a tall filter-off stack into a hairline.
+         FitGraphButton uses the same width-fit / top-pin framing as AutoFitView. -->
+    <Controls {fitViewOptions} showLock={false} showFitView={false}>
+      <FitGraphButton graphNodes={graph.nodes} {fitViewOptions} />
       <ControlButton
         class="graph-focus-toggle"
         aria-label="Hide finished tool calls"

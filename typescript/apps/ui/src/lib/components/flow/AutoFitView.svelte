@@ -90,7 +90,6 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { useStore, useSvelteFlow } from "@xyflow/svelte";
-  import type { FitViewOptions, Node } from "@xyflow/svelte";
 
   interface Props {
     signature: string;

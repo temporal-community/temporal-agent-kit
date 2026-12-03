@@ -144,12 +144,21 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
 
 
 @pytest.mark.parametrize(
-    ("pass_fail", "activity_result", "reply_words", "verdict", "error_kind", "reasoning"),
+    (
+        "pass_fail",
+        "activity_result",
+        "reply_words",
+        "brevity_verdict",
+        "verdict",
+        "error_kind",
+        "reasoning",
+    ),
     [
         pytest.param(
             True,
             EvaluatorResult(status="completed", value=1),
             3,
+            PassFail.PASS,
             "incomplete",
             "execution",
             "InvalidEvaluatorResult: pass_fail=True requires a verdict",
@@ -159,6 +168,7 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
             False,
             EvaluatorResult(status="completed", verdict=PassFail.FAIL),
             3,
+            None,
             "unscored",
             "execution",
             "InvalidEvaluatorResult: a verdict requires pass_fail=True",
@@ -168,6 +178,7 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
             True,
             None,
             3,
+            PassFail.PASS,
             "incomplete",
             "reported",
             "Could not score in the Activity.",
@@ -177,6 +188,7 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
             True,
             None,
             41,
+            PassFail.FAIL,
             "fail",
             "reported",
             "Could not score in the Activity.",
@@ -188,6 +200,7 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
                 status="error", error_kind="reported", reasoning="Judge unavailable."
             ),
             3,
+            PassFail.PASS,
             "incomplete",
             "reported",
             "Judge unavailable.",
@@ -196,7 +209,7 @@ def test_evaluator_result_string_pass_value_does_not_set_verdict():
     ],
 )
 async def test_suite_handles_activity_results_using_evaluator_declarations(
-    pass_fail, activity_result, reply_words, verdict, error_kind, reasoning
+    pass_fail, activity_result, reply_words, brevity_verdict, verdict, error_kind, reasoning
 ):
     suite, check = (
         (BrevityAndErrorEvals, reported_activity_error)
@@ -259,6 +272,8 @@ async def test_suite_handles_activity_results_using_evaluator_declarations(
     assert result.results[check.__name__] == EvaluatorResult(
         status="error", pass_fail=pass_fail, error_kind=error_kind, reasoning=reasoning
     )
+    if brevity_verdict is not None:
+        assert result.results["reply_is_brief"].verdict is brevity_verdict
 
 
 def test_suite_validates_evaluators_at_definition_time():

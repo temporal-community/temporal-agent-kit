@@ -651,10 +651,12 @@ class MessageSender(BaseModel):
     or any name a caller chooses), since a bare id means nothing without it. The ids are that
     platform's own, not display names.
 
-    ``user_id`` is set only when a person sent the message, so it is always a person's
-    account. ``bot_id`` is set when a bot or app sent it, and ``user_id`` is then left unset
-    even if the platform also gives the bot a user account, so a bot is never mistaken for a
-    person. Both are optional; a sender with neither says only which platform it came from.
+    ``user_id`` is always a person, never a bot's own account, even when the platform gives
+    the bot one. ``bot_id`` is set when a bot or app sent the message. Together they mean
+    the bot sent it on behalf of that person: the person is the bot's claim, which the
+    platform does not verify, so trust it only as far as you trust the bot. All optional:
+    a person alone sets ``user_id``, a bot acting for no one sets only ``bot_id``, and a
+    sender with neither says only which platform it came from.
 
     Agent Kit does not authenticate it: it is exactly as trustworthy as whoever may send
     ``send_agent_message`` to the agent's workflow. A connector that verifies the platform's

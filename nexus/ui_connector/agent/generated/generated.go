@@ -1025,8 +1025,9 @@ func (m CloseSessionOutput) MarshalJSON() ([]byte, error) {
 type MessageSender struct {
 	// Platform The system the IDs belong to, e.g. slack, teams, linear
 	Platform string `json:"platform"`
-	// UserID The person who sent the message. Set only for a person: unset when a bot sent
-	// it, even if the bot has a user account
+	// UserID A person: the one who sent the message, or, with botId, the one the bot says
+	// it sent the message for. Never a bot's own account. With botId, the platform
+	// verifies only the bot, so this is the bot's claim
 	UserID *string `json:"userId,omitempty"`
 	// BotID The bot or app that sent the message, when one did
 	BotID *string `json:"botId,omitempty"`

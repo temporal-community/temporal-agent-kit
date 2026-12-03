@@ -21,8 +21,9 @@ type Request struct {
 type Sender struct {
 	// Platform names the system the IDs belong to: "slack", "linear", ...
 	Platform string `json:"platform"`
-	// UserID is the person who sent the request. Set it only for a person: leave it
-	// empty when a bot sent the request, even if the bot has a user account.
+	// UserID is always a person, never a bot's own user account. Without BotID, it is the
+	// person who sent the request. With BotID, it is the person the bot says it acts for:
+	// the platform verifies only the bot, so this is the bot's claim.
 	UserID string `json:"userId,omitempty"`
 	// BotID is the bot or app that sent the request, when one did.
 	BotID string `json:"botId,omitempty"`

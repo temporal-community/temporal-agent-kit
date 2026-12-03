@@ -1238,8 +1238,9 @@ class MessageSender:
     """The system the IDs belong to, e.g. slack, teams, linear"""
 
     user_id: str | None = None
-    """The person who sent the message. Set only for a person: unset when a bot sent it,
-    even if the bot has a user account
+    """A person: the one who sent the message, or, with botId, the one the bot says it
+    sent the message for. Never a bot's own account. With botId, the platform verifies
+    only the bot, so this is the bot's claim
     """
 
     bot_id: str | None = None

@@ -169,15 +169,33 @@ func expectInput(tc *mocks.Client, wfID string) *router.Input {
 	return &got
 }
 
-// A user's message carries the user as its sender. An allowed bot's carries only the
-// bot's ID: the event also names the bot's user, which must not pass for a person.
+// A user's message carries the user as its sender. An allowed bot's carries the bot's ID,
+// and the person it names in on_behalf_of metadata: never the bot's own user account,
+// which the event also names, so a user ID is only ever a person.
 func TestHandleEventsSetsTheSenderToTheUserOrTheBot(t *testing.T) {
+	onBehalfOf := func(userID string) string {
+		return `,"metadata":{"event_type":"on_behalf_of","event_payload":{"user_id":"` + userID + `"}}`
+	}
 	cases := map[string]struct {
-		botID string
-		want  *protocol.Sender
+		botID    string
+		metadata string
+		want     *protocol.Sender
 	}{
-		"user":        {"", &protocol.Sender{Platform: "slack", UserID: "U1"}},
-		"allowed bot": {"HCBOT1", &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
+		"user":        {"", "", &protocol.Sender{Platform: "slack", UserID: "U1"}},
+		"allowed bot": {"HCBOT1", "", &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
+		"allowed bot on behalf of a user": {
+			"HCBOT1", onBehalfOf("U7"), &protocol.Sender{Platform: "slack", UserID: "U7", BotID: "HCBOT1"},
+		},
+		"allowed bot naming its own user": {"HCBOT1", onBehalfOf("U1"), &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
+		"allowed bot with other metadata": {
+			"HCBOT1", `,"metadata":{"event_type":"task_created","event_payload":{"user_id":"U7"}}`,
+			&protocol.Sender{Platform: "slack", BotID: "HCBOT1"},
+		},
+		"allowed bot with a non-string user": {
+			"HCBOT1", `,"metadata":{"event_type":"on_behalf_of","event_payload":{"user_id":7}}`,
+			&protocol.Sender{Platform: "slack", BotID: "HCBOT1"},
+		},
+		"user with on_behalf_of metadata": {"", onBehalfOf("U7"), &protocol.Sender{Platform: "slack", UserID: "U1"}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -187,7 +205,7 @@ func TestHandleEventsSetsTheSenderToTheUserOrTheBot(t *testing.T) {
 
 			postEvent(t, server, `{
 				"type":"event_callback",
-				"event":{"type":"message","channel":"C1","user":"U1","bot_id":"`+c.botID+`","ts":"100.000","text":"<@BOT123> hi"}
+				"event":{"type":"message","channel":"C1","user":"U1","bot_id":"`+c.botID+`","ts":"100.000","text":"<@BOT123> hi"`+c.metadata+`}
 			}`)
 
 			assert.Equal(t, c.want, got.Request.Sender)

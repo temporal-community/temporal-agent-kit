@@ -23,9 +23,8 @@ as `.activity`. Calling the decorated evaluator from Workflow code schedules tha
 Set `pass_fail=True` on either decorator to include the evaluator in the suite verdict.
 When the evaluator completes, return its own `verdict` as `PassFail.PASS` or
 `PassFail.FAIL`. Import `PassFail` from `temporal_agent_kit.evals`. Include the
-measured `value` when there is one, and use `details` for supporting data such as the threshold.
+measured `value` when there is one, and use `details` for supporting data such as a threshold that `value` was measured against to determine the `verdict`.
 The Kit records `pass_fail=True` on the result even when the evaluator skips or errors.
-Evaluators that provide supporting data can return a numeric or string `value` alone.
 
 The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
 `model_call_count` to count the calls the source agent started.
@@ -58,7 +57,6 @@ one worker, pass their combined evaluator lists to the plugin.
 After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
 returned when the agent accepted the message. Run the suite with a Kit-configured client
 on the task queue where you registered it. A turn with one model call prints `1.0`.
-Try an ordinary greeting, then a request that uses a tool, and compare the counts.
 
 ```python
 from uuid import uuid4
@@ -81,10 +79,9 @@ driver selection to the trajectory and scores. Payloads below the threshold stay
 in Workflow history. For offloaded payloads, history contains a native claim check and
 the SDK retrieves the data.
 
-### Add a pass/fail evaluator for reply relevance
+### Add a pass/fail evaluator
 
-This evaluator judges whether the source agent's reply addresses a self-contained text request.
-It skips turns without a usable request and reply pair or with several accepted messages.
+The following example evaluator judges whether the source agent's reply addresses the user's request.
 Install the OpenAI Python SDK in the worker environment. Set `OPENAI_API_KEY` and
 choose a model that supports structured outputs with `OPENAI_MODEL`.
 
@@ -138,10 +135,9 @@ Give a short reason grounded in the request and reply.
     )
 ```
 
-Place `reply_relevance` above `ModelCallEvals` and set the suite's `evaluators` to
+Set the suite's `evaluators` to
 `(count_model_calls, reply_relevance)`. Run the suite as before. Read the judge's result
 in `result.results["reply_relevance"]` and the suite's verdict in `result.verdict`.
-Model-call count remains available in the results as supporting data.
 
 ### Evaluator contract
 

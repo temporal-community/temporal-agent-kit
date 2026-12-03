@@ -153,6 +153,16 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     ends = [e for e in published if isinstance(e, ModelInteractionEnded)]
     assert len(starts) == 1 and len(ends) == 1
 
+    model_events = (
+        ModelInteractionStarted,
+        ModelInteractionEnded,
+        ReplyDelta,
+        ThoughtSummaryDelta,
+        ToolRequested,
+    )
+    ids = {e.model_interaction_id for e in published if isinstance(e, model_events)}
+    assert ids == {starts[0].model_interaction_id} and starts[0].model_interaction_id
+
     # Reply text streamed through verbatim, in order: the TextPart's initial content on its
     # PartStart, then each TextPartDelta fragment.
     replies = [e for e in published if isinstance(e, ReplyDelta)]

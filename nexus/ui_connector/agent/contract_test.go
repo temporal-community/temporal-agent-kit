@@ -17,7 +17,9 @@ import (
 var connectorFixtureSpecs = map[string]any{
 	"stream_item_reply_delta": map[string]any{
 		"turn_id": "turn-abc-123", "turn_number": 1, "timestamp": 1700000000.0,
-		"event": map[string]any{"type": "reply_delta", "text": "hello world"},
+		"event": map[string]any{
+			"type": "reply_delta", "model_interaction_id": "mi-1", "text": "hello world",
+		},
 	},
 	"stream_item_tool_start": map[string]any{
 		"turn_id": "turn-abc-123", "turn_number": 1, "timestamp": 1700000000.5,

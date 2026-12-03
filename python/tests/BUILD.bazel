@@ -402,6 +402,36 @@ agent_kit_pytest_test(
 )
 
 agent_kit_pytest_test(
+    name = "test_agent_events",
+    srcs = ["test_agent_events.py"],
+    imports = [".."],
+    deps = [
+        ":conftest",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//pytest",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_trajectory_activities",
+    srcs = ["test_trajectory_activities.py"],
+    imports = [".."],
+    deps = [
+        ":conftest",
+        "//python/temporal_agent_kit:agent_client",
+        "//python/temporal_agent_kit:subagent_activities",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:trajectory_activities",
+        "//python/tests/conformance:script",
+        "//python/tests/conformance:scripted_agent",
+        "@pypi//pytest",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_pytest_test(
     name = "test_initial_message",
     srcs = ["test_initial_message.py"],
     imports = [".."],

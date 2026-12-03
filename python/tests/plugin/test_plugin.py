@@ -23,11 +23,14 @@ from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
+from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_STORAGE,
     local_payload_storage,
 )
+
 
 @agent.activity_tool_defn(
     activity_config=ActivityConfig(start_to_close_timeout=timedelta(seconds=5)),
@@ -180,6 +183,55 @@ async def test_worker_gets_every_harness_activity_from_the_plugin():
             "durable_tool",
             RUN_SUBAGENT_TURN_ACTIVITY,
         }
+
+
+async def test_worker_with_only_inline_evaluators_registers_capture():
+    @agent.evaluator_defn
+    async def inline_check(evaluation: EvaluatorInput) -> EvaluatorResult:
+        return EvaluatorResult(status="completed", value=0)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        worker = Worker(
+            env.client,
+            task_queue="plugin-test",
+            workflows=[_StubWorkflow],
+            plugins=[AgentKitPlugin(evaluators=[inline_check])],
+        )
+        assert _registered_activity_names(worker) == {
+            CAPTURE_TRAJECTORY_ACTIVITY,
+            RUN_SUBAGENT_TURN_ACTIVITY,
+        }
+
+
+@pytest.mark.parametrize(
+    ("name", "hand_registered_tool"),
+    [
+        ("durable_tool", False),
+        ("durable_tool", True),
+        (CAPTURE_TRAJECTORY_ACTIVITY, False),
+    ],
+    ids=["plugin-tool", "hand-registered-tool", "trajectory-capture"],
+)
+async def test_worker_rejects_conflicting_evaluator_activity_names(name, hand_registered_tool):
+    @agent.activity_evaluator_defn(name=name)
+    async def check(evaluation: EvaluatorInput) -> EvaluatorResult:
+        return EvaluatorResult(status="completed", value=0)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        with pytest.raises(ValueError, match="duplicate Activity name") as exc:
+            Worker(
+                env.client,
+                task_queue="plugin-test",
+                workflows=[_StubWorkflow],
+                activities=[agent.tool_activity(durable_tool)] if hand_registered_tool else [],
+                plugins=[
+                    AgentKitPlugin(
+                        tools=[] if hand_registered_tool else [durable_tool],
+                        evaluators=[check],
+                    )
+                ],
+            )
+        assert str(exc.value) == f"duplicate Activity name {name!r} in AgentKitPlugin"
 
 
 async def test_hand_registered_harness_activities_are_not_duplicated():

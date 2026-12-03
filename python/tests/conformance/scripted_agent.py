@@ -32,13 +32,14 @@ from tests.conformance.script import (
     RaiseStep,
     Script,
     ScriptReply,
+    StandaloneToolCallStep,
     StateDeleteStep,
     StateSetStep,
     SteerStep,
     SubagentSendStep,
     SubagentStartStep,
     SubagentStopStep,
-    ToolStep,
+    ToolCall,
 )
 
 SCRIPTED_AGENT = "ScriptedAgent"
@@ -148,26 +149,42 @@ class ScriptedAgent:
         """Play the script; joins an open turn."""
         return await self._play(script)
 
+    async def _run_tool(self, call: ToolCall | StandaloneToolCallStep) -> None:
+        try:
+            await self._runner.run_tool(call.id, TOOLS[call.name], **call.args)
+        except Exception:  # noqa: BLE001 — a failed call is the model's next input
+            pass
+
     async def _play(self, script: Script) -> ScriptReply:
         reply: list[str] = []
         for step in script.steps:
             match step:
                 case ModelStep():
-                    self._runner.publish(ModelInteractionStarted(model=step.model))
-                    for chunk in step.reply:
-                        self._runner.publish(ReplyDelta(text=chunk))
-                    reply.extend(step.reply)
-                    self._runner.publish(ModelInteractionEnded(model=step.model, usage=step.usage))
-                case ToolStep():
                     self._runner.publish(
-                        ToolRequested(tool_id=step.id, tool_name=step.name, tool_input=step.args)
+                        ModelInteractionStarted(model_interaction_id=step.id, model=step.model)
                     )
-                    try:
-                        await self._runner.run_tool(step.id, TOOLS[step.name], **step.args)
-                    except Exception:  # noqa: BLE001 — a failed call is the model's next input
-                        pass
-                    # As an AI-SDK adapter does, for the result it hands the model.
-                    self._runner.claim_steering(tool_id=step.id)
+                    for chunk in step.reply:
+                        self._runner.publish(ReplyDelta(model_interaction_id=step.id, text=chunk))
+                    reply.extend(step.reply)
+                    for call in step.tool_calls:
+                        self._runner.publish(
+                            ToolRequested(
+                                model_interaction_id=step.id,
+                                tool_id=call.id,
+                                tool_name=call.name,
+                                tool_input=call.args,
+                            )
+                        )
+                    self._runner.publish(
+                        ModelInteractionEnded(
+                            model_interaction_id=step.id, model=step.model, usage=step.usage
+                        )
+                    )
+                    for call in step.tool_calls:
+                        await self._run_tool(call)
+                        self._runner.claim_steering(tool_id=call.id)
+                case StandaloneToolCallStep():
+                    await self._run_tool(step)
                 case SteerStep():
                     self._runner.steer(step.text)
                 case StateSetStep():

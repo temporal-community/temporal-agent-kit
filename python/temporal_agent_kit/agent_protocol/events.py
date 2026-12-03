@@ -3,8 +3,8 @@
 # over them, the AgentEvent transport envelope Agent Kit wraps them in, and the
 # ``turn_events`` topic they are published on.
 #
-# A producer constructs a StreamEvent payload (e.g. ``ReplyDelta(text=…)``) that
-# carries ONLY its ``type`` discriminator and semantic fields — never routing
+# A producer constructs a StreamEvent payload (e.g.
+# ``ReplyDelta(model_interaction_id=…, text=…)``) that carries ONLY its ``type`` discriminator and semantic fields — never routing
 # metadata. The publisher wraps it in an :class:`AgentEvent` envelope, stamping
 # ``turn_id`` / ``turn_number`` / ``message_id`` / ``timestamp`` — so those can only
 # ever be set by Agent Kit, never a caller. :data:`AgentStreamItem` is the
@@ -518,8 +518,14 @@ class TokenUsage(BaseModel):
     )
 
 
+class ModelInteractionEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
+    model_interaction_id: str = Field(
+        description="Identifier for this model interaction."
+    )
+
+
 class ModelInteractionStarted(
-    StreamEvent[Literal[AgentEventType.MODEL_INTERACTION_STARTED]]
+    ModelInteractionEvent[Literal[AgentEventType.MODEL_INTERACTION_STARTED]]
 ):
     """One streaming model call has begun — opening a span of MODEL work.
 
@@ -538,7 +544,7 @@ class ModelInteractionStarted(
 
 
 class ModelInteractionEnded(
-    StreamEvent[Literal[AgentEventType.MODEL_INTERACTION_ENDED]]
+    ModelInteractionEvent[Literal[AgentEventType.MODEL_INTERACTION_ENDED]]
 ):
     """One streaming model call has ended, closing a MODEL_INTERACTION_STARTED.
 
@@ -583,7 +589,10 @@ class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
     )
 
 
-class ToolRequested(ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]]):
+class ToolRequested(
+    ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]],
+    ModelInteractionEvent[Literal[AgentEventType.TOOL_REQUESTED]],
+):
     """The model has requested a tool call that has not begun executing yet.
 
     Precedes :class:`ToolStartEvent` in the tool lifecycle (requested → start →
@@ -981,7 +990,7 @@ class SubagentStreamUnavailable(StreamEvent[Literal[AgentEventType.SUBAGENT_STRE
     )
 
 
-class ReplyDelta(StreamEvent[Literal[AgentEventType.REPLY_DELTA]]):
+class ReplyDelta(ModelInteractionEvent[Literal[AgentEventType.REPLY_DELTA]]):
     """An incremental text chunk of the agent's reply."""
 
     type: Literal[AgentEventType.REPLY_DELTA] = AgentEventType.REPLY_DELTA
@@ -990,7 +999,7 @@ class ReplyDelta(StreamEvent[Literal[AgentEventType.REPLY_DELTA]]):
     )
 
 
-class ThoughtSummaryDelta(StreamEvent[Literal[AgentEventType.THOUGHT_SUMMARY]]):
+class ThoughtSummaryDelta(ModelInteractionEvent[Literal[AgentEventType.THOUGHT_SUMMARY]]):
     """A streamed thought-summary chunk from the model."""
 
     type: Literal[AgentEventType.THOUGHT_SUMMARY] = AgentEventType.THOUGHT_SUMMARY
@@ -1000,7 +1009,7 @@ class ThoughtSummaryDelta(StreamEvent[Literal[AgentEventType.THOUGHT_SUMMARY]]):
     )
 
 
-class TextAnnotationDelta(StreamEvent[Literal[AgentEventType.TEXT_ANNOTATION]]):
+class TextAnnotationDelta(ModelInteractionEvent[Literal[AgentEventType.TEXT_ANNOTATION]]):
     """A streamed annotation/citation delta interleaved with reply text."""
 
     type: Literal[AgentEventType.TEXT_ANNOTATION] = AgentEventType.TEXT_ANNOTATION

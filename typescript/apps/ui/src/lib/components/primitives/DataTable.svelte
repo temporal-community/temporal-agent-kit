@@ -759,8 +759,13 @@
     background: linear-gradient(to left, transparent, var(--actions-bg) var(--fade-width));
   }
 
-  /* A row's menu waits until the row is pointed at or reached, then stays while it is open. */
+  /* A row's menu waits until the row is pointed at or reached, then stays while it is open.
+     Centered on the row's first line: its 24px target is taller than the line, so the margins
+     give back the difference instead of pushing the icon below the text. */
   .row-more {
+    margin-block: calc((1lh - var(--icon-target)) / 2);
+    font: inherit;
+    line-height: inherit;
     opacity: 0;
     pointer-events: auto;
   }

@@ -285,6 +285,33 @@ The suite determines its verdict from the checks, in this order.
 - `pass` if at least one check passes and none fail or error.
 - `unscored` if every check skipped or the suite has no checks.
 
+## Run an agent experiment
+
+Register `AgentExperiment` and the selected eval suite on the same worker task queue.
+Use `AgentKitPlugin(evaluators=YourSuite.evaluators)` on that worker's client to register the
+experiment and eval activities. Import `AgentExperiment` and the experiment input types from
+`temporal_agent_kit.evals`. The agent can run on the same queue or on a separate queue.
+Start an experiment with
+`AgentExperimentInput`:
+
+- `agent` and `agent_task_queue` select the agent workflow type and task queue.
+- `eval_suite` names the suite workflow type used for all trials.
+- `cases` contains inline inputs with unique IDs, handler names, and structured payloads.
+- `variants` contains unique IDs and optional `start_data`. Each entry supplies the agent's
+  full initialization data. Omit `start_data` to use the agent's normal startup behavior.
+- `repetitions` defaults to one. The matrix can contain up to 100 trials.
+  `max_concurrency` defaults to four and accepts values from 1 to 20.
+  `trial_timeout_seconds` defaults to 300 and covers the agent turn and its evaluation.
+
+Each case, variant, and repetition starts a fresh agent execution and submits one handler
+message. The same eval suite scores all completed turns, including turns with a handler
+error. The workflow returns one row per trial in case, variant, and one-based repetition order.
+Each row includes the available execution and turn references, agent output, suite verdict,
+evaluator results, and errors. The workflow result is available subject to Temporal retention.
+
+Run the [calculator example](../../python/examples/agent_experiment/README.md) to see a
+complete eight-trial experiment without model credentials.
+
 ## Choose the events to inspect
 
 - `all` gives you the original envelopes with their agent, turn, message, and timestamp.

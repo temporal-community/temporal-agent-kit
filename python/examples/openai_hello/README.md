@@ -31,8 +31,8 @@ streaming activity, to the live turn stream the web UI consumes.
 The `OpenAIHelloEvals` suite lists the evaluators, and the worker registers the suite
 alongside the agent Workflow.
 The two judge Activities call the OpenAI Responses API directly for structured results.
-The context and brevity evaluators set `pass_fail=True` so they contribute to the suite
-verdict. The other evaluators report supporting data, such as token usage and request type.
+Only the context and brevity evaluators contribute to the suite verdict. The suite also
+reports token usage, request type, and tool-error count.
 The brevity evaluator also records the longest reply's word count and the configured limit
 alongside its own verdict.
 

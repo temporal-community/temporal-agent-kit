@@ -417,7 +417,9 @@ func queryHandlers(ctx workflow.Context, c workflow.NexusClient, sessionID strin
 
 // startHandler sends one message to a handler and returns the handle of its turn.
 // payload is the handler's input as a JSON object. sender, when set, goes to the agent
-// beside the payload, so the model never sees or chooses it.
+// beside the payload, so the model never sees or chooses it. An agent whose Nexus
+// adapter predates sender rejects it as an unknown field, so the agent must be
+// upgraded before this connector.
 func startHandler(ctx workflow.Context, c workflow.NexusClient, sessionID string, sender *protocol.Sender, msgType, payload string) (router.Start, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &members); err != nil {

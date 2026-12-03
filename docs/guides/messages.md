@@ -140,6 +140,10 @@ async def file_ticket(summary: str) -> str:
     ...
 ```
 
+An agent whose Nexus adapter predates `sender` rejects it as an unknown field, so
+upgrade the agent before a caller that sets it, such as the Slack or Linear
+connector. An upgraded agent accepts messages without it.
+
 `sender` is `None` when the caller did not set it. Agent Kit does not check it:
 it is as trustworthy as whoever may send messages to the agent's workflow. The
 context is available only in workflow code. An activity sees `None`, so pass

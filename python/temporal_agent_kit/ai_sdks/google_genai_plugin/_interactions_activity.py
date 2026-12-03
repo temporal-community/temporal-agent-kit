@@ -21,18 +21,30 @@ import json
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, TypeAlias
 
 from google.genai import Client as GeminiClient
 from google.genai._interactions import AsyncStream
 from google.genai._interactions.resources import AsyncInteractionsResource
 from google.genai._interactions.types import (
+    CodeExecutionCallStep,
+    CodeExecutionResultStep,
+    FileSearchCallStep,
+    FileSearchResultStep,
     FunctionCallStep,
+    GoogleMapsCallStep,
+    GoogleMapsResultStep,
+    GoogleSearchCallStep,
+    GoogleSearchResultStep,
     InteractionCompletedEvent,
     InteractionSSEEvent,
+    MCPServerToolCallStep,
+    MCPServerToolResultStep,
     StepDelta,
     StepStart,
     StepStop,
+    URLContextCallStep,
+    URLContextResultStep,
 )
 from google.genai._interactions.types.usage import Usage
 from google.genai._interactions.types.step_delta import (
@@ -178,6 +190,25 @@ def _to_token_usage(usage: Usage | None) -> TokenUsage | None:
         tool_use_tokens=usage.total_tool_use_tokens,
         total_tokens=usage.total_tokens,
     )
+
+
+_BuiltInToolCallStep: TypeAlias = (
+    CodeExecutionCallStep
+    | URLContextCallStep
+    | GoogleSearchCallStep
+    | FileSearchCallStep
+    | GoogleMapsCallStep
+    | MCPServerToolCallStep
+)
+
+_BuiltInToolResultStep: TypeAlias = (
+    CodeExecutionResultStep
+    | URLContextResultStep
+    | GoogleSearchResultStep
+    | FileSearchResultStep
+    | GoogleMapsResultStep
+    | MCPServerToolResultStep
+)
 
 
 @dataclass(frozen=True)
@@ -331,7 +362,7 @@ class _StreamEventPublisher:
                 # it; its full args may still arrive as DeltaArgumentsDelta, so we
                 # publish the consolidated tool_requested on this step's stop.
                 self._pending_tool_requests[event.index] = call
-            case step if step.type.endswith("_call"):
+            case step if isinstance(step, _BuiltInToolCallStep):
                 arguments = getattr(step, "arguments", None)
                 self._pending_tool_starts[event.index] = _PendingToolStart(
                     tool_id=getattr(step, "id"),
@@ -342,7 +373,7 @@ class _StreamEventPublisher:
                         else {}
                     ),
                 )
-            case step if step.type.endswith("_result") and step.type != "function_result":
+            case step if isinstance(step, _BuiltInToolResultStep):
                 self._pending_tool_ends[event.index] = _PendingToolEnd(
                     tool_id=getattr(step, "call_id"),
                     tool_name=step.type.removesuffix("_result"),

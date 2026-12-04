@@ -147,6 +147,91 @@ export interface SessionsPage {
   next_page_token: string | null;
 }
 
+/** One evaluator of a registered eval suite, as its decorator declares it. */
+export interface EvalSuiteEvaluator {
+  name: string;
+  pass_fail: boolean;
+}
+
+/** One eval suite, as `GET /api/eval-suites` lists it. */
+export interface EvalSuite {
+  key: string;
+  workflow_type: string;
+  task_queue: string;
+  label: string;
+  description: string;
+  evaluators: EvalSuiteEvaluator[];
+}
+
+export interface EvalSuitesResponse {
+  eval_suites: EvalSuite[];
+}
+
+/** One evaluator's outcome, as the Python Agent Kit's `EvaluatorResult` serializes. */
+export interface EvaluatorResult {
+  status: "completed" | "skipped" | "error";
+  value: number | string | null;
+  value_range: [number, number] | null;
+  reasoning: string | null;
+  error_kind: "reported" | "execution" | null;
+  /** Set only by an evaluator declared `pass_fail=True`, once the SDK reports verdicts. */
+  verdict?: "pass" | "fail" | null;
+  /** Structured evidence beside the value, once the SDK reports it. */
+  details?: Record<string, unknown> | null;
+  /** Whether the evaluator was declared `pass_fail=True`, once the SDK reports it. */
+  pass_fail?: boolean;
+}
+
+/** A suite run's return value, as `EvalSuiteResult` serializes. */
+export interface EvalSuiteResult {
+  schema_version: number;
+  source: { workflow_id: WorkflowId; run_id: string; turn_number: number };
+  results: Record<string, EvaluatorResult>;
+  /** "pass", "fail", "incomplete" or "unscored" once the SDK reports it; drawn as given. */
+  verdict?: string;
+}
+
+/** What `POST /api/evals` takes: a suite by key, on one turn of a session's current run. */
+export interface StartEvalRunRequest {
+  suite: string;
+  session_id: WorkflowId;
+  turn_number: number;
+}
+
+/** One eval, as `GET /api/evals` lists it and `POST /api/evals` returns it. */
+export interface EvalRunSummary {
+  workflow_id: WorkflowId;
+  run_id: string;
+  workflow_type: string;
+  /** The suite's key in the registry. */
+  suite: string;
+  created_at: UnixEpochSeconds;
+  closed_at: UnixEpochSeconds | null;
+  execution_status: string;
+  closed: boolean;
+  /** What it evaluates; null for a run the server did not start. */
+  session_id: WorkflowId | null;
+  turn_number: number | null;
+}
+
+export interface EvalRunsPage {
+  evals: EvalRunSummary[];
+  next_page_token: string | null;
+}
+
+/** Why a run failed before returning results: the suite's own error type and message. */
+export interface EvalRunFailure {
+  type: string;
+  message: string;
+}
+
+/** One run with its outcome, as `GET /api/evals/{id}` returns it: both null while it runs. */
+export interface EvalRunDetail {
+  run: EvalRunSummary;
+  result: EvalSuiteResult | null;
+  failure: EvalRunFailure | null;
+}
+
 export interface WorkflowExecutionState {
   workflow_id: WorkflowId;
   execution_status: string;

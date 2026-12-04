@@ -9,6 +9,7 @@ js_library(
     deps = [
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/api:httpClient",
         "//typescript/apps/ui/src/lib/components/agent:AgentChatPanel",
         "//typescript/apps/ui/src/lib/components/agent:AgentStatePanel",
         "//typescript/apps/ui/src/lib/components/agent:ApprovalDecisionPanel",
@@ -43,6 +44,11 @@ js_library(
         "//typescript/apps/ui/src/lib/state:quickSwitch",
         "//typescript/apps/ui/src/lib/state:replayHotkeys",
         "//typescript/apps/ui/src/lib/state:sessionHistory",
+        "//typescript/apps/ui/src/prototypes/evals:NewRunForm",
+        "//typescript/apps/ui/src/prototypes/evals:RunsPane",
+        "//typescript/apps/ui/src/prototypes/evals:ScoresPane",
+        "//typescript/apps/ui/src/prototypes/evals:SuitesPane",
+        "//typescript/apps/ui/src/prototypes/evals:evalRuns.svelte",
     ],
 )
 

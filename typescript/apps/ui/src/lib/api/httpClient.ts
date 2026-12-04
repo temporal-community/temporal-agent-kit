@@ -9,6 +9,10 @@ import type {
   ChatRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalRunsPage,
+  EvalSuitesResponse,
   FileChunk,
   FileViewRequest,
   OKFGraph,
@@ -16,6 +20,7 @@ import type {
   RegisterAgentsResponse,
   Session,
   SessionsPage,
+  StartEvalRunRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -285,5 +290,34 @@ export class HttpAgentApi implements AgentApi {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request)
     });
+  }
+
+  async listEvalSuites(): Promise<EvalSuitesResponse> {
+    return json<EvalSuitesResponse>(apiPath("eval-suites"));
+  }
+
+  async startEvalRun(request: StartEvalRunRequest): Promise<EvalRunSummary> {
+    return json<EvalRunSummary>(apiPath("evals"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request)
+    });
+  }
+
+  async listEvalRuns(options: { sessionId?: WorkflowId; pageToken?: string } = {}): Promise<EvalRunsPage> {
+    const params = new URLSearchParams();
+    if (options.sessionId) params.set("session_id", options.sessionId);
+    if (options.pageToken) params.set("page_token", options.pageToken);
+    const query = params.size ? `?${params}` : "";
+    return json<EvalRunsPage>(apiPath(`evals${query}`));
+  }
+
+  async getEvalRun(workflowId: WorkflowId): Promise<EvalRunDetail | null> {
+    try {
+      return await json<EvalRunDetail>(apiPath(`evals/${encodeURIComponent(workflowId)}`));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 }

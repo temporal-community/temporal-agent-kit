@@ -22,7 +22,7 @@
   untrack(() => stack.enterSession("evals-prototype"));
 
   function describe(pane: Pane): PaneDescription {
-    if (pane.kind === "evalScores" && evals.current) return { title: `${evals.current.suite}, turn ${evals.current.turn}` };
+    if (pane.kind === "evalScores" && evals.current) return { title: `${evals.suiteName(evals.current.suite)}, turn ${evals.current.turn}` };
     if (pane.kind === "evalRuns") return { title: PANE_META.evalRuns.kindLabel, controls: runsControls };
     return { title: PANE_META[pane.kind].kindLabel };
   }

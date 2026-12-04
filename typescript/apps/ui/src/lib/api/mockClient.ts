@@ -10,6 +10,10 @@ import type {
   ChatRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalRunsPage,
+  EvalSuitesResponse,
   FileChunk,
   FileViewRequest,
   OKFConcept,
@@ -18,6 +22,7 @@ import type {
   RegisterAgentsResponse,
   Session,
   SessionsPage,
+  StartEvalRunRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -396,5 +401,22 @@ export class MockAgentApi implements AgentApi {
       truncated: false,
       walked_at: Date.now() / 1000
     };
+  }
+
+  /* No suites or runs: the eval panes' own fixtures are at `?mock=evals`. */
+  async listEvalSuites(): Promise<EvalSuitesResponse> {
+    return { eval_suites: [] };
+  }
+
+  async startEvalRun(_request: StartEvalRunRequest): Promise<EvalRunSummary> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async listEvalRuns(_options?: { sessionId?: WorkflowId; pageToken?: string }): Promise<EvalRunsPage> {
+    return { evals: [], next_page_token: null };
+  }
+
+  async getEvalRun(_workflowId: WorkflowId): Promise<EvalRunDetail | null> {
+    return null;
   }
 }

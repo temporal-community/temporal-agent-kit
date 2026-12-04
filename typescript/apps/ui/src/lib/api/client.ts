@@ -9,6 +9,10 @@ import type {
   ChatRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalRunsPage,
+  EvalSuitesResponse,
   FileChunk,
   FileViewRequest,
   OKFGraph,
@@ -16,6 +20,7 @@ import type {
   RegisterAgentsResponse,
   Session,
   SessionsPage,
+  StartEvalRunRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -60,4 +65,13 @@ export interface AgentApi {
   viewFile(request: FileViewRequest): Promise<FileChunk>;
   /** An OKF bundle mount's whole graph, walked from its store as it is now. */
   okfGraph(request: OKFGraphRequest): Promise<OKFGraph>;
+  /** The registered eval suites, each with its evaluators. */
+  listEvalSuites(): Promise<EvalSuitesResponse>;
+  /** Start a suite on one turn of a session; the run lists as running until it returns. */
+  startEvalRun(request: StartEvalRunRequest): Promise<EvalRunSummary>;
+  /** One page of evals, newest first, optionally one session's: the first page without a
+      token, else the one it names. */
+  listEvalRuns(options?: { sessionId?: WorkflowId; pageToken?: string }): Promise<EvalRunsPage>;
+  /** One run with its result or failure; null when it is not a run of a registered suite. */
+  getEvalRun(workflowId: WorkflowId): Promise<EvalRunDetail | null>;
 }

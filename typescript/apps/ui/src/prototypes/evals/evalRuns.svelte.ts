@@ -1,42 +1,19 @@
 import { FIXTURES, isFailure, result, suiteResult, type SuiteOutcome } from "./evalFixtures";
 import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
+import type { AgentApi } from "$lib/api/client";
+import type { EvalRunDetail, EvalRunFailure, EvalRunSummary, EvaluatorResult, EvalSuiteResult } from "$lib/api/types";
 import { AlertTriangle, CheckCircle2, CircleAlert, CircleDashed, XCircle } from "@lucide/svelte";
 
-/* Prototype state: starting an eval suite on one turn of a session, and reading its results.
-   The types mirror the Python Agent Kit's wire shapes, field for field: `EvaluatorResult` and
-   `EvalSuiteResult` as merged in #330, with #334's verdicts optional so data from either reads.
-   Nothing here or in the panes knows an evaluator, suite or agent by name. Dev-only. */
+/* The eval panes' state: the registered suites, the runs started on a session's turn, and their
+   results. Read from the API's eval routes, or at `?mock=evals` from the fixtures, which use the
+   same wire shapes. Nothing here or in the panes knows an evaluator, suite or agent by name. */
 
-/** One evaluator's outcome, as `EvaluatorResult` serializes. */
-export type EvaluatorResult = {
-  status: "completed" | "skipped" | "error";
-  value: number | string | null;
-  value_range: [number, number] | null;
-  reasoning: string | null;
-  error_kind: "reported" | "execution" | null;
-  /** #334: set only by an evaluator declared `pass_fail=True`. */
-  verdict?: "pass" | "fail" | null;
-  /** #334: structured evidence beside the value. */
-  details?: Record<string, unknown> | null;
-  /** #334: whether the evaluator was declared `pass_fail=True`. */
-  pass_fail?: boolean;
-};
+export type { EvaluatorResult, EvalSuiteResult };
+export type RunFailure = EvalRunFailure;
 
-/** A suite run's return value, as `EvalSuiteResult` serializes. */
-export type EvalSuiteResult = {
-  schema_version: number;
-  source: { workflow_id: string; run_id: string; turn_number: number };
-  results: Record<string, EvaluatorResult>;
-  /** #334: "pass", "fail", "incomplete" or "unscored"; drawn as given, so a new word still reads. */
-  verdict?: string;
-};
-
-/** A suite run that failed before any evaluator ran: the capture Activity's `ApplicationError`. */
-export type RunFailure = { type: string; message: string };
-
-/* No API lists suites yet. This is what a listing could report from the declarations alone:
-   the suite's Workflow type and its evaluators' names, and with #334 which ones are pass/fail. */
+/** A registered suite: its key, the name the panes show, and its evaluators. */
 export type Suite = {
+  key: string;
   name: string;
   evaluators: { name: string; pass_fail?: boolean }[];
 };
@@ -46,6 +23,7 @@ export type AgentSession = { workflowId: string; runId: string; agent: string; t
 
 export type EvalRun = {
   id: string;
+  /** The suite's key. */
   suite: string;
   session: AgentSession;
   turn: number;
@@ -61,6 +39,7 @@ export type EvalRun = {
 /* Shaped like python/examples/openai_hello's suite as merged: five Activity evaluators. */
 const DEMO_SUITES: Suite[] = [
   {
+    key: "OpenAIHelloEvals",
     name: "OpenAIHelloEvals",
     evaluators: [{ name: "count_failed_tools" }, { name: "full_context_understanding" }, { name: "reply_is_brief" }, { name: "total_input_tokens" }, { name: "request_type" }]
   }
@@ -232,13 +211,45 @@ const demoResults = (session: AgentSession, turn: number): Record<string, Evalua
 
 const NOW = Date.now();
 
-/* `?data=pr|pr334|demo|worst|empty|one|many` swaps the fixture set here, at the data boundary. */
-const DATA = new URLSearchParams(location.search).get("data") ?? "pr";
-const FIXTURE = FIXTURES[DATA];
-export const SUITES: Suite[] = FIXTURE?.suites ?? DEMO_SUITES;
-export const SESSIONS: AgentSession[] = FIXTURE?.sessions ?? DEMO_SESSIONS;
+/* `?mock=evals` runs the panes on fixtures, and `&data=pr|pr334|demo|worst|empty|one|many` picks
+   the set, here at the data boundary. Anywhere else the store reads the API. */
+const PARAMS = new URLSearchParams(location.search);
+const MOCK = import.meta.env.DEV && PARAMS.get("mock") === "evals";
+const FIXTURE = MOCK ? FIXTURES[PARAMS.get("data") ?? "pr"] : undefined;
+const MOCK_SUITES: Suite[] = MOCK ? (FIXTURE?.suites ?? DEMO_SUITES) : [];
+const MOCK_SESSIONS: AgentSession[] = MOCK ? (FIXTURE?.sessions ?? DEMO_SESSIONS) : [];
 const outcomeFor = (suite: string, session: AgentSession, turn: number): SuiteOutcome =>
-  FIXTURE ? FIXTURE.results(SUITES.find((s) => s.name === suite)!, session, turn) : { results: demoResults(session, turn) };
+  FIXTURE ? FIXTURE.results(MOCK_SUITES.find((s) => s.key === suite)!, session, turn) : { results: demoResults(session, turn) };
+
+/* While a run is running, its result is asked for this often. */
+const POLL_MS = 1_500;
+/* Results fetched at once when the run list loads, so a page of runs is a few round trips. */
+const DETAIL_CONCURRENCY = 6;
+
+/** The session a live run evaluates, as far as the run list knows it: its id and title. Its
+    transcript isn't fetched, so the results pane shows the turn by number. */
+function sessionStub(id: string | null, runId: string, title?: string | null): AgentSession {
+  return { workflowId: id ?? "", runId, agent: "", title: title || id || "Unknown session", turns: [] };
+}
+
+function liveRun(summary: EvalRunSummary, session: AgentSession, detail?: EvalRunDetail | null): EvalRun {
+  const status = summary.execution_status === "RUNNING" ? "running" : summary.execution_status === "COMPLETED" ? "completed" : "failed";
+  return {
+    id: summary.workflow_id,
+    suite: summary.suite,
+    session,
+    turn: summary.turn_number ?? detail?.result?.source.turn_number ?? 0,
+    status,
+    startedAt: summary.created_at * 1000,
+    tookMs: summary.closed_at === null ? null : (summary.closed_at - summary.created_at) * 1000,
+    result: detail?.result ?? null,
+    failure: detail?.failure ?? undefined
+  };
+}
+
+async function inBatches<T>(items: T[], size: number, each: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(each));
+}
 
 const demoRun = (id: string, session: AgentSession, turn: number, ageHours: number, tookMs: number): EvalRun => ({
   id,
@@ -252,19 +263,29 @@ const demoRun = (id: string, session: AgentSession, turn: number, ageHours: numb
 });
 
 const initialRuns = (): EvalRun[] =>
-  FIXTURE?.runs(NOW) ?? [
-    demoRun("eval-hello-7c19a2f0-t2", DEMO_SESSIONS[1], 2, 9, 3_900),
-    demoRun("eval-hello-d041eebe-t1", DEMO_SESSIONS[0], 1, 10, 4_200),
-    demoRun("eval-hello-5be0c917-t1", DEMO_SESSIONS[2], 1, 26, 2_100)
-  ];
+  !MOCK
+    ? []
+    : (FIXTURE?.runs(NOW) ?? [
+        demoRun("eval-hello-7c19a2f0-t2", DEMO_SESSIONS[1], 2, 9, 3_900),
+        demoRun("eval-hello-d041eebe-t1", DEMO_SESSIONS[0], 1, 10, 4_200),
+        demoRun("eval-hello-5be0c917-t1", DEMO_SESSIONS[2], 1, 26, 2_100)
+      ]);
 
 class EvalRuns {
+  suites = $state<Suite[]>(MOCK_SUITES);
+  sessions = $state<AgentSession[]>(MOCK_SESSIONS);
   runs = $state<EvalRun[]>(initialRuns());
   selected = $state<string | null>(this.runs[0]?.id ?? null);
   /** The one New eval run form: whether it's open and the suite it starts with. */
   draft = $state<{ open: boolean; suite: string }>({ open: false, suite: "" });
   /** What a screen reader hears when a run starts or ends: the console's status-message pattern. */
   announcement = $state("");
+  /** Why the last load or start failed, said in the panes; null once one succeeds. */
+  error = $state<string | null>(null);
+  /** False until the first live load settles, so the panes don't flash their empty states. */
+  loaded = $state(MOCK);
+  #api: AgentApi | null = null;
+  #polling = false;
 
   /** Open the form, with `suite` chosen if given. */
   newRun(suite?: string): void {
@@ -275,14 +296,116 @@ class EvalRuns {
     return this.runs.find((r) => r.id === this.selected) ?? null;
   }
 
+  /** The name a suite is shown by: its label, or its key for a suite no longer registered. */
+  suiteName(key: string): string {
+    return this.suites.find((s) => s.key === key)?.name ?? key;
+  }
 
-  /** Start the suite on a session's turn, the way `client.start_workflow(Suite.run, AgentTurn(...))` would. */
-  start(session: AgentSession, turn: number, suite: string): EvalRun {
+  /** Read suites, sessions and runs from `api`, once per `api`: every eval pane calls this as it
+      mounts. At `?mock=evals` the fixtures stay. */
+  connect(api: AgentApi): Promise<void> {
+    if (MOCK) return Promise.resolve();
+    if (this.#api !== api || !this.#loading) {
+      this.#api = api;
+      this.#loading = this.#load(api);
+    }
+    return this.#loading;
+  }
+
+  #loading: Promise<void> | null = null;
+
+  async #load(api: AgentApi): Promise<void> {
+    try {
+      const [suites, sessions, runs] = await Promise.all([api.listEvalSuites(), api.listSessions(), api.listEvalRuns()]);
+      this.suites = suites.eval_suites.map((s) => ({ key: s.key, name: s.label, evaluators: s.evaluators }));
+      this.sessions = sessions.sessions.map((s) => ({ ...sessionStub(s.workflow_id, "", s.title), agent: s.label }));
+      const titles = new Map(this.sessions.map((s) => [s.workflowId, s.title]));
+      const listed = runs.evals.map((r) => liveRun(r, sessionStub(r.session_id, "", titles.get(r.session_id ?? ""))));
+      // A page of runs loads its results a few at a time; a long history's ceiling is one page.
+      await inBatches(listed.filter((r) => r.status !== "running"), DETAIL_CONCURRENCY, (r) => this.#refresh(r, listed));
+      this.runs = listed;
+      this.selected ??= listed[0]?.id ?? null;
+      this.error = null;
+      this.#poll();
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : String(error);
+    } finally {
+      this.loaded = true;
+    }
+  }
+
+  /** A live session's completed turns, from its status, for the form's turn picker. */
+  async loadTurns(sessionId: string): Promise<void> {
+    if (!this.#api) return;
+    const status = await this.#api.agentStatus(sessionId);
+    const completed = Math.max(0, status.current_turn - (status.turn_active ? 1 : 0));
+    this.sessions = this.sessions.map((s) =>
+      s.workflowId === sessionId ? { ...s, turns: Array.from({ length: completed }, (_, i) => ({ number: i + 1, request: "", reply: "", tools: [] })) } : s
+    );
+  }
+
+  /** Read `run` again; in `into` while a page loads, else in the store's runs. */
+  async #refresh(run: EvalRun, into?: EvalRun[]): Promise<void> {
+    const detail = await this.#api!.getEvalRun(run.id);
+    if (!detail) return;
+    const updated = liveRun(detail.run, run.session, detail);
+    if (into) {
+      into[into.findIndex((r) => r.id === run.id)] = updated;
+      return;
+    }
+    const ended = run.status === "running" && updated.status !== "running";
+    if (ended) updated.finishedAt = Date.now();
+    // A new array, so the runs table sees the change.
+    this.runs = this.runs.map((r) => (r.id === run.id ? updated : r));
+    if (ended) this.#announceEnd(updated);
+  }
+
+  #poll(): void {
+    if (this.#polling || !this.runs.some((r) => r.status === "running")) return;
+    this.#polling = true;
+    setTimeout(async () => {
+      try {
+        await Promise.all(this.runs.filter((r) => r.status === "running").map((r) => this.#refresh(r)));
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : String(error);
+      } finally {
+        this.#polling = false;
+        this.#poll();
+      }
+    }, POLL_MS);
+  }
+
+  #announceEnd(run: EvalRun): void {
+    const what = `${this.suiteName(run.suite)} on turn ${run.turn} of ${markdownToText(run.session.title)}`;
+    this.announcement = run.status === "failed" || !run.result ? `Failed: ${what}.` : `Completed, ${rollup(run.result.results).tally}: ${what}.`;
+  }
+
+  /** Start the suite on a session's turn: through the API, or at `?mock=evals` in memory, the way
+      `client.start_workflow(Suite.run, AgentTurn(...))` would. */
+  async start(session: AgentSession, turn: number, suite: string): Promise<void> {
+    const what = `${this.suiteName(suite)} on turn ${turn} of ${markdownToText(session.title)}`;
+    if (this.#api) {
+      try {
+        const summary = await this.#api.startEvalRun({ suite, session_id: session.workflowId, turn_number: turn });
+        const run = liveRun(summary, session);
+        this.runs = [run, ...this.runs];
+        this.selected = run.id;
+        this.announcement = `Running ${what}.`;
+        this.error = null;
+        this.#poll();
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : String(error);
+      }
+      return;
+    }
+    this.#startMock(session, turn, suite, what);
+  }
+
+  #startMock(session: AgentSession, turn: number, suite: string, what: string): void {
     const id = `eval-${suite.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${session.workflowId.slice(-8)}-t${turn}-${Math.random().toString(36).slice(2, 6)}`;
     const run: EvalRun = { id, suite, session, turn, status: "running", startedAt: Date.now(), tookMs: null, result: null };
     this.runs = [run, ...this.runs];
     this.selected = id;
-    const what = `${suite} on turn ${turn} of ${markdownToText(session.title)}`;
     this.announcement = `Running ${what}.`;
     const live = () => this.runs.find((r) => r.id === id)!;
     setTimeout(() => {
@@ -299,7 +422,6 @@ class EvalRuns {
       r.finishedAt = Date.now();
       this.announcement = r.status === "failed" ? `Failed: ${what}.` : `Completed, ${rollup(r.result!.results).tally}: ${what}.`;
     }, 2_400);
-    return run;
   }
 }
 

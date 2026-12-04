@@ -20,6 +20,12 @@
   import EmptyState from "$lib/components/primitives/EmptyState.svelte";
   import { restoredDrawerSize } from "$lib/components/primitives/resizeKeys";
   import { Keyboard, PanelLeft, Plus, Search } from "@lucide/svelte";
+  import { HttpAgentApi } from "$lib/api/httpClient";
+  import NewRunForm from "./prototypes/evals/NewRunForm.svelte";
+  import RunsPane from "./prototypes/evals/RunsPane.svelte";
+  import ScoresPane from "./prototypes/evals/ScoresPane.svelte";
+  import SuitesPane from "./prototypes/evals/SuitesPane.svelte";
+  import { evals } from "./prototypes/evals/evalRuns.svelte";
   import { tick, untrack } from "svelte";
   import AgentChatPanel from "$lib/components/agent/AgentChatPanel.svelte";
   import ApprovalDecisionPanel, { verdictTone } from "$lib/components/agent/ApprovalDecisionPanel.svelte";
@@ -57,6 +63,8 @@
 
   /* `api` is read once: the page keeps one controller (and one backend) for its lifetime. */
   let { api }: { api?: AgentApi } = $props();
+  /* The eval panes read the same API; the HTTP client holds nothing, so a second one is free. */
+  const evalApi = untrack(() => api) ?? new HttpAgentApi();
   const run = new AgentRunController(untrack(() => api));
   const stack = createPaneStack();
   stack.hydrateFromQuery();
@@ -471,9 +479,13 @@
       case "capabilities":
         return { title: PANE_META.capabilities.kindLabel };
       case "evalSuites":
+        return { title: PANE_META.evalSuites.kindLabel };
       case "evalRuns":
+        return { title: PANE_META.evalRuns.kindLabel, controls: evalRunsControls };
       case "evalScores":
-        return { title: PANE_META[pane.kind].kindLabel };
+        return evals.current
+          ? { title: `${evals.suiteName(evals.current.suite)}, turn ${evals.current.turn}` }
+          : { title: PANE_META.evalScores.kindLabel };
       default: {
         const _exhaustive: never = pane.kind;
         throw new Error(`unhandled pane kind: ${_exhaustive}`);
@@ -1156,6 +1168,14 @@
         <HomeView part="releases" {...homeProps} />
       {:else if pane.kind === "capabilities"}
         <HomeView part="capabilities" {...homeProps} />
+      {:else if pane.kind === "evalSuites"}
+        <SuitesPane api={evalApi} />
+      {:else if pane.kind === "evalRuns"}
+        <RunsPane api={evalApi} above={evals.draft.open ? evalRunForm : undefined} />
+        <!-- Said while Eval runs is open: a run starting or ending. -->
+        <p class="visually-hidden" role="status">{evals.announcement}</p>
+      {:else if pane.kind === "evalScores"}
+        <ScoresPane api={evalApi} />
       {/if}
     </div>
   {/snippet}
@@ -1222,6 +1242,23 @@
     </section>
   {/if}
 </main>
+
+{#snippet evalRunForm()}<NewRunForm />{/snippet}
+
+<!-- Eval runs' own header action, a head-button like the Agent Bay's. -->
+{#snippet evalRunsControls()}
+  <button
+    type="button"
+    class="head-button"
+    class:on={evals.draft.open}
+    aria-label="New eval run"
+    aria-expanded={evals.draft.open}
+    data-tip="New eval run"
+    data-tip-below
+    data-tip-align="end"
+    onclick={() => (evals.draft.open ? (evals.draft = { open: false, suite: "" }) : evals.newRun())}
+  ><Plus size={13} aria-hidden="true" /></button>
+{/snippet}
 
 <!-- The bay's own header controls: adding agents, its search, then its row density, cycled. -->
 {#snippet bayControls()}

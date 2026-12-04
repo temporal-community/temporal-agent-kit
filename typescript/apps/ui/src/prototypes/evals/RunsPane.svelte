@@ -13,13 +13,17 @@
   import StatusChip, { STATUS_TONES, type StatusKind } from "$lib/components/primitives/StatusChip.svelte";
   import { sessionAge } from "$lib/state/sessionHistory";
   import { FlaskConical } from "@lucide/svelte";
-  import type { Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
+  import type { AgentApi } from "$lib/api/client";
   import StateGlyph from "$lib/components/primitives/StateGlyph.svelte";
   import OutcomeGlyph from "./OutcomeGlyph.svelte";
   import VerdictChip from "./VerdictChip.svelte";
   import { evals, rollup, type EvalRun } from "./evalRuns.svelte";
 
-  let { above }: { above?: Snippet } = $props();
+  let { above, api }: { above?: Snippet; api?: AgentApi } = $props();
+  onMount(() => {
+    if (api) void evals.connect(api);
+  });
 
   const STATUS: Record<EvalRun["status"], { label: string; kind: StatusKind }> = {
     running: { label: "Running", kind: "thinking" },
@@ -33,7 +37,7 @@
      the suite gives up its column sooner to leave the session its room. */
   const hasVerdicts = $derived(evals.runs.some((run) => run.result?.verdict !== undefined));
   const COLUMNS: DataColumn<EvalRun>[] = $derived([
-    { id: "suite", header: "Suite", value: (run) => run.suite, cell: suiteCell, filter: true, size: 136, minSize: 88, hideBelow: hasVerdicts ? 680 : 560 },
+    { id: "suite", header: "Suite", value: (run) => evals.suiteName(run.suite), cell: suiteCell, filter: true, size: 136, minSize: 88, hideBelow: hasVerdicts ? 680 : 560 },
     { id: "session", header: "Session", value: (run) => run.session.title, cell: sessionCell, rowHeader: true },
     { id: "turn", header: "Turn", value: (run) => run.turn, cell: turnCell, align: "end", size: 56 },
     { id: "status", header: "Status", value: (run) => STATUS[run.status].label, cell: statusCell, filter: true, size: 112 },
@@ -44,19 +48,20 @@
 
 <div class="runs">
   {#if above}{@render above()}{/if}
+  {#if evals.error}<p class="callout-warning error" role="alert">{evals.error}</p>{/if}
   {#if evals.runs.length}
     <DataTable
       label="Eval runs"
       rows={evals.runs}
       columns={COLUMNS}
       rowKey={(run) => run.id}
-      rowProps={(run) => ({ title: `${markdownToText(run.session.title)} · ${run.suite}` })}
+      rowProps={(run) => ({ title: `${markdownToText(run.session.title)} · ${evals.suiteName(run.suite)}` })}
       selected={evals.selected}
       onRowClick={(run) => (evals.selected = run.id)}
       columnOrder={RUN_COLUMNS.order}
       columnSizing={RUN_COLUMNS.sizing}
     />
-  {:else}
+  {:else if evals.loaded}
     <EmptyState title="No eval runs yet" icon={FlaskConical}>
       <p>Run a suite on a session's turn to score it.</p>
     </EmptyState>
@@ -64,7 +69,7 @@
 </div>
 
 {#snippet suiteCell(run: EvalRun)}
-  <span class="one-line fade-end suite">{run.suite}</span>
+  <span class="one-line fade-end suite">{evals.suiteName(run.suite)}</span>
 {/snippet}
 
 {#snippet sessionCell(run: EvalRun)}
@@ -108,6 +113,11 @@
     height: 100%;
     min-height: 0;
     overflow: auto;
+  }
+
+  .error {
+    margin: var(--gap-md) var(--gutter);
+    overflow-wrap: anywhere;
   }
 
   .one-line {

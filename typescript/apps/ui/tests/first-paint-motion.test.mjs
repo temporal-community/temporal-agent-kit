@@ -58,6 +58,14 @@ describe("first paint motion", () => {
     assert.deepEqual(viewport, { x: 0, y: 50, zoom: 1 });
   });
 
+  /* Fit used to leave a third of a wide pane empty, one zoom step short of the graph. */
+  it("fills the pane with the graph, short of one zoom step", () => {
+    const padding = Number(flow.match(/const fitViewOptions = \{ padding: ([\d.]+)/)?.[1]);
+    const nodes = [{ id: "runtime", position: { x: 0, y: 0 }, width: 1400, height: 600, data: {} }];
+    const { zoom } = knownFitViewport(nodes, 1200, 1100, { padding, minZoom: 0.28, maxZoom: 1 });
+    assert.ok((1400 * zoom * 1.2) / 1200 > 1, `one more zoom step would overflow the pane (zoom ${zoom})`);
+  });
+
   it("caps the fit at 1:1 and waits for a pane with a size", () => {
     const nodes = [{ id: "a", position: { x: 0, y: 0 }, width: 230, height: 130, data: {} }];
     assert.equal(knownFitViewport(nodes, 1000, 500, { padding: 0.16, minZoom: 0.04, maxZoom: 1 })?.zoom, 1);

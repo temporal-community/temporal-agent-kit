@@ -163,9 +163,11 @@
      framing is somewhere the graph can sit, not a place to escape from. Manual
      zoom is unaffected and still reaches maxZoom.
      The fit floor stays above the canvas minZoom: wrapping hundreds of settled tools
-     into a tall grid and then fitting to 0.04× made every card a hairline again. */
+     into a tall grid and then fitting to 0.04× made every card a hairline again.
+     Padding is a share of the pane's shorter side, on every edge: 0.16 left a graph a third
+     of a wide pane short, one zoom step (1.2×) shy of filling it. */
   const fitMinZoom = 0.28;
-  const fitViewOptions = { padding: 0.16, minZoom: fitMinZoom, maxZoom: 1 };
+  const fitViewOptions = { padding: 0.06, minZoom: fitMinZoom, maxZoom: 1 };
   const nodeTypes: NodeTypes = {
     agentState: AgentStateNode,
     agentWorkflow: AgentWorkflowNode,

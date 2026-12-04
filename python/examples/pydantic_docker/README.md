@@ -29,8 +29,9 @@ docker pull python:3.13-slim
 bazel run //python/examples/pydantic_docker:run
 ```
 
-The command starts a Worker, runs the experiment, and prints the result as
-JSON. Each invocation uses its own task queue. The evaluator expects these rows:
+Each invocation starts a Worker on its own task queue, runs the three variants,
+evaluates their output, and prints the result as JSON before exiting. The evaluator
+expects these rows:
 
 ```json
 [
@@ -40,9 +41,9 @@ JSON. Each invocation uses its own task queue. The evaluator expects these rows:
 ]
 ```
 
-The result contains one row per variant. Each row contains its suite verdict in
-`eval_result.verdict`, the score and reason in `eval_result.results.check_json_rows`,
-and the exact source in `agent_turn`.
+The result includes the experiment's Workflow ID and Run ID, with one row per variant.
+Each row contains its suite verdict in `eval_result.verdict`, the score and reason in
+`eval_result.results.check_json_rows`, and the exact source in `agent_turn`.
 
 Set `CSV_EXPERIMENT_MODEL` to override the default OpenAI model. Set
 `CSV_EXPERIMENT_RETENTION_SECONDS` to change the retention period from 7200
@@ -53,7 +54,7 @@ already exited.
 ## Run the end-to-end test
 
 The test uses Docker and local Temporal with a scripted model. It exercises
-the three variants, built-in filesystem tool calls, rescoring after each agent closes,
+the three variants, built-in filesystem tool calls, scoring after each agent closes,
 and container expiry without model credentials.
 
 ```sh

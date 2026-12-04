@@ -140,6 +140,7 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     result = await handle.result()
 
     assert result.experiment_id == "matrix"
+    assert result.experiment_run_id == handle.result_run_id
     assert [
         (row.case_id, row.variant_id, row.repetition) for row in result.runs
     ] == list(product(("alpha", "beta"), ("default", "variant"), (1, 2)))

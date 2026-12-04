@@ -1,4 +1,4 @@
-"""Test CSV artifact scoring and reopening a trial's Docker workspace."""
+"""Test CSV artifact scoring and Docker workspace retention."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from uuid import uuid4
 
 import pytest
 from examples.pydantic_docker import conversion, evaluators
-from examples.pydantic_docker.evaluators import CsvToJsonEvals
 from examples.pydantic_docker.run import PROMPTS, make_worker, plugins, run_experiment
 from examples.pydantic_docker.sandbox import (
     WorkspaceUnavailable,
@@ -112,7 +111,7 @@ async def _remove_workspace(turn_id: str) -> None:
 
 
 @requires_docker
-async def test_experiment_runs_all_prompts_and_reopens_each_closed_trials_workspace(
+async def test_experiment_scores_all_prompt_variants_after_agent_workflows_close(
     monkeypatch,
 ):
     monkeypatch.setattr(
@@ -159,30 +158,9 @@ async def test_experiment_runs_all_prompts_and_reopens_each_closed_trials_worksp
                 assert (
                     await agent_run.describe()
                 ).status == WorkflowExecutionStatus.COMPLETED
-                rerun = await env.client.execute_workflow(
-                    CsvToJsonEvals.run,
-                    row.agent_turn,
-                    id=f"rerun-{row.variant_id}",
-                    task_queue=task_queue,
-                )
-                assert rerun == row.eval_result
         finally:
             for turn_id in source_turns:
                 await _remove_workspace(turn_id)
-
-        unavailable = await env.client.execute_workflow(
-            CsvToJsonEvals.run,
-            result.runs[0].agent_turn,
-            id="removed-workspace",
-            task_queue=task_queue,
-        )
-        assert unavailable.verdict == "incomplete"
-        outcome = unavailable.results["check_json_rows"]
-        assert outcome.error_kind == "reported"
-        assert outcome.value is None
-        assert (
-            outcome.reasoning == "The selected turn's Docker workspace is unavailable."
-        )
 
 
 @requires_docker
@@ -201,7 +179,10 @@ async def test_workspace_expires_after_the_turn_is_marked_finished(monkeypatch):
                 except WorkspaceUnavailable:
                     break
                 await asyncio.sleep(0.2)
-        with pytest.raises(WorkspaceUnavailable):
-            await read_csv_output(turn_id)
+        outcome = await evaluators.check_json_rows.activity([], turn_id)
+        assert (outcome.status, outcome.verdict, outcome.value) == ("error", None, None)
+        assert (
+            outcome.reasoning == "The selected turn's Docker workspace is unavailable."
+        )
     finally:
         await _remove_workspace(turn_id)

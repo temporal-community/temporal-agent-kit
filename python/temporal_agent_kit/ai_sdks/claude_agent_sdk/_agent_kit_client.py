@@ -25,6 +25,7 @@ from claude_agent_sdk.types import (
     McpServerConfig,
 )
 from temporal_agent_kit.stream_context import TurnStreamContext
+from temporalio.claude_agent_sdk import TemporalClaudeSDKClient, TransportHooks
 from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_protocol import (
@@ -47,8 +48,6 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import (
     agent_kit_mcp_server,
     agent_kit_tool_name,
 )
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._client import TemporalClaudeSDKClient
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import TransportHooks
 
 
 

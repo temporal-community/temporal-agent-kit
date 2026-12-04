@@ -467,6 +467,18 @@ describe("parallel model interactions", () => {
     assert.ok(byId(graph, "tool:t-repos").position.y === ctx.position.y, "the pre-model tools share a row");
     assert.ok(summary.position.y > ctx.position.y, "the model fold drops to the next row");
     assert.equal(summary.position.x, ctx.position.x, "and leads it");
+
+    /* The code's next step drops past the model fold's row. Bent midway, it crossed that row
+       between its cards and read as a link through the model fold. */
+    const repos = byId(graph, "tool:t-repos");
+    const pr = byId(graph, "tool:t-pr");
+    const link = edgeBetween(graph, "tool:t-repos", "tool:t-pr");
+    assert.ok(link, "the code's steps are linked in order");
+    /* Where xyflow draws it: between the 20px stubs at each end (AgentStateFlow's test pins that). */
+    const from = repos.position.y + repos.data.nodeHeight;
+    const bendY = from + 20 + link.data.pathOptions.stepPosition * (pr.position.y - from - 40);
+    assert.ok(bendY > summary.position.y + summary.data.nodeHeight, "the bend clears the model fold's row");
+    assert.ok(Math.abs(bendY - (pr.position.y - 45 / 2)) < 1, "and turns in the middle of the gap above its target");
   });
 
   /* Drilling into the folded calls, like drilling into a subagent: each level draws its runs,

@@ -110,11 +110,11 @@ describe("the state graph's edges", () => {
     for (const edge of edges) {
       if (wraps.includes(edge)) {
         assert.equal(edge.type, "smoothstep", edge.id);
-        assert.deepEqual(edge.pathOptions, { borderRadius: 0 }, edge.id);
+        assert.deepEqual(edge.data?.pathOptions, { borderRadius: 0 }, edge.id);
         assert.equal(edge.targetHandle, "target-top", edge.id);
       } else {
         assert.equal(edge.type ?? "default", "default", `${edge.id} is not a bezier`);
-        assert.equal(edge.pathOptions, undefined, edge.id);
+        assert.equal(edge.data?.pathOptions, undefined, edge.id);
       }
     }
   });

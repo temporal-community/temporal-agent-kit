@@ -646,6 +646,8 @@ function edge(
     targetHandle?: string;
     kind?: EdgeKind;
     wrap?: boolean;
+    /** Where a wrap's bend sits between its ends, as xyflow's smoothstep takes it (0.5, midway). */
+    stepPosition?: number;
   } = {}
 ): Edge {
   const kind = options.kind ?? "main";
@@ -657,7 +659,14 @@ function edge(
     targetHandle: options.targetHandle ?? "target-left",
     class: `edge-${kind}`,
     zIndex: 1,
-    ...(options.wrap ? { type: "smoothstep", pathOptions: { borderRadius: 0 } } : {})
+    /* In `data`, not `pathOptions`: xyflow's Svelte edge wrapper never passes the latter on
+       (see AgentStateFlow's WrapEdge). */
+    ...(options.wrap
+      ? {
+          type: "smoothstep",
+          data: { pathOptions: { borderRadius: 0, ...(options.stepPosition != null ? { stepPosition: options.stepPosition } : {}) } }
+        }
+      : {})
   };
 }
 
@@ -1630,7 +1639,8 @@ function runtimeEdgeOptions(
   source: string,
   target: string,
   runtimeLayout: RuntimeLayout,
-  positionIndex: RuntimePositionIndex
+  positionIndex: RuntimePositionIndex,
+  sourceHeight: number
 ): Parameters<typeof edge>[3] {
   const sourcePosition = runtimeLayout.positions.get(source as RuntimeNodeId);
   const targetPosition = runtimeLayout.positions.get(target as RuntimeNodeId);
@@ -1645,11 +1655,18 @@ function runtimeEdgeOptions(
       sourcePosition.y,
       targetPosition.y
     );
+    /* Midway, a drop past a row crossed between that row's cards, reading as a link to one of
+       them. It turns in the middle of the gap above the target's row instead, which is midway for
+       the next row. xyflow places the bend between the 20px stubs at each end, not the whole drop. */
+    const drop = targetPosition.y - (sourcePosition.y + sourceHeight);
+    const stub = 20;
     return {
       sourceHandle: blockedBelow ? "source-right" : "source-bottom",
       targetHandle: "target-top",
       kind,
-      wrap: true
+      wrap: true,
+      stepPosition:
+        !blockedBelow && drop > runtimeRowGap ? (drop - runtimeRowGap / 2 - stub) / (drop - 2 * stub) : undefined
     };
   }
 
@@ -1742,7 +1759,9 @@ function addRuntimeFlowEdges(
     if (seenEdgeIds.has(id)) return;
     seenEdgeIds.add(id);
     incoming.set(target, [...(incoming.get(target) ?? []), source]);
-    edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex)));
+    const sourceData = dataById.get(source as RuntimeNodeId);
+    const sourceHeight = sourceData ? dimensionsForData(sourceData).height : stateNodeHeight;
+    edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex, sourceHeight)));
   };
   /* A tool hands its result back to the call that asked for it. While that call is still running,
      a model call started beside it was fed by what fed the asker, not by the tool. */

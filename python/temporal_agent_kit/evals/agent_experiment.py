@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any, Self, cast
+from typing import Any, cast
 
-from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from temporalio import workflow
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import FailureError
@@ -54,14 +54,6 @@ class AgentExperimentInput(BaseModel):
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1)
     trial_timeout_seconds: int = Field(default=300, ge=1)
-
-    @model_validator(mode="after")
-    def validate_matrix(self) -> Self:
-        if len({task.id for task in self.tasks}) != len(self.tasks):
-            raise ValueError("experiment task IDs must be unique")
-        if len({variant.id for variant in self.variants}) != len(self.variants):
-            raise ValueError("experiment variant IDs must be unique")
-        return self
 
 
 class WorkflowExecution(BaseModel):

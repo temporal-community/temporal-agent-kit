@@ -239,21 +239,10 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     assert invalid.eval_execution is None
 
 
-@pytest.mark.parametrize(
-    ("fields", "reason"),
-    [
-        ({"repetitions": 0}, "greater than or equal to 1"),
-        ({"max_concurrency": 0}, "greater than or equal to 1"),
-        ({"variants": [AgentVariant(id="same")] * 2}, "variant IDs must be unique"),
-        (
-            {"tasks": [ExperimentTask(id="same", handler="reply", payload={})] * 2},
-            "task IDs must be unique",
-        ),
-    ],
-)
-def test_input_validates_matrix(fields, reason):
-    with pytest.raises(ValidationError, match=reason):
-        _input(**fields)
+@pytest.mark.parametrize("field_name", ["repetitions", "max_concurrency"])
+def test_input_rejects_zero_repetitions_or_concurrency(field_name):
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        _input(**{field_name: 0})
 
 
 @pytest.mark.parametrize(

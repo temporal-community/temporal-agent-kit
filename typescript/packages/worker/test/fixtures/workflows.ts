@@ -467,9 +467,11 @@ export const MidTurnProbeAgent = defineAgent({
   create: ({ runner }) => {
     const released = new Set<string>();
     const joined: boolean[] = [];
+    const senders: unknown[] = [];
     let publishedAfterSibling = false;
     setHandler(releaseSignal, (which) => void released.add(which));
     setHandler(defineQuery<boolean[]>("joined"), () => joined);
+    setHandler(defineQuery<unknown[]>("senders"), () => senders);
     setHandler(defineQuery<boolean>("published_after_sibling"), () => publishedAfterSibling);
     setHandler(defineQuery<boolean>("closed"), () => runner.closed);
     return {
@@ -479,6 +481,7 @@ export const MidTurnProbeAgent = defineAgent({
       },
       async steer({ text }, ctx) {
         joined.push(ctx.joined_turn);
+        senders.push(ctx.sender);
         return { text: `steer:${text}:joined=${ctx.joined_turn}:turn=${ctx.turn_number}` };
       },
       async outlive({ text }) {

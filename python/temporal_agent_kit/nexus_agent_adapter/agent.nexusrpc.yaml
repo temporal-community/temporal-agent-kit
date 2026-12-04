@@ -54,10 +54,29 @@ $defs:
         type: object
         additionalProperties: true
         description: "The agent's @agent.init data, for an agent that takes it. The agent validates it when the session starts."
+      sender:
+        $ref: "#/$defs/MessageSender"
     required:
       - sessionId
       - msgType
       - payload
+    additionalProperties: false
+
+  MessageSender:
+    type: object
+    description: "Who sent the message, when the caller knows: a chat connector sets it from the platform's verified sender, a person or a bot. The agent's handler and tools read it from MessageContext; it never enters the handler's payload, so the model cannot set it. Agent Kit does not authenticate it, so it is as trustworthy as the callers allowed to reach this endpoint."
+    properties:
+      platform:
+        type: string
+        description: "The system the IDs belong to, e.g. slack, teams, linear"
+      userId:
+        type: string
+        description: "A person: the one who sent the message, or, with botId, the one the bot says it sent the message for. Never a bot's own account. With botId, the platform verifies only the bot, so this is the bot's claim"
+      botId:
+        type: string
+        description: "The bot or app that sent the message, when one did"
+    required:
+      - platform
     additionalProperties: false
 
   StartConfig:

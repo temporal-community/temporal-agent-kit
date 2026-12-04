@@ -24,6 +24,7 @@ from temporal_agent_kit.agent_protocol import (
     AutoApprovalCriteria,
     CloseReason,
     MessageDisposition,
+    MessageSender,
     PendingApproval,
     PendingCallback,
     PendingTurn,
@@ -32,6 +33,7 @@ from temporal_agent_kit.agent_protocol import (
 from temporal_agent_kit.agent_protocol.agent_interface import CallbackResultAck
 from temporal_agent_kit.nexus_agent_adapter.generated import (
     ApprovalPolicy,
+    MessageSender as NexusMessageSender,
     PollMessagesOutput,
     ProvideCallbackResultInput,
     ProvideCallbackResultInputResult,
@@ -222,6 +224,34 @@ async def test_send_agent_message_without_start_config_uses_the_agents_defaults(
     kwargs = mock_agent_client.start_and_submit_message.await_args.kwargs
     assert kwargs["start_config"] == AgentConfig()
     assert kwargs["start_data"] is None
+    assert kwargs["sender"] is None
+
+
+@patch("temporal_agent_kit.nexus_agent_adapter.handler.AgentClient")
+async def test_send_agent_message_forwards_the_sender_beside_the_payload(
+    mock_agent_client_cls: MagicMock,
+) -> None:
+    mock_agent_client = mock_agent_client_cls.return_value
+    mock_agent_client.start_and_submit_message = AsyncMock(
+        return_value=AgentMessageReply(
+            turn_number=1, turn_id="t", message_id="m", disposition=MessageDisposition.OPENED
+        )
+    )
+    handler = AgentServiceHandler(client=MagicMock(), config=_CONFIG)
+
+    await handler.send_agent_message(
+        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", user_id="U123"))
+    )
+
+    call = mock_agent_client.start_and_submit_message.await_args
+    assert call.kwargs["sender"] == MessageSender(platform="slack", user_id="U123")
+    assert "U123" not in str(call.args)
+
+    await handler.send_agent_message(
+        _ctx(), _send_input(sender=NexusMessageSender(platform="slack", bot_id="B1"))
+    )
+    call = mock_agent_client.start_and_submit_message.await_args
+    assert call.kwargs["sender"] == MessageSender(platform="slack", bot_id="B1")
 
 
 async def test_send_agent_message_rejects_an_invalid_start_config_as_bad_request() -> None:

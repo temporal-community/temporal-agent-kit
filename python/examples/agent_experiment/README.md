@@ -60,3 +60,5 @@ and container expiry without model credentials.
 bazel test //python/tests/examples/agent_experiment:test_csv_experiment \
   --test_env=PATH --test_env=HOME
 ```
+
+For plain pytest, set `AGENT_KIT_TEST_DOCKER=1` to enable the Docker tests.

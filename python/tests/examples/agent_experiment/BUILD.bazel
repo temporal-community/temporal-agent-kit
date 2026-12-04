@@ -3,6 +3,7 @@ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
 agent_kit_pytest_test(
     name = "test_csv_experiment",
     srcs = ["test_csv_experiment.py"],
+    env = {"AGENT_KIT_TEST_DOCKER": "1"},
     imports = ["../../.."],
     tags = [
         "manual",

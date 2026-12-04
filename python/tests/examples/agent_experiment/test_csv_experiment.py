@@ -1,15 +1,18 @@
-"""Test that offline evals reopen the Pydantic AI trial's Docker workspace."""
+"""Test CSV artifact scoring and reopening a trial's Docker workspace."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 from collections.abc import AsyncIterator
 from subprocess import run
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from examples.agent_experiment import conversion
+from examples.agent_experiment import conversion, evaluators
 from examples.agent_experiment.evaluators import CsvToJsonEvals
 from examples.agent_experiment.run import PROMPTS, make_worker, plugins, run_experiment
 from examples.agent_experiment.sandbox import (
@@ -28,6 +31,35 @@ from pydantic_ai.models.function import (
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.testing import WorkflowEnvironment
+
+requires_docker = pytest.mark.skipif(
+    os.environ.get("AGENT_KIT_TEST_DOCKER") != "1",
+    reason="Set AGENT_KIT_TEST_DOCKER=1 to run Docker tests.",
+)
+
+
+async def test_csv_eval_fails_when_json_integer_exceeds_decoder_limit(monkeypatch):
+    limit = sys.int_info.str_digits_check_threshold
+    oversized_amount = "9" * (limit + 1)
+    monkeypatch.setattr(
+        evaluators,
+        "read_csv_output",
+        AsyncMock(
+            return_value={
+                "status": "saved",
+                "output": f'[{{"item":"notebook","amount":{oversized_amount}}}]',
+            }
+        ),
+    )
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(limit)
+        outcome = await evaluators.check_json_rows.activity([], "csv-turn")
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+
+    assert (outcome.status, outcome.verdict, outcome.value) == ("completed", "fail", 0)
+    assert outcome.reasoning == "sales.json could not be decoded as JSON."
 
 
 async def _convert_csv(
@@ -79,6 +111,7 @@ async def _remove_workspace(turn_id: str) -> None:
     )
 
 
+@requires_docker
 async def test_experiment_runs_all_prompts_and_reopens_each_closed_trials_workspace(
     monkeypatch,
 ):
@@ -153,6 +186,7 @@ async def test_experiment_runs_all_prompts_and_reopens_each_closed_trials_worksp
         )
 
 
+@requires_docker
 async def test_workspace_expires_after_the_turn_is_marked_finished(monkeypatch):
     monkeypatch.setenv("CSV_EXPERIMENT_RETENTION_SECONDS", "1")
     turn_id = str(uuid4())

@@ -32,8 +32,8 @@ async def check_json_rows(evaluation: EvaluatorInput) -> EvaluatorResult:
 
     try:
         rows = json.loads(output["output"])
-    except json.JSONDecodeError:
-        return _failed("sales.json is not valid JSON.")
+    except ValueError:
+        return _failed("sales.json could not be decoded as JSON.")
     if rows != _EXPECTED_ROWS:
         return _failed(
             "sales.json does not match the expected rows, values, and order."

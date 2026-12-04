@@ -23,10 +23,11 @@ __all__ = ["EvaluatorInput", "EvaluatorResult", "PassFail", "activity_evaluator_
 
 @dataclass(frozen=True)
 class EvaluatorInput:
-    """The requested turn ID and the retained events captured through that turn."""
+    """The requested turn, its retained events, and an optional reference output."""
 
     turn_id: str
     events: AgentEvents
+    expected_output: JsonValue = None
 
     @property
     def turn_events(self) -> AgentEvents:
@@ -97,6 +98,11 @@ _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
 class _EvaluatorMetadata(NamedTuple):
     name: str
     pass_fail: bool
+
+
+class _EvaluatorContext(BaseModel):
+    turn_id: str
+    expected_output: JsonValue = None
 
 
 def _get_evaluator_metadata(evaluator: object) -> _EvaluatorMetadata | None:
@@ -217,14 +223,35 @@ def _define_evaluator(
         decorated = evaluate
         if kind == "activity":
             @activity.defn(name=evaluator_name)
-            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
-                return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+            async def run(
+                events: list[AgentEvent], turn_id: str | _EvaluatorContext
+            ) -> EvaluatorResult:
+                context = (
+                    _EvaluatorContext(turn_id=turn_id)
+                    if isinstance(turn_id, str)
+                    else turn_id
+                )
+                return await evaluate(
+                    EvaluatorInput(
+                        turn_id=context.turn_id,
+                        events=AgentEvents(events),
+                        expected_output=context.expected_output,
+                    )
+                )
 
             @wraps(evaluator, updated=())
             async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult:
+                context = (
+                    evaluation.turn_id
+                    if evaluation.expected_output is None
+                    else _EvaluatorContext(
+                        turn_id=evaluation.turn_id,
+                        expected_output=evaluation.expected_output,
+                    )
+                )
                 return await workflow.execute_activity(
                     run,
-                    args=[evaluation.events.all, evaluation.turn_id],
+                    args=[evaluation.events.all, context],
                     start_to_close_timeout=timedelta(minutes=5),
                     retry_policy=_EVALUATOR_RETRY,
                 )

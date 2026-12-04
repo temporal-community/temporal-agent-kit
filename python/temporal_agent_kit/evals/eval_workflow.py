@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from copy import deepcopy
 from datetime import timedelta
 from typing import Literal, TypeVar, overload
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
@@ -26,12 +27,22 @@ from temporal_agent_kit.evals.evaluators import (
     _get_evaluator_metadata,
     _validate_evaluator_result,
 )
-from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
+from temporal_agent_kit.evals.trajectory_activities import (
+    AgentTurn,
+    TrajectoryActivities,
+)
 
-__all__ = ["EvalSuiteResult", "eval_suite_defn"]
+__all__ = ["EvalSuiteInput", "EvalSuiteResult", "eval_suite_defn"]
 
 _RETRY = RetryPolicy(maximum_attempts=3)
 _SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
+
+
+class EvalSuiteInput(BaseModel):
+    """An agent turn and optional reference output for its evaluators."""
+
+    source: AgentTurn
+    expected_output: JsonValue = None
 
 
 class EvalSuiteResult(BaseModel):
@@ -61,8 +72,8 @@ def eval_suite_defn(
 
     Register the class in the worker's workflows and pass its evaluators to
     ``AgentKitPlugin(evaluators=...)`` on the client.
-    Start its generated ``run`` with an ``AgentTurn`` to capture once and run the evaluators
-    concurrently. The Workflow type defaults to the class name.
+    Start its generated ``run`` with an ``AgentTurn``. To supply an expected output, wrap the
+    turn in an ``EvalSuiteInput``. The Workflow type defaults to the class name.
     """
 
     def decorate(suite: _Suite) -> _Suite:
@@ -97,7 +108,13 @@ def eval_suite_defn(
 def _suite_run(
     suite: type, evaluators: dict[str, tuple[Evaluator, bool]]
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
-    async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
+    async def run(self: object, request: AgentTurn | EvalSuiteInput) -> EvalSuiteResult:
+        if isinstance(request, EvalSuiteInput):
+            source = request.source
+            expected_output = request.expected_output
+        else:
+            source = request
+            expected_output = None
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             source,
@@ -107,7 +124,11 @@ def _suite_run(
         outcomes = await asyncio.gather(
             *(
                 _run_evaluator(
-                    evaluator, trajectory.events, trajectory.turn_id, pass_fail=pass_fail
+                    evaluator,
+                    trajectory.events,
+                    trajectory.turn_id,
+                    expected_output,
+                    pass_fail=pass_fail,
                 )
                 for evaluator, pass_fail in evaluators.values()
             )
@@ -123,7 +144,10 @@ def _suite_run(
 
     run.__qualname__ = f"{suite.__qualname__}.run"
     run.__module__ = suite.__module__
-    run.__annotations__ = {"source": AgentTurn, "return": EvalSuiteResult}
+    run.__annotations__ = {
+        "request": AgentTurn | EvalSuiteInput,
+        "return": EvalSuiteResult,
+    }
     return workflow.run(run)
 
 
@@ -138,13 +162,25 @@ def _determine_suite_verdict(checks: Sequence[EvaluatorResult]) -> _SuiteVerdict
 
 
 async def _run_evaluator(
-    evaluator: Evaluator, events: list[AgentEvent], turn_id: str, *, pass_fail: bool
+    evaluator: Evaluator,
+    events: list[AgentEvent],
+    turn_id: str,
+    expected_output: JsonValue,
+    *,
+    pass_fail: bool,
 ) -> EvaluatorResult:
     try:
         if getattr(evaluator, "activity", None) is None:
-            # Nested payloads are mutable even when their event models are frozen.
+            # Isolate mutable inputs across inline evaluators in the same Workflow.
             events = [event.model_copy(deep=True) for event in events]
-        outcome = await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+            expected_output = deepcopy(expected_output)
+        outcome = await evaluator(
+            EvaluatorInput(
+                turn_id=turn_id,
+                events=AgentEvents(events),
+                expected_output=expected_output,
+            )
+        )
         # A passed-through dispatcher can decode into the host's EvaluatorResult class.
         if not isinstance(outcome, EvaluatorResult):
             outcome = EvaluatorResult.model_validate(outcome.model_dump())

@@ -7,6 +7,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":agent_events",
+        ":agent_experiment",
         ":eval_workflow",
         ":evaluators",
         ":trajectory_activities",
@@ -62,6 +63,20 @@ py_library(
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/stream_merge:__init__",
         "//python/temporal_agent_kit/stream_merge:cursor",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "agent_experiment",
+    srcs = ["agent_experiment.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":eval_workflow",
+        ":trajectory_activities",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],

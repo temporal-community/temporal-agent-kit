@@ -214,6 +214,47 @@ evaluators with `pass_fail=True`, a failure gives `fail`. If none fail and at le
 errors, the verdict is `incomplete`. Otherwise, if there are no failures or errors and at least one `pass`, the result is `pass`.
 If all of those evaluators skip or there are none, the verdict is `unscored`.
 
+## Run an agent experiment
+
+Use `AgentExperiment` to compare agent configurations on the same inputs. A **trial** runs
+one task with one variant. After the agent closes, the suite evaluates the trial's final
+turn, including completed turns whose handler reported an error.
+
+Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
+[Set up the eval suite](#run-an-eval-suite), then register `AgentExperiment` on the task queue
+that runs the suite.
+
+### Experiment inputs
+
+- `agent` is the agent's Workflow Type.
+- `agent_task_queue` is the queue the agent's worker polls. It can be the same queue as the
+  experiment and eval suite or a different queue.
+- `eval_suite` is the Workflow Type of the eval suite used for every trial.
+- `tasks` lists the work to give the agent. Each `ExperimentTask` has an ID, a handler
+  name, and the payload to send as the agent's initial message.
+- `variants` lists the agent configurations to compare. Each variant has an ID and can
+  supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
+  `start_data` to use the agent's normal startup behavior.
+- `repetitions` is the number of trials to run for each task and variant pair. It defaults to one.
+- `max_concurrency` limits the number of trials in flight. It defaults to four and must be
+  positive.
+- `trial_timeout_seconds` gives each trial a shared time budget for running the agent and its
+  eval suite. It defaults to 300 seconds and must be at least one second.
+
+Invalid input fails the workflow with `ValidationError`. If you configure a workflow retry
+policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying invalid input.
+
+### Experiment results
+
+The workflow returns `AgentExperimentResult` with three fields.
+
+- `experiment_id` is the experiment's Workflow ID.
+- `experiment_run_id` is the experiment's Run ID.
+- `trials` contains the outcome of each trial. Each outcome identifies the task and variant by
+  `task_id` and `variant_id` and includes the available workflow and turn references,
+  evaluation results, and workflow errors. Use distinct IDs within each list so you can tell
+  which task and variant produced each outcome.
+
 ## Choose the events to inspect
 
 - `all` gives you the original envelopes with their agent, turn, message, and timestamp.

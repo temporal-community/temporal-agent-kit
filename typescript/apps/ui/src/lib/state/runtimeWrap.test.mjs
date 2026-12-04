@@ -142,9 +142,9 @@ describe("identical failures stack instead of filling the grid", () => {
     assert.equal(stacked[0].data.detail, err);
   });
 
-  /* Calls that ran together did not retry each other: the card says how many failed, and the
-     focus fold counts every one of them, not the card standing in for them. */
-  it("stacks a failed parallel batch as a count, and the fold counts each call", () => {
+  /* Calls that ran together did not retry each other: the card says how many failed, and it stays
+     when the focus view drops the call that succeeded. */
+  it("stacks a failed parallel batch as a count, and keeps it in focus", () => {
     const err = "UpstreamTimeout";
     const frames = [
       frame("turn_started", { user_message: "go", turn_number: 1 }),
@@ -158,11 +158,8 @@ describe("identical failures stack instead of filling the grid", () => {
     const stacked = toolsOf(buildAgentGraph(frames)).filter((node) => node.data.title === "fetch");
     assert.equal(stacked.length, 1);
     assert.equal(stacked[0].data.state, "15 failed", "a batch is not fifteen retries");
-    const fold = buildAgentGraph(frames, { focus: true }).nodes.find((node) => node.id === "tool-finished");
-    assert.deepEqual(fold.data.statusCounts, [
-      { status: "failed", count: 15 },
-      { status: "done", count: 1 }
-    ]);
+    const focused = toolsOf(buildAgentGraph(frames, { focus: true }));
+    assert.deepEqual(focused.map((node) => [node.data.title, node.data.state]), [["fetch", "15 failed"]]);
   });
 
   it("keeps a failed batch and a later retry of it apart", () => {

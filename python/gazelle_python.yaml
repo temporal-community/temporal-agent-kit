@@ -127,6 +127,7 @@ manifest:
     pycparser: pycparser
     pydantic: pydantic
     pydantic_ai: pydantic_ai_slim
+    pydantic_ai_harness: pydantic_ai_harness
     pydantic_core: pydantic_core
     pydantic_extra_types: pydantic_extra_types
     pydantic_graph: pydantic_graph
@@ -179,6 +180,8 @@ manifest:
     temporalio.worker: temporalio
     temporalio.workflow: temporalio
     tenacity: tenacity
+    tiktoken: tiktoken
+    tiktoken_ext: tiktoken
     truststore: truststore
     typer: typer
     types_aiobotocore_s3: types_aiobotocore_s3

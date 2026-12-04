@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from itertools import product
 
 import pytest
@@ -271,13 +272,46 @@ def test_input_validates_matrix(fields, reason):
         _input(**fields)
 
 
-async def test_invalid_wire_input_fails_experiment(experiment_env):
+async def test_experiment_accepts_maximum_trial_timeout(experiment_env):
+    async with asyncio.timeout(10):
+        (run,) = (
+            await experiment_env.execute_workflow(
+                AgentExperiment.run,
+                _input(trial_timeout_seconds=3_153_599_995),
+                id="maximum-trial-timeout",
+                task_queue="experiments",
+            )
+        ).runs
+    assert run.eval_result.verdict == "pass"
+
+
+@pytest.mark.parametrize(
+    ("invalid_fields", "field_name"),
+    [
+        ({"cases": []}, "cases"),
+        ({"trial_timeout_seconds": 3_153_599_996}, "trial_timeout_seconds"),
+        ({"trial_timeout_seconds": 86_400_000_000_000}, "trial_timeout_seconds"),
+    ],
+    ids=["empty-cases", "timeout-over-cap", "timeout-overflow"],
+)
+async def test_invalid_wire_input_fails_experiment(
+    experiment_env, invalid_fields, field_name
+):
     client = experiment_env
-    with pytest.raises(WorkflowFailureError) as error:
-        await client.execute_workflow(
-            AgentExperiment.run,
-            {"cases": []},
-            id="invalid-experiment",
-            task_queue="experiments",
-        )
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input().model_dump(mode="json") | invalid_fields,
+        id="invalid-experiment",
+        task_queue="experiments",
+    )
+    async with asyncio.timeout(10):
+        with pytest.raises(WorkflowFailureError) as error:
+            await handle.result()
     assert error.value.cause.type == "InvalidExperimentInput"
+    assert field_name in error.value.cause.message
+    assert error.value.cause.non_retryable
+    history = await handle.fetch_history()
+    assert not any(
+        event.HasField("start_child_workflow_execution_initiated_event_attributes")
+        for event in history.events
+    )

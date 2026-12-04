@@ -138,7 +138,8 @@ examples = [
     "fastapi[standard]>=0.136.3",  # packaged web app used by the examples; pulls in uvicorn
     "openai>=3.8.0",  # direct Responses API calls in the OpenAI Hello evaluators
     "openai-agents>=0.22.0",  # the OpenAI Agents SDK example (examples/openai_hello, examples/react_agent)
-    "pydantic-ai-slim[temporal]>=2.53",  # the Pydantic AI example (examples/pydantic_ai_hello)
+    "pydantic-ai-slim[openai,temporal]>=2.53",  # the Pydantic AI examples use OpenAI models
+    "pydantic-ai-harness==0.69.0",  # Docker workspace and filesystem tools for the CSV experiment
     "strands-agents>=1.64.0",  # the Strands Agents example (examples/strands_hello)
     "botocore>=1.40.61,<2",
     "mcp-types>=2.2.0,<3",

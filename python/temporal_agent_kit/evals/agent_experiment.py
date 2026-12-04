@@ -42,6 +42,8 @@ __all__ = [
 
 _MAX_RUNS = 100
 _CLOSE_GRACE_SECONDS = 5
+# Reserve the agent's close grace within Temporal's 100-year duration cap.
+_MAX_TRIAL_TIMEOUT_SECONDS = 100 * 365 * 24 * 60 * 60 - _CLOSE_GRACE_SECONDS
 _ACTIVITY_RETRY = RetryPolicy(maximum_attempts=3)
 
 
@@ -70,7 +72,7 @@ class AgentExperimentInput(BaseModel):
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1, le=20)
-    trial_timeout_seconds: int = Field(default=300, ge=1)
+    trial_timeout_seconds: int = Field(default=300, ge=1, le=_MAX_TRIAL_TIMEOUT_SECONDS)
 
     @model_validator(mode="after")
     def validate_matrix(self) -> Self:

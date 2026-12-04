@@ -62,7 +62,7 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
-from temporal_agent_kit.evals.evaluators import _EVALUATOR_ATTR
+from temporal_agent_kit.evals.evaluators import _get_evaluator_metadata
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
@@ -134,7 +134,7 @@ def _tool_activities(
 def _evaluator_activities(evaluators: Sequence[Evaluator]) -> list[Callable[..., Any]]:
     bindings: dict[str, Callable[..., Any]] = {}
     for evaluator in evaluators:
-        if not callable(evaluator) or not isinstance(getattr(evaluator, _EVALUATOR_ATTR, None), str):
+        if _get_evaluator_metadata(evaluator) is None:
             raise TypeError(
                 f"AgentKitPlugin(evaluators=...) got {evaluator!r}, which is not an Agent Kit "
                 "evaluator. Pass evaluators declared with @agent.evaluator_defn or "

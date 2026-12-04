@@ -13,7 +13,7 @@ with workflow.unsafe.imports_passed_through():
     from pydantic import BaseModel, Field
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import ToolErrorEvent, ToolStartEvent
-    from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
+    from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult, PassFail
 
 _REPLY_WORD_LIMIT = 40
 
@@ -101,7 +101,7 @@ async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
     )
 
 
-@agent.activity_evaluator_defn
+@agent.activity_evaluator_defn(pass_fail=True)
 async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Judge whether the selected turn used the earlier context it depended on."""
     earlier, requests, replies = _judge_messages(evaluation)
@@ -124,13 +124,12 @@ async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorRes
         return EvaluatorResult(status="skipped", reasoning=judgment.reason)
     return EvaluatorResult(
         status="completed",
-        value=int(judgment.verdict == "pass"),
-        value_range=(0, 1),
+        verdict=PassFail(judgment.verdict),
         reasoning=judgment.reason,
     )
 
 
-@agent.activity_evaluator_defn
+@agent.activity_evaluator_defn(pass_fail=True)
 async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     """Check that every nonblank source agent reply in the selected turn stays within 40 words."""
     lengths = [
@@ -145,8 +144,9 @@ async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     longest = max(lengths)
     return EvaluatorResult(
         status="completed",
-        value=int(longest <= _REPLY_WORD_LIMIT),
-        value_range=(0, 1),
+        value=longest,
+        verdict=PassFail.PASS if longest <= _REPLY_WORD_LIMIT else PassFail.FAIL,
+        details={"max_words": _REPLY_WORD_LIMIT},
         reasoning=f"Longest reply: {longest} words. Limit: {_REPLY_WORD_LIMIT}.",
     )
 

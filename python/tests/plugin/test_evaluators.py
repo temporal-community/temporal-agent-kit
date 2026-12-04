@@ -48,6 +48,7 @@ with workflow.unsafe.imports_passed_through():
         EvalSuiteResult,
         EvaluatorInput,
         EvaluatorResult,
+        PassFail,
     )
     from temporal_agent_kit.evals.trajectory_activities import (
         CAPTURE_TRAJECTORY_ACTIVITY,
@@ -63,7 +64,12 @@ with workflow.unsafe.imports_passed_through():
         ToolCall,
     )
     from tests.conformance.scripted_agent import ScriptedAgent
-    from tests.plugin.eval_suite_fixture import ScriptedAgentEvals
+    from tests.plugin.eval_suite_fixture import (
+        BrevityAndErrorEvals,
+        MetadataOnlyEvals,
+        ScriptedAgentEvals,
+        reported_activity_error,
+    )
 
 
 class _WrappingCodec(PayloadCodec):
@@ -81,7 +87,19 @@ class _WrappingCodec(PayloadCodec):
 @pytest.mark.parametrize(
     ("result", "message"),
     [
-        ({"status": "completed"}, "completed outcomes require a value"),
+        ({"status": "completed"}, "completed outcomes require a value or verdict"),
+        (
+            {"status": "completed", "value": 1, "pass_fail": True},
+            "completed pass/fail outcomes require a verdict",
+        ),
+        (
+            {"status": "skipped", "reasoning": "No reply", "verdict": PassFail.PASS},
+            "cannot include a value or verdict",
+        ),
+        (
+            {"status": "error", "reasoning": "Judge unavailable", "verdict": PassFail.FAIL},
+            "cannot include a value or verdict",
+        ),
         (
             {"status": "completed", "value": "1", "value_range": (0, 1)},
             "value_range requires a numeric value",
@@ -113,6 +131,149 @@ def test_evaluator_result_rejects_invalid_values_and_ranges(result, message):
 def test_evaluator_result_accepts_numeric_values_within_inclusive_range(value):
     result = EvaluatorResult(status="completed", value=value, value_range=(0, 1))
     assert result.value == value
+
+
+def test_evaluator_result_string_pass_value_does_not_set_verdict():
+    result = EvaluatorResult(status="completed", value="pass")
+
+    decoded = EvaluatorResult.model_validate_json(result.model_dump_json())
+
+    assert decoded.value == "pass"
+    assert decoded.verdict is None
+    assert not decoded.pass_fail
+
+
+@pytest.mark.parametrize(
+    (
+        "pass_fail",
+        "activity_result",
+        "reply_words",
+        "brevity_verdict",
+        "verdict",
+        "error_kind",
+        "reasoning",
+    ),
+    [
+        pytest.param(
+            True,
+            EvaluatorResult(status="completed", value=1),
+            3,
+            PassFail.PASS,
+            "incomplete",
+            "execution",
+            "InvalidEvaluatorResult: pass_fail=True requires a verdict",
+            id="check-returned-only-a-value",
+        ),
+        pytest.param(
+            False,
+            EvaluatorResult(status="completed", verdict=PassFail.FAIL),
+            3,
+            None,
+            "unscored",
+            "execution",
+            "InvalidEvaluatorResult: a verdict requires pass_fail=True",
+            id="metadata-returned-a-verdict",
+        ),
+        pytest.param(
+            True,
+            None,
+            3,
+            PassFail.PASS,
+            "incomplete",
+            "reported",
+            "Could not score in the Activity.",
+            id="reported-error-takes-precedence-over-pass",
+        ),
+        pytest.param(
+            True,
+            None,
+            41,
+            PassFail.FAIL,
+            "fail",
+            "reported",
+            "Could not score in the Activity.",
+            id="fail-takes-precedence-over-reported-error",
+        ),
+        pytest.param(
+            True,
+            EvaluatorResult(
+                status="error", error_kind="reported", reasoning="Judge unavailable."
+            ),
+            3,
+            PassFail.PASS,
+            "incomplete",
+            "reported",
+            "Judge unavailable.",
+            id="activity-error-without-the-check-flag",
+        ),
+    ],
+)
+async def test_suite_handles_activity_results_using_evaluator_declarations(
+    pass_fail, activity_result, reply_words, brevity_verdict, verdict, error_kind, reasoning
+):
+    suite, check = (
+        (BrevityAndErrorEvals, reported_activity_error)
+        if pass_fail
+        else (MetadataOnlyEvals, count_failed_tools)
+    )
+
+    @activity.defn(name=CAPTURE_TRAJECTORY_ACTIVITY)
+    async def capture(source: AgentTurn) -> CapturedTrajectory:
+        turn_id = "turn-1"
+        return CapturedTrajectory(
+            turn_id=turn_id,
+            events=[
+                AgentEvent(
+                    agent_id="source",
+                    turn_id=turn_id,
+                    turn_number=source.turn_number,
+                    timestamp=0,
+                    event=event,
+                )
+                for event in (
+                    TurnStarted(),
+                    MessageHandlerEnd(output={"text": "word " * reply_words}),
+                    TurnEnded(),
+                )
+            ],
+        )
+
+    activities = [capture]
+    if pass_fail:
+        activities.append(hello_evals.reply_is_brief.activity)
+    if activity_result is None:
+        activities.append(check.activity)
+    else:
+
+        @activity.defn(name=check.__name__)
+        async def other_worker_check(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
+            return activity_result
+
+        activities.append(other_worker_check)
+
+    async with (
+        await WorkflowEnvironment.start_local(plugins=[AgentKitPlugin()]) as env,
+        Worker(
+            env.client,
+            task_queue="evals",
+            workflows=[suite],
+            activities=activities,
+        ),
+    ):
+        result = await env.client.execute_workflow(
+            suite.run,
+            AgentTurn(workflow_id="source", run_id="run", turn_number=1),
+            id="eval",
+            task_queue="evals",
+            execution_timeout=timedelta(seconds=15),
+        )
+
+    assert result.verdict == verdict
+    assert result.results[check.__name__] == EvaluatorResult(
+        status="error", pass_fail=pass_fail, error_kind=error_kind, reasoning=reasoning
+    )
+    if brevity_verdict is not None:
+        assert result.results["reply_is_brief"].verdict is brevity_verdict
 
 
 def test_suite_validates_evaluators_at_definition_time():
@@ -249,7 +410,9 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     assert later_turn.turn_events.source_events.all == second
     assert (await run_activity(hello_evals.full_context_understanding, first_turn)).status == "skipped"
     assert (await run_activity(hello_evals.request_type, first_turn)).value == "greeting"
-    assert (await run_activity(hello_evals.full_context_understanding, later_turn)).value == 1
+    context = await run_activity(hello_evals.full_context_understanding, later_turn)
+    assert context.verdict is PassFail.PASS
+    assert context.value is None
     assert (await run_activity(hello_evals.request_type, later_turn)).value == "weather_request"
     assert (await run_activity(total_input_tokens, later_turn)).status == "skipped"
     assert formats == ["_RequestClassification", "_ContextJudgment", "_RequestClassification"]
@@ -303,7 +466,7 @@ async def test_context_judge_skips_completed_turn_without_reply(monkeypatch):
     result = await hello_evals.full_context_understanding.activity(events, "turn-2")
 
     assert result == EvaluatorResult(
-        status="skipped", reasoning="No request and reply pair to judge."
+        status="skipped", pass_fail=True, reasoning="No request and reply pair to judge."
     )
 
 
@@ -381,8 +544,12 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
             )
 
     assert attempts == {1, 2, 3}
+    assert result.verdict == "pass"
     assert result.results["inline_reply_length"].value == len("Parent reply.")
-    assert result.results["reply_is_brief"].value == 1
+    assert result.results["reply_is_brief"].verdict is PassFail.PASS
+    skipped = result.results["full_context_understanding"]
+    assert skipped.pass_fail
+    assert skipped.status == "skipped"
     assert result.results["count_failed_tools"] == EvaluatorResult(
         status="error",
         error_kind="reported",
@@ -486,27 +653,34 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert failed_result.schema_version == 1
     assert failed_result.source == first_turn
     assert clean_result.source.turn_number == clean.turn_number
+    assert failed_result.verdict == "fail"
+    assert clean_result.verdict == "unscored"
     assert set(clean_result.results) == {
         "clear_reply_text",
         "count_failed_tools",
         "crashing_inline_evaluator",
         "dispatched_prior_tool_errors",
+        "full_context_understanding",
         "inline_reply_length",
         "invalid_inline_result",
         "prior_tool_errors",
         "reply_is_brief",
-        "reported_activity_error",
         "reported_inline_error",
         "total_input_tokens",
         "unavailable_judge",
     }
     assert failed_result.results["clear_reply_text"].value == 1
     assert failed_result.results["inline_reply_length"].value == len(source_text)
+    assert failed_result.results["inline_reply_length"].verdict is PassFail.PASS
     assert failed_result.results["count_failed_tools"].value == 1
     assert clean_result.results["count_failed_tools"].value == 0
     assert clean_result.results["count_failed_tools"].error_kind is None
-    assert failed_result.results["reply_is_brief"].value == 0
+    long_reply = failed_result.results["reply_is_brief"]
+    assert long_reply.verdict is PassFail.FAIL
+    assert long_reply.value == len(source_text.split())
+    assert long_reply.details == {"max_words": 40}
     assert clean_result.results["reply_is_brief"].status == "skipped"
+    assert clean_result.results["reply_is_brief"].pass_fail
     assert failed_result.results["total_input_tokens"].value == 19
     assert clean_result.results["total_input_tokens"].value == 19
     invalid = clean_result.results["invalid_inline_result"]
@@ -514,7 +688,8 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert invalid.value is None
     assert invalid.error_kind == "execution"
     assert invalid.reasoning == (
-        "InvalidEvaluatorResult: Value error, skipped and error outcomes require reasoning and no score"
+        "InvalidEvaluatorResult: Value error, skipped and error outcomes require reasoning "
+        "and cannot include a value or verdict"
     )
     previous = failed_result.results["prior_tool_errors"]
     assert previous.status == "skipped"
@@ -531,9 +706,6 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     )
     assert clean_result.results["reported_inline_error"] == EvaluatorResult(
         status="error", error_kind="reported", reasoning="Could not score inline."
-    )
-    assert clean_result.results["reported_activity_error"] == EvaluatorResult(
-        status="error", error_kind="reported", reasoning="Could not score in the Activity."
     )
 
     scheduled = {

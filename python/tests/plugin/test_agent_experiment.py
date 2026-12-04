@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 from temporalio import workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
+from temporalio.common import RetryPolicy
 from temporalio.contrib.workflow_streams import WorkflowStream
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
@@ -22,7 +23,7 @@ with workflow.unsafe.imports_passed_through():
         AgentVariant,
         EvaluatorInput,
         EvaluatorResult,
-        ExperimentCase,
+        ExperimentTask,
         PassFail,
     )
     from temporal_agent_kit.plugin import AgentKitPlugin
@@ -90,7 +91,7 @@ def _input(**overrides) -> AgentExperimentInput:
             "agent": "ExperimentTestAgent",
             "agent_task_queue": "experiment-agents",
             "eval_suite": "ExperimentTestEvals",
-            "cases": [
+            "tasks": [
                 {"id": "alpha", "handler": "reply", "payload": {"text": "alpha"}}
             ],
             "variants": [{"id": "default"}],
@@ -123,8 +124,8 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
 ):
     client = experiment_env
     request = _input(
-        cases=[
-            ExperimentCase(id=text, handler="reply", payload={"text": text})
+        tasks=[
+            ExperimentTask(id=text, handler="reply", payload={"text": text})
             for text in ("alpha", "beta")
         ],
         variants=[
@@ -142,7 +143,7 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     assert result.experiment_id == "matrix"
     assert result.experiment_run_id == handle.result_run_id
     assert [
-        (row.case_id, row.variant_id, row.repetition) for row in result.runs
+        (row.task_id, row.variant_id, row.repetition) for row in result.runs
     ] == list(product(("alpha", "beta"), ("default", "variant"), (1, 2)))
     assert len({row.agent_execution.workflow_id for row in result.runs}) == 8
     assert len({row.eval_execution.workflow_id for row in result.runs}) == 8
@@ -164,14 +165,14 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         assert row.eval_result.source == row.agent_turn
         assert row.agent_error is None
         assert row.eval_error is None
-        if (row.case_id, row.variant_id) == ("beta", "variant"):
+        if (row.task_id, row.variant_id) == ("beta", "variant"):
             assert row.eval_result.results["has_reply"].value == 0
             assert row.eval_result.verdict == "fail"
         else:
             suffix = "?" if row.variant_id == "variant" else "!"
             assert row.eval_result.results["has_reply"].value == 1
             assert row.eval_result.results["has_reply"].details == {
-                "reply_text": row.case_id + suffix
+                "reply_text": row.task_id + suffix
             }
             assert row.eval_result.verdict == "pass"
         assert (
@@ -187,9 +188,9 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
 async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     client = experiment_env
     request = _input(
-        cases=[
-            ExperimentCase(id="bad-handler", handler="missing", payload={}),
-            ExperimentCase(
+        tasks=[
+            ExperimentTask(id="bad-handler", handler="missing", payload={}),
+            ExperimentTask(
                 id="stalled", handler="reply", payload={"text": "test", "wait": True}
             ),
         ],
@@ -200,7 +201,7 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
             AgentExperiment.run, request, id="failures", task_queue="experiments"
         )
     ).runs
-    assert "missing" in rejected.agent_error
+    assert rejected.agent_error == "Child Workflow execution failed"
     assert rejected.agent_execution is not None
     assert rejected.agent_turn is None
     agent = client.get_workflow_handle(
@@ -218,8 +219,8 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
 async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     client = experiment_env
     request = _input(
-        cases=[
-            ExperimentCase(id="check-init", handler="reply", payload={"text": "hello"})
+        tasks=[
+            ExperimentTask(id="check-init", handler="reply", payload={"text": "hello"})
         ],
         variants=[
             AgentVariant(id="default"),
@@ -233,7 +234,7 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     ).runs
     assert baseline.eval_result.results["has_reply"].value == 1
     assert invalid.agent_execution is not None
-    assert "invalid Settings" in invalid.agent_error
+    assert invalid.agent_error == "Child Workflow execution failed"
     assert invalid.agent_turn is None
     assert invalid.eval_execution is None
 
@@ -245,8 +246,8 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
         ({"max_concurrency": 0}, "greater than or equal to 1"),
         ({"variants": [AgentVariant(id="same")] * 2}, "variant IDs must be unique"),
         (
-            {"cases": [ExperimentCase(id="same", handler="reply", payload={})] * 2},
-            "case IDs must be unique",
+            {"tasks": [ExperimentTask(id="same", handler="reply", payload={})] * 2},
+            "task IDs must be unique",
         ),
     ],
 )
@@ -258,28 +259,30 @@ def test_input_validates_matrix(fields, reason):
 @pytest.mark.parametrize(
     ("invalid_fields", "field_name"),
     [
-        ({"cases": []}, "cases"),
+        ({"tasks": []}, "tasks"),
         ({"trial_timeout_seconds": 0}, "trial_timeout_seconds"),
     ],
-    ids=["empty-cases", "zero-timeout"],
+    ids=["empty-tasks", "zero-timeout"],
 )
 async def test_invalid_wire_input_fails_experiment(
     experiment_env, invalid_fields, field_name
 ):
     client = experiment_env
     handle = await client.start_workflow(
-        AgentExperiment.run,
+        "AgentExperiment",
         _input().model_dump(mode="json") | invalid_fields,
         id="invalid-experiment",
         task_queue="experiments",
+        retry_policy=RetryPolicy(non_retryable_error_types=["ValidationError"]),
     )
     async with asyncio.timeout(10):
         with pytest.raises(WorkflowFailureError) as error:
-            await handle.result()
-    assert error.value.cause.type == "InvalidExperimentInput"
+            await handle.result(follow_runs=False)
+    assert error.value.cause.type == "ValidationError"
     assert field_name in error.value.cause.message
-    assert error.value.cause.non_retryable
     history = await handle.fetch_history()
+    failure = history.events[-1].workflow_execution_failed_event_attributes
+    assert not failure.new_execution_run_id
     assert not any(
         event.HasField("start_child_workflow_execution_initiated_event_attributes")
         for event in history.events

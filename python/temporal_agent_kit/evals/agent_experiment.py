@@ -25,7 +25,6 @@ __all__ = [
     "WorkflowExecution",
 ]
 
-_MAX_RUNS = 100
 _CLOSE_GRACE_SECONDS = 5
 
 
@@ -53,7 +52,7 @@ class AgentExperimentInput(BaseModel):
     cases: list[ExperimentCase] = Field(min_length=1)
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
-    max_concurrency: int = Field(default=4, ge=1, le=20)
+    max_concurrency: int = Field(default=4, ge=1)
     trial_timeout_seconds: int = Field(default=300, ge=1)
 
     @model_validator(mode="after")
@@ -62,8 +61,6 @@ class AgentExperimentInput(BaseModel):
             raise ValueError("experiment case IDs must be unique")
         if len({variant.id for variant in self.variants}) != len(self.variants):
             raise ValueError("experiment variant IDs must be unique")
-        if len(self.cases) * len(self.variants) * self.repetitions > _MAX_RUNS:
-            raise ValueError(f"experiment matrix cannot exceed {_MAX_RUNS} trials")
         return self
 
 

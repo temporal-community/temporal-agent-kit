@@ -321,7 +321,7 @@ The workflow returns `AgentExperimentResult` with three fields.
 
 - `experiment_id` is the experiment's Workflow ID.
 - `experiment_run_id` is the experiment's Run ID.
-- `runs` contains one result per trial. Each result identifies the task and variant by
+- `trials` contains the outcome of each trial. Each outcome identifies the task and variant by
   `task_id` and `variant_id` and includes the available workflow and turn references,
   evaluation results, and workflow errors.
 

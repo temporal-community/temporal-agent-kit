@@ -20,8 +20,8 @@ __all__ = [
     "AgentExperimentInput",
     "AgentExperimentResult",
     "AgentVariant",
-    "ExperimentRunResult",
     "ExperimentTask",
+    "ExperimentTrialResult",
     "WorkflowExecution",
 ]
 
@@ -71,8 +71,8 @@ class WorkflowExecution(BaseModel):
     run_id: str
 
 
-class ExperimentRunResult(BaseModel):
-    """The outcome of one matrix cell, with agent and scoring failures recorded separately."""
+class ExperimentTrialResult(BaseModel):
+    """The outcome of one trial, with agent and scoring failures recorded separately."""
 
     task_id: str
     variant_id: str
@@ -90,7 +90,7 @@ class AgentExperimentResult(BaseModel):
 
     experiment_id: str
     experiment_run_id: str
-    runs: list[ExperimentRunResult]
+    trials: list[ExperimentTrialResult]
 
 
 @workflow.defn(failure_exception_types=[ValidationError])
@@ -104,7 +104,7 @@ class AgentExperiment:
 
         async def run_trial(
             index: int, task: ExperimentTask, variant: AgentVariant, repetition: int
-        ) -> ExperimentRunResult:
+        ) -> ExperimentTrialResult:
             async with slots:
                 trial_id = f"agent-experiment/{info.run_id}/{index}"
                 return await _run_trial(request, trial_id, task, variant, repetition)
@@ -115,13 +115,13 @@ class AgentExperiment:
             for variant in request.variants
             for repetition in range(1, request.repetitions + 1)
         )
-        runs = await asyncio.gather(
+        trials = await asyncio.gather(
             *(run_trial(index, *cell) for index, cell in enumerate(matrix, start=1))
         )
         return AgentExperimentResult(
             experiment_id=info.workflow_id,
             experiment_run_id=info.run_id,
-            runs=list(runs),
+            trials=list(trials),
         )
 
 
@@ -131,8 +131,8 @@ async def _run_trial(
     task: ExperimentTask,
     variant: AgentVariant,
     repetition: int,
-) -> ExperimentRunResult:
-    result = ExperimentRunResult(
+) -> ExperimentTrialResult:
+    result = ExperimentTrialResult(
         task_id=task.id, variant_id=variant.id, repetition=repetition
     )
     timeout = timedelta(seconds=request.trial_timeout_seconds)

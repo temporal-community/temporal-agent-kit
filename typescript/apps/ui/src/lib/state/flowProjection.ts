@@ -1743,31 +1743,54 @@ function addRuntimeFlowEdges(
     const asker = modelId ? modelInteractionNodeId(modelId) : undefined;
     return asker && dataById.get(asker)?.state === "running" ? asker : undefined;
   };
+  /* Calls that carry a model_interaction_id own a tool only when the stream says so: being next in
+     order says nothing about who asked for it. The id-less opener's model card keeps the order. */
+  const attributedModel = (id: string): boolean =>
+    isModelInteractionNodeId(id) ||
+    id === "mi-parallel" ||
+    (isFoldGroupNodeId(id) && dataById.get(id as RuntimeNodeId)?.variant === "model");
+  const toolFlowNode = (id: string): boolean =>
+    isToolRuntimeNodeId(id) ||
+    id === "tool-parallel" ||
+    (isFoldGroupNodeId(id) && dataById.get(id as RuntimeNodeId)?.variant === "tool");
+  /* The card that asked for a tool, as the swimlanes place it: the call's own card, or the fold
+     holding it. A model call ends before its tools start, so a running tool's asker has often
+     folded into the finished calls already. */
+  const foldOfModel = new Map<string, string>();
+  for (const fold of ["mi-summary", "mi-parallel"] as const) {
+    if (!orderSet.has(fold)) continue;
+    for (const run of dataById.get(fold)?.runs ?? []) for (const id of run.ids) foldOfModel.set(id, fold);
+  }
+  const askerOf = (modelId: string | undefined): string | undefined => {
+    if (!modelId) return undefined;
+    const id = modelInteractionNodeId(modelId);
+    return orderSet.has(id) ? id : foldOfModel.get(modelId);
+  };
 
+  /* The finished folds total the turn so far, not a step in it: linked by order, they read as
+     feeding whatever runs next. The flow passes over them; the model calls' fold still links to
+     what its calls asked for. */
+  const linked = order.filter((id) => id !== "mi-summary" && id !== "tool-finished");
   let sources: string[] = [];
-  for (const segment of runtimeFlowSegments(order, dataById)) {
+  for (const segment of runtimeFlowSegments(linked, dataById)) {
     for (const target of segment.ids) {
-      if (target === "tool-parallel" || target === "tool-finished" || isFoldGroupNodeId(target)) {
+      if (target === "tool-parallel" || isFoldGroupNodeId(target)) {
         const memberIds = dataById.get(target)?.runs?.flatMap((run) => run.ids) ?? [];
         let linked = false;
         for (const memberId of memberIds) {
-          const tool = tools.get(memberId);
-          if (!tool?.requestedByModelId) continue;
-          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
-          if (!orderSet.has(modelNodeId)) continue;
-          pushEdge(modelNodeId, target);
+          const asker = askerOf(tools.get(memberId)?.requestedByModelId);
+          if (!asker) continue;
+          pushEdge(asker, target);
           linked = true;
         }
         if (linked) continue;
       }
       if (isToolRuntimeNodeId(target)) {
         const tool = tools.get(target.slice("tool:".length));
-        if (tool?.requestedByModelId) {
-          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
-          if (orderSet.has(modelNodeId)) {
-            pushEdge(modelNodeId, target);
-            continue;
-          }
+        const asker = askerOf(tool?.requestedByModelId);
+        if (asker) {
+          pushEdge(asker, target);
+          continue;
         }
         if (tool && !tool.wasRequested) {
           for (const source of sources) {
@@ -1781,9 +1804,9 @@ function addRuntimeFlowEdges(
         /* A model call is linked to the tools it asked for, never to ones the agent's code ran on
            its own: nothing on the stream says that tool fed this call. */
         if (isModelFlowNode(target) && isToolRuntimeNodeId(source) && !tools.get(source.slice("tool:".length))?.wasRequested) continue;
+        if (toolFlowNode(target) && attributedModel(source)) continue;
         const toolFoldSource =
           source === "tool-parallel" ||
-          source === "tool-finished" ||
           (isFoldGroupNodeId(source) && dataById.get(source as RuntimeNodeId)?.variant === "tool");
         if (isModelFlowNode(target) && toolFoldSource) continue;
         const asker = isModelFlowNode(target) ? runningAsker(source) : undefined;

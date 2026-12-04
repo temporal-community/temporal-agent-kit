@@ -242,8 +242,64 @@ describe("parallel model calls", () => {
       mi("c")
     ]);
     const into = (target) => edges.filter((edge) => edge.target === target).map((edge) => edge.source).sort();
-    assert.deepEqual(into("mi:a"), ["mi-summary"]);
+    assert.deepEqual(into("mi:a"), [], "the finished calls' card feeds nothing");
     assert.deepEqual(into("mi-parallel"), into("mi:a"), "the idle peers share the first call's sources");
     assert.ok(!edges.some((edge) => edge.source === toolId && edge.target.startsWith("mi:")), "no edge from the peer's tool");
+  });
+
+  it("link a tool only to the call the stream says asked for it", () => {
+    const mi = (id, model = "jev") => frame("model_interaction_started", { model_interaction_id: id, model });
+    const list = [frame("turn_started", { user_message: "go", turn_number: 1 }), mi("x")];
+    list.push(frame("model_interaction_ended", { model_interaction_id: "x", model: "jev" }), mi("a"), mi("b"));
+    for (const id of ["p1", "p2", "p3"]) list.push(frame("tool_start", { tool_id: id, tool_name: "get_pull_request", tool_input: {} }));
+    const { nodes, edges } = buildAgentGraph(list, { focus: false });
+    assert.ok(nodes.some((node) => node.id === "tool-parallel"), "the code's calls fold beside the running models");
+    assert.ok(
+      !edges.some((edge) => edge.target === "tool-parallel" && edge.source.startsWith("mi")),
+      "no model asked for them, so none links to them"
+    );
+  });
+
+  /* A model call ends before its tools start (see the model_tool_loop golden), so from the second
+     loop on the call that asked is inside the finished calls' card. */
+  it("lead from the finished calls' card to a tool one of its calls asked for, and only that", () => {
+    const call = (id) => [
+      frame("model_interaction_started", { model_interaction_id: id, model: "claude" }),
+      frame("tool_requested", { tool_id: `t-${id}`, tool_name: "add", tool_input: {}, model_interaction_id: id }),
+      frame("model_interaction_ended", { model_interaction_id: id, model: "claude" })
+    ];
+    const list = [frame("turn_started", { user_message: "go", turn_number: 1 }), ...call("m1")];
+    list.push(frame("tool_start", { tool_id: "t-m1", tool_name: "add" }), frame("tool_end", { tool_id: "t-m1", tool_name: "add", tool_output: 5 }));
+    list.push(...call("m2"), frame("tool_start", { tool_id: "t-m2", tool_name: "add" }));
+    for (const focus of [true, false]) {
+      const { nodes, edges } = buildAgentGraph(list, { focus });
+      assert.ok(nodes.some((node) => node.id === "mi-summary"), "both calls finished and folded");
+      assert.ok(edges.some((edge) => edge.source === "mi-summary" && edge.target === "tool:t-m2"), "the card leads to the tool m2 asked for");
+      assert.ok(!edges.some((edge) => edge.target === "mi-summary"), "and nothing leads into it");
+    }
+    const code = buildAgentGraph([...list, frame("tool_end", { tool_id: "t-m2", tool_name: "add", tool_output: 1 }), frame("tool_start", { tool_id: "code", tool_name: "lookup", tool_input: {} })]);
+    assert.ok(!code.edges.some((edge) => edge.source === "mi-summary" && edge.target === "tool:code"), "never to one the code ran");
+  });
+
+  it("leave the finished folds unlinked while a call runs beside them", () => {
+    const requested = (id, by) => frame("tool_requested", { tool_id: id, tool_name: "get_pull_request", tool_input: { id }, model_interaction_id: by });
+    const list = [
+      frame("turn_started", { user_message: "go", turn_number: 1 }),
+      frame("model_interaction_started", { model_interaction_id: "x", model: "jev" }),
+      frame("model_interaction_ended", { model_interaction_id: "x", model: "jev" }),
+      frame("model_interaction_started", { model_interaction_id: "live", model: "claude" }),
+      frame("thought_summary", { model_interaction_id: "live", delta: { delta: "Reading the pull requests." } })
+    ];
+    for (const id of ["d1", "d2"]) {
+      list.push(requested(id, "live"), frame("tool_start", { tool_id: id, tool_name: "get_pull_request", tool_input: { id } }));
+      list.push(frame("tool_end", { tool_id: id, tool_name: "get_pull_request", tool_output: "ok" }));
+    }
+    list.push(requested("r1", "live"), frame("tool_start", { tool_id: "r1", tool_name: "get_pull_request", tool_input: { id: "r1" } }));
+    const { nodes, edges } = buildAgentGraph(list, { focus: true });
+    for (const fold of ["mi-summary", "tool-finished"]) {
+      assert.ok(nodes.some((node) => node.id === fold), `${fold} is drawn`);
+      assert.ok(!edges.some((edge) => edge.source === fold || edge.target === fold), `and ${fold} links to nothing`);
+    }
+    assert.ok(edges.some((edge) => edge.source === "mi:live" && edge.target === "tool:r1"), "the live call still leads to its tool");
   });
 });

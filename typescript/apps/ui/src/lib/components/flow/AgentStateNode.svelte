@@ -1264,7 +1264,9 @@
     color: var(--accent);
   }
 
-  .thought-disclosure {
+  /* Ruled off from a result or usage above it; first in the body, a running call with nothing
+     reported yet, it has nothing to be ruled off from. */
+  .thought-disclosure:not(:first-child) {
     border-top: 1px solid var(--color-border-primary);
     padding-top: var(--gap-sm);
   }

@@ -83,3 +83,15 @@ agent_kit_pytest_test(
         "@pypi//pytest",
     ],
 )
+
+agent_kit_pytest_test(
+    name = "test_concurrent_queries",
+    srcs = ["test_concurrent_queries.py"],
+    imports = ["../../.."],
+    deps = [
+        ":_helpers",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/tests:conftest",
+        "@pypi//pytest",
+    ],
+)

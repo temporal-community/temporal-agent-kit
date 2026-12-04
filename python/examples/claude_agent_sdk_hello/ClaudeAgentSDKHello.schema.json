@@ -4,16 +4,6 @@
   "init_data": null,
   "handlers": {
     "ask": {
-      "description": "Ask Claude something. Sent while Claude is working, it waits for the current turn to end.",
-      "mid_turn": "enqueue",
-      "input": {
-        "$ref": "#/$defs/TextMessage"
-      },
-      "output": {
-        "$ref": "#/$defs/TextReply"
-      }
-    },
-    "btw": {
       "description": "Steer Claude while it is working. Sent while Claude is idle, it is asked like `ask`.",
       "mid_turn": "accept",
       "input": {

@@ -500,7 +500,7 @@ async def test_full_session_lifecycle(monkeypatch: pytest.MonkeyPatch, tmp_path:
                         turn5_task = asyncio.create_task(_send_turn(client, "Run steered tool.", approve=True))
                         await turn_reached_llm.wait()
                         await client.submit_message(
-                            ClaudeAgentSDKHelloWorkflow.btw.__name__,
+                            ClaudeAgentSDKHelloWorkflow.ask.__name__,
                             {"text": "Make it short."},
                         )
                         hold_turn.set()
@@ -516,7 +516,7 @@ async def test_full_session_lifecycle(monkeypatch: pytest.MonkeyPatch, tmp_path:
                         turn6_task = asyncio.create_task(_send_turn(client, "Write a poem."))
                         await turn_reached_llm.wait()
                         await client.submit_message(
-                            ClaudeAgentSDKHelloWorkflow.btw.__name__,
+                            ClaudeAgentSDKHelloWorkflow.ask.__name__,
                             {"text": "Too late."},
                         )
                         hold_turn.set()

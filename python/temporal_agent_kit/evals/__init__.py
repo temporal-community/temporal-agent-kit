@@ -10,7 +10,7 @@ from temporal_agent_kit.evals.agent_experiment import (
     ExperimentTrialResult,
     WorkflowExecution,
 )
-from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult
+from temporal_agent_kit.evals.eval_workflow import EvalSuiteInput, EvalSuiteResult
 from temporal_agent_kit.evals.evaluators import (
     EvaluatorInput,
     EvaluatorResult,
@@ -25,6 +25,7 @@ __all__ = [
     "AgentExperimentResult",
     "AgentTurn",
     "AgentVariant",
+    "EvalSuiteInput",
     "EvalSuiteResult",
     "EvaluatorInput",
     "EvaluatorResult",

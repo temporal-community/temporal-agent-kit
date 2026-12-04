@@ -231,7 +231,8 @@ that runs the suite.
   experiment and eval suite or a different queue.
 - `eval_suite` is the Workflow Type of the eval suite used for every trial.
 - `tasks` lists the work to give the agent. Each `ExperimentTask` has an ID, a handler
-  name, and the payload to send as the agent's initial message.
+  name, and the payload to send as the agent's initial message. Set `expected_output` to
+  supply a JSON reference value to the eval suite through `EvaluatorInput.expected_output`.
 - `variants` lists the agent configurations to compare. Each variant has an ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.

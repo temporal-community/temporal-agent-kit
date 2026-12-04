@@ -76,7 +76,12 @@ async def has_reply(evaluation: EvaluatorInput) -> EvaluatorResult:
         status="completed",
         value=reply_count,
         verdict=PassFail.PASS if reply_count else PassFail.FAIL,
-        details={"reply_text": events.reply_text} if reply_count == 1 else None,
+        details={
+            "reply_text": events.reply_text,
+            "expected_output": evaluation.expected_output,
+        }
+        if reply_count == 1
+        else None,
     )
 
 
@@ -125,7 +130,12 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     client = experiment_env
     request = _input(
         tasks=[
-            ExperimentTask(id=text, handler="reply", payload={"text": text})
+            ExperimentTask(
+                id=text,
+                handler="reply",
+                payload={"text": text},
+                expected_output={"text": text},
+            )
             for text in ("alpha", "beta")
         ],
         variants=[
@@ -172,7 +182,8 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
             suffix = "?" if row.variant_id == "variant" else "!"
             assert row.eval_result.results["has_reply"].value == 1
             assert row.eval_result.results["has_reply"].details == {
-                "reply_text": row.task_id + suffix
+                "reply_text": row.task_id + suffix,
+                "expected_output": {"text": row.task_id},
             }
             assert row.eval_result.verdict == "pass"
         assert (

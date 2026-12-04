@@ -1,0 +1,14 @@
+load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+
+agent_kit_pytest_test(
+    name = "test_verifier",
+    srcs = ["test_verifier.py"],
+    imports = ["../../.."],
+    deps = [
+        "//python/examples/claude_csv_eval:container",
+        "//python/examples/claude_csv_eval:verify",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "//python/tests:conftest",
+        "@pypi//pytest",
+    ],
+)

@@ -32,7 +32,7 @@ import {
   type FoldStatus,
   type FoldRun
 } from "$lib/state/foldRuns";
-import { sameModelNumbers } from "$lib/state/modelCallNumbers";
+import { sameModelNeedsTag } from "$lib/state/modelCallNumbers";
 import { formatDuration, modelInteractionIdOf } from "$lib/state/replayLog";
 import { NO_THOUGHT_SUMMARY, thoughtDeltaText } from "$lib/state/thoughtSummary";
 import { toolOutputText } from "$lib/state/toolOutput";
@@ -600,9 +600,9 @@ function summarizeAgentInterface(
     .filter((item) => item.name);
 }
 
-/** What a card is called aloud. A model card's pill is its number among same-model calls, so it is part of the name. */
+/** What a card is called aloud. A model card's peer tag is its interaction id, so it is part of the name. */
 const nodeName = (data: AgentNodeData): string =>
-  data.variant === "model" && data.subtitle ? `${data.title} ${data.subtitle}` : data.title;
+  data.variant === "model" && data.subtitle ? `${data.title} · ${data.subtitle}` : data.title;
 
 function node(
   id: string,
@@ -3606,10 +3606,11 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const state = mi?.state ?? "idle";
         const unreported = mi?.unreportedTokens ? 1 : 0;
         const modelName = mi?.model ?? "unknown model";
-        /* Numbered among the calls that ran together with it (its flow group), as Logs and Chat number them. */
+        /* Tagged among the calls that ran together with it (its flow group), as Logs and Chat tag them. */
         const group = mi ? [...s.modelInteractions.values()].filter((other) => other.flowGroup === mi.flowGroup) : [];
-        const callNumber = mi ? (sameModelNumbers(group.map((other) => other.model))[group.indexOf(mi)] ?? null) : null;
-        const duplicateModel = callNumber != null;
+        const needsTag = sameModelNeedsTag(group.map((other) => other.model));
+        const peerTag = mi != null && needsTag[group.indexOf(mi)] ? mi.id : null;
+        const duplicateModel = peerTag != null;
         const hasThought =
           mi != null && (mi.reasoningState === "running" || mi.reasoningState === "captured");
         const thoughtSeconds =
@@ -3642,7 +3643,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           variant: "model",
           title: modelName,
           state,
-          subtitle: callNumber != null ? `#${callNumber}` : undefined,
+          subtitle: peerTag ?? undefined,
           detail: liveReply,
           markdown: liveReply != null ? true : undefined,
           active: activeNodeId === id,

@@ -70,9 +70,9 @@ describe("parallel model interactions", () => {
     assert.equal(byId(graph, "mi:mi-a").data.title, "gpt-5.4-mini");
     assert.equal(byId(graph, "mi:mi-b").data.title, "gpt-5.4-mini");
     assert.equal(byId(graph, "mi:mi-c").data.title, "claude-sonnet-4-6");
-    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "#1", "same-model calls are numbered by start order, as in Logs");
-    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "#2");
-    assert.equal(byId(graph, "mi:mi-b").ariaLabel?.split(",")[0], "gpt-5.4-mini #2", "said aloud too, or both read as one model");
+    assert.equal(byId(graph, "mi:mi-a").data.subtitle, "mi-a", "same-model calls are tagged by interaction id, as in Logs");
+    assert.equal(byId(graph, "mi:mi-b").data.subtitle, "mi-b");
+    assert.equal(byId(graph, "mi:mi-b").ariaLabel?.split(",")[0], "gpt-5.4-mini · mi-b", "said aloud too, or both read as one model");
     assert.equal(byId(graph, "mi:mi-c").data.subtitle, undefined);
     assert.equal(
       byId(graph, "mi:mi-a").data.nodeWidth,

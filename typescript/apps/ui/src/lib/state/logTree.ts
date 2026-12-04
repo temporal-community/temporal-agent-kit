@@ -11,7 +11,7 @@ import type { SubagentUnavailableCode } from "$lib/api/types";
 import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
 import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow } from "$lib/state/codeModeNesting";
-import { numberedModel, sameModelNumbers } from "$lib/state/modelCallNumbers";
+import { labeledModel, sameModelNeedsTag } from "$lib/state/modelCallNumbers";
 import type { ReplayLogRow, ReplayMarkerTone } from "$lib/state/replayLog";
 import { traceSteps, type StepState, type TraceStep } from "$lib/state/replyStatus";
 
@@ -147,15 +147,22 @@ function groupParallelSiblings(
       members.add(member);
       grouped.add(member);
     }
-    const numbers = kind === "model" ? sameModelNumbers(cluster.map((member) => member.step.name)) : [];
+    const needsTag =
+      kind === "model" ? sameModelNeedsTag(cluster.map((member) => member.step.name)) : [];
 
     let totalTokens = 0;
     let minStart = Number.POSITIVE_INFINITY;
     let maxTime = 0;
     const allRows: ReplayLogRow[] = [];
     for (const [index, member] of cluster.entries()) {
-      const number = numbers[index] ?? null;
-      if (number != null) member.step = { ...member.step, name: numberedModel(member.step.name, number) };
+      if (needsTag[index]) {
+        const interactionId =
+          member.step.rows.find((row) => row.modelInteractionId)?.modelInteractionId ?? null;
+        member.step = {
+          ...member.step,
+          name: labeledModel(member.step.name, interactionId, true)
+        };
+      }
       for (const row of member.step.rows) {
         allRows.push(row);
         if (kind === "model" && row.usage?.total) totalTokens += row.usage.total;

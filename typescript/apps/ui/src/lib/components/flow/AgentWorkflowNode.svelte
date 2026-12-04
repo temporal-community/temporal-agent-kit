@@ -307,6 +307,16 @@
     pointer-events: auto;
   }
 
+  /* A mark beside words sits a tenth of the font size low, to center on the letters rather than
+     the line box (AgentStateNode's title-wrap explains the number). */
+  .workflow-title-row > :global(:first-child:not(.workflow-title)) {
+    translate: 0 0.1em;
+  }
+
+  .workflow-title-row {
+    font-size: var(--font-xl);
+  }
+
   .workflow-title-row :global(.subagent-mark) {
     flex: 0 0 auto;
     color: var(--accent);
@@ -451,7 +461,6 @@
      carries the handler's description. */
   .handler {
     min-width: 0;
-    max-width: 96px;
     overflow: hidden;
     padding: var(--gap-2xs) var(--gap-md);
     border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--color-border-primary));
@@ -467,7 +476,6 @@
 
   .handler.more {
     flex: 0 0 auto;
-    max-width: none;
     border-color: var(--color-border-primary);
     background: var(--color-surface-overlay-secondary);
     color: var(--color-content-tertiary);

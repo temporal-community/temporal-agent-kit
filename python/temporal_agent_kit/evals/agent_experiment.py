@@ -92,6 +92,7 @@ class AgentExperimentResult(BaseModel):
     """Trial results in case, variant, then one-based repetition order."""
 
     experiment_id: str
+    experiment_run_id: str
     runs: list[ExperimentRunResult]
 
 
@@ -129,7 +130,11 @@ class AgentExperiment:
         runs = await asyncio.gather(
             *(run_trial(index, *cell) for index, cell in enumerate(matrix, start=1))
         )
-        return AgentExperimentResult(experiment_id=info.workflow_id, runs=list(runs))
+        return AgentExperimentResult(
+            experiment_id=info.workflow_id,
+            experiment_run_id=info.run_id,
+            runs=list(runs),
+        )
 
 
 async def _run_trial(

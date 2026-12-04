@@ -289,10 +289,9 @@ The suite determines its verdict from the checks, in this order.
 
 Register `AgentExperiment` and the selected eval suite on the same worker task queue.
 Use `AgentKitPlugin(evaluators=YourSuite.evaluators)` on that worker's client to register the
-experiment and eval activities. Import `AgentExperiment` and the experiment input types from
-`temporal_agent_kit.evals`. The agent can run on the same queue or on a separate queue.
-Start an experiment with
-`AgentExperimentInput`:
+trajectory capture and evaluator Activities. Import `AgentExperiment` and `AgentExperimentInput`
+from `temporal_agent_kit.evals`. The agent can run on the same queue or on a separate queue.
+Start an experiment with `AgentExperimentInput`:
 
 - `agent` and `agent_task_queue` select the agent workflow type and task queue.
 - `eval_suite` names the suite workflow type used for all trials.
@@ -306,10 +305,10 @@ Start an experiment with
 
 Each case, variant, and repetition starts a fresh agent execution with the case as its
 initial message. Once the agent closes after going idle, the eval suite scores turn 1,
-including turns with a handler error. The workflow returns one row per trial in case,
-variant, and one-based repetition order. Each row includes the available execution and
-turn references, the suite verdict, evaluator results, and workflow errors. The workflow
-result is available subject to Temporal retention.
+including turns with a handler error. The workflow returns its Workflow ID (`experiment_id`),
+Run ID (`experiment_run_id`), and one row per trial in case, variant, and one-based repetition
+order. Each row includes the available execution and turn references, the suite verdict,
+evaluator results, and workflow errors. The result is available subject to Temporal retention.
 
 Run the [CSV-to-JSON experiment](../../python/examples/pydantic_docker/README.md) to see
 three prompt variants run against one case in Docker. An Activity evaluator reopens each turn’s

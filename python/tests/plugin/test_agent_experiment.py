@@ -143,10 +143,10 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     assert result.experiment_id == "matrix"
     assert result.experiment_run_id == handle.result_run_id
     assert [
-        (row.task_id, row.variant_id, row.repetition) for row in result.runs
+        (row.task_id, row.variant_id, row.repetition) for row in result.trials
     ] == list(product(("alpha", "beta"), ("default", "variant"), (1, 2)))
-    assert len({row.agent_execution.workflow_id for row in result.runs}) == 8
-    assert len({row.eval_execution.workflow_id for row in result.runs}) == 8
+    assert len({row.agent_execution.workflow_id for row in result.trials}) == 8
+    assert len({row.eval_execution.workflow_id for row in result.trials}) == 8
     history = await handle.fetch_history()
     child_completed = {
         event.child_workflow_execution_completed_event_attributes.workflow_execution.workflow_id: event.event_id
@@ -158,7 +158,7 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         for event in history.events
         if event.HasField("start_child_workflow_execution_initiated_event_attributes")
     }
-    for row in result.runs:
+    for row in result.trials:
         assert row.agent_turn.workflow_id == row.agent_execution.workflow_id
         assert row.agent_turn.run_id == row.agent_execution.run_id
         assert row.agent_turn.turn_number == 1
@@ -200,7 +200,7 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
         await client.execute_workflow(
             AgentExperiment.run, request, id="failures", task_queue="experiments"
         )
-    ).runs
+    ).trials
     assert rejected.agent_error == "Child Workflow execution failed"
     assert rejected.agent_execution is not None
     assert rejected.agent_turn is None
@@ -231,7 +231,7 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
         await client.execute_workflow(
             AgentExperiment.run, request, id="start-data", task_queue="experiments"
         )
-    ).runs
+    ).trials
     assert baseline.eval_result.results["has_reply"].value == 1
     assert invalid.agent_execution is not None
     assert invalid.agent_error == "Child Workflow execution failed"

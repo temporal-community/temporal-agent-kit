@@ -289,6 +289,12 @@ interface ModelInteractionRuntime {
   flowGroup: number;
 }
 
+/* The stream says when a thought starts but not when it ends; a call writing its reply has stopped
+   thinking. Still "running", the card kept it open and sized for it, and squeezed the reply out. */
+function endThoughtOnReply(mi: ModelInteractionRuntime): void {
+  if (mi.reasoningState === "running") mi.reasoningState = "captured";
+}
+
 /**
  * A message handler that joined the open turn: its own input, model work and reply, apart
  * from the opener's, which keeps the fold's top-level fields. Scalar fields only, for the
@@ -2355,6 +2361,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         if (interactionId) {
           const mi = modelInteractionRuntime(interactionId);
           mi.replyText += frame.data.text;
+          endThoughtOnReply(mi);
           markRuntimeNode(modelInteractionNodeId(interactionId));
         }
         markLaneOutput(laneState);
@@ -2692,6 +2699,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (interactionId) {
         const mi = modelInteractionRuntime(interactionId);
         mi.replyText += frame.data.text;
+        endThoughtOnReply(mi);
         markRuntimeNode(modelInteractionNodeId(interactionId));
       }
       markOutput();

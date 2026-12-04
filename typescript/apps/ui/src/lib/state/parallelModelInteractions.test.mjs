@@ -31,6 +31,26 @@ const edgeBetween = (graph, source, target) =>
   graph.edges.find((edge) => edge.source === source && edge.target === target);
 
 describe("parallel model interactions", () => {
+  /* Kept "Thinking…" until the call ended, the open thought took the card's height and squeezed the
+     streaming reply to nothing, leaving a rule above an empty slot. */
+  it("ends a call's thought when its reply starts, so the reply has room", () => {
+    const thinking = [
+      frame("turn_started", { user_message: "go" }),
+      frame("model_interaction_started", { model: "claude", model_interaction_id: "c" }),
+      frame("thought_summary", { model_interaction_id: "c", delta: { delta: "No verified results." } })
+    ];
+    assert.equal(byId(buildAgentGraph(thinking), "mi:c").data.thought.streaming, true);
+    const replying = [...thinking, frame("reply_delta", { model_interaction_id: "c", text: "Nothing verified." })];
+    const card = byId(buildAgentGraph(replying), "mi:c").data;
+    assert.equal(card.state, "running");
+    assert.equal(card.thought.streaming, false, "the thought is done once the reply starts");
+    assert.equal(card.detail, "Nothing verified.");
+    const replyOnly = [thinking[0], thinking[1], replying.at(-1)];
+    assert.equal(card.nodeHeight, byId(buildAgentGraph(replyOnly), "mi:c").data.nodeHeight, "sized for the reply");
+    const again = [...replying, frame("thought_summary", { model_interaction_id: "c", delta: { delta: " More." } })];
+    assert.equal(byId(buildAgentGraph(again), "mi:c").data.thought.streaming, true, "thinking again reopens it");
+  });
+
   it("renders concurrent model_interaction_id calls as separate cards with routed thoughts and no inter-model edge", () => {
     const frames = [
       frame("message_accepted", { handler: "ask", payload: { text: "Compare options" }, disposition: "opened" }),

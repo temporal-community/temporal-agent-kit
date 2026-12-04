@@ -287,34 +287,43 @@ The suite determines its verdict from the checks, in this order.
 
 ## Run an agent experiment
 
-Use `AgentExperiment` to compare agent configurations on the same inputs. A **case** is a
-handler name and the input to send as the agent's initial message. A **variant** supplies the
-agent's initialization data, such as a system prompt. An experiment can send the same message
-to agents initialized with different prompts and score each run with the same suite.
+Use `AgentExperiment` to compare agent configurations on the same inputs. A **trial** runs
+one task with one variant. After the agent closes, the suite evaluates the trial's final
+turn, including completed turns whose handler reported an error.
 
 Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
 [Set up the eval suite](#run-an-eval-suite), then register `AgentExperiment` on the task queue
-that runs the suite. In `AgentExperimentInput`, use `eval_suite` for the suite's Workflow Type,
-`agent` for the agent's Workflow Type, and `agent_task_queue` for the queue the agent's worker
-polls. The agent's queue can be the experiment and suite's task queue or a different one.
+that runs the suite.
 
-Give each case and variant a unique ID within its list. A variant's `start_data` supplies the
-agent's full initialization data. Omit it to use the agent's normal startup behavior.
-A **trial** is one run of one case with one variant. `repetitions` controls how many trials to
-run for each pair and defaults to one.
+### Experiment inputs
 
+- `agent` is the agent's Workflow Type.
+- `agent_task_queue` is the queue the agent's worker polls. It can be the same queue as the
+  experiment and eval suite or a different queue.
+- `eval_suite` is the Workflow Type of the eval suite used for every trial.
+- `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
+  name, and the payload to send as the agent's initial message.
+- `variants` lists the agent configurations to compare. Each variant has a unique ID and can
+  supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
+  `start_data` to use the agent's normal startup behavior.
+- `repetitions` is the number of trials to run for each task and variant pair. It defaults to one.
 - `max_concurrency` limits the number of trials in flight. It defaults to four and must be
   positive.
 - `trial_timeout_seconds` gives each trial a shared time budget for running the agent and its
   eval suite. It defaults to 300 seconds and must be at least one second.
 
-Each trial starts a fresh agent with the case as its initial message. After the agent closes,
-the suite evaluates the trial's final turn. Trials currently send one message, so that is
-turn 1. A completed turn can be scored even if its handler reported an error.
-The result includes `experiment_id` and `experiment_run_id`, plus one row per trial grouped
-by case and then variant in input order. Within each pair, repetitions are numbered starting
-at 1. Each row includes the available execution and turn references, suite verdict, evaluator
-results, and workflow errors. The result is available subject to Temporal retention.
+Invalid input fails the workflow with `ValidationError`. If you configure a workflow retry
+policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying invalid input.
+
+### Experiment results
+
+The workflow returns `AgentExperimentResult` with three fields.
+
+- `experiment_id` is the experiment's Workflow ID.
+- `experiment_run_id` is the experiment's Run ID.
+- `runs` contains one result per trial. Each result identifies the task and variant by
+  `task_id` and `variant_id` and includes the available workflow and turn references,
+  evaluation results, and workflow errors.
 
 ## Choose the events to inspect
 

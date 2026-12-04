@@ -20,10 +20,12 @@ function run({ tools = 0, reasoning = false } = {}) {
   const toolFrames = Array.from({ length: tools }, (_, i) => [
     frame("tool_requested", {
       tool_id: `t${i}`,
-      tool_name: "hub_write",
+      /* Distinct names: a run of one tool draws as one card with the filter off, and these
+         tests are about the grid the cards wrap into. */
+      tool_name: `hub_write_${i}`,
       tool_input: { i }
     }),
-    frame("tool_end", { tool_id: `t${i}`, tool_name: "hub_write", tool_output: "ok" })
+    frame("tool_end", { tool_id: `t${i}`, tool_name: `hub_write_${i}`, tool_output: "ok" })
   ]).flat();
   return buildAgentGraph([
     frame("turn_started", { user_message: "code", turn_number: 1 }),

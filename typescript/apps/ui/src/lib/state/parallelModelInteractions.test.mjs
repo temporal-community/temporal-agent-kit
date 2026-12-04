@@ -98,7 +98,7 @@ describe("parallel model interactions", () => {
     assert.ok(edgeBetween(done, "mi-summary", "output"), "the folded calls lead to the output");
     assert.equal(edgeBetween(done, "mi:mi-a", "output"), undefined);
     assert.equal(byId(done, "mi:mi-a"), undefined, "finished calls fold, filter or not");
-    assert.equal(byId(done, "mi-summary").data.title, "3 model calls");
+    assert.equal(byId(done, "mi-summary").data.title, "Model calls");
     assert.equal(edgeBetween(graph, "mi:mi-a", "mi:mi-b"), undefined, "no sequential edge between concurrent model cards");
     assert.equal(edgeBetween(graph, "mi:mi-b", "mi:mi-c"), undefined, "no sequential edge between concurrent model cards");
   });
@@ -161,7 +161,10 @@ describe("parallel model interactions", () => {
     assert.equal(mi1.data.thought?.text, "Thinking 1");
     assert.equal(mi2.data.thought?.text, "Thinking 2");
 
-    assert.ok(pre.position.y > mi2.position.y, "a tool the code ran sits in its own row under the model swimlanes");
+    /* Down is time: the code ran it before either model call, so its row comes first, and it is
+       never beside a model as if one had asked for it. */
+    assert.ok(pre.position.y < mi1.position.y, "a tool the code ran first sits in its own row above the model rows");
+    assert.equal(mi1.position.x, byId(graph, "mi:mi-2").position.x, "the model cards share column one");
     assert.equal(mi1.position.y, t1.position.y, "swimlane 1 places requested tool directly beside its model");
     assert.ok(mi1.position.x < t1.position.x, "swimlane 1 flows left-to-right");
     assert.ok(mi2.position.y > mi1.position.y, "second parallel model gets its own swimlane below the first");
@@ -169,6 +172,61 @@ describe("parallel model interactions", () => {
     const directToolEdge = edgeBetween(graph, "mi:mi-1", "tool:t-1");
     assert.equal(directToolEdge?.sourceHandle, "source-right", "model connects straight right-to-left into its tool");
     assert.equal(directToolEdge?.targetHandle, "target-left");
+  });
+
+  /* Down is time, across is cause: every model card starts a row and what it asked for follows
+     to its right, so the first column only ever holds models. */
+  it("starts a row at every model card, its requested tools to its right, wrapping under itself across the width", () => {
+    const frames = [
+      frame("message_accepted", { handler: "ask", payload: { text: "go" }, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" }),
+      frame("model_interaction_started", { model: "jev", model_interaction_id: "a" })
+    ];
+    for (let i = 0; i < 5; i += 1) {
+      frames.push(
+        frame("tool_requested", { tool_id: `ta-${i}`, tool_name: "lookup", tool_input: { i }, model_interaction_id: "a" }),
+        frame("tool_start", { tool_id: `ta-${i}`, tool_name: "lookup", tool_input: { i } })
+      );
+    }
+    frames.push(
+      frame("model_interaction_started", { model: "claude", model_interaction_id: "b" }),
+      frame("tool_requested", { tool_id: "tb", tool_name: "fetch", tool_input: {}, model_interaction_id: "b" }),
+      frame("tool_start", { tool_id: "tb", tool_name: "fetch", tool_input: {} })
+    );
+    const graph = buildAgentGraph(frames, { focus: false });
+    const a = byId(graph, "mi:a");
+    const b = byId(graph, "mi:b");
+    const ownTools = graph.nodes.filter((node) => node.id.startsWith("tool:ta-"));
+    assert.equal(a.position.x, b.position.x, "both models lead their rows in column one");
+    assert.ok(b.position.y > Math.max(...ownTools.map((node) => node.position.y)), "the next model starts below every tool the first asked for");
+    const firstRow = ownTools.filter((node) => node.position.y === a.position.y);
+    assert.ok(firstRow.length > 0 && firstRow.every((node) => node.position.x > a.position.x), "the first tools sit to the model's right");
+    assert.ok(
+      ownTools.some((node) => node.position.y > a.position.y && node.position.x === a.position.x),
+      "the rest wrap across the full width, column one included, so a busy model is not twice as tall"
+    );
+    assert.equal(byId(graph, "tool:tb").position.y, b.position.y, "a tool sits on its model's row");
+  });
+
+  /* A row says "this model asked for it", so only the stream may say so: a requested call with no
+     model_interaction_id is nobody's guess among several models. */
+  it("never puts a tool the stream does not attribute on a model's row", () => {
+    const frames = [
+      frame("message_accepted", { handler: "ask", payload: { text: "go" }, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" }),
+      frame("model_interaction_started", { model: "jev", model_interaction_id: "a" }),
+      frame("model_interaction_started", { model: "claude", model_interaction_id: "b" }),
+      /* Thinking, so each keeps its own card rather than folding as a bare running peer. */
+      frame("thought_summary", { model_interaction_id: "a", delta: { delta: "Checking." } }),
+      frame("thought_summary", { model_interaction_id: "b", delta: { delta: "Comparing." } }),
+      frame("tool_requested", { tool_id: "anon", tool_name: "lookup", tool_input: {} }),
+      frame("tool_start", { tool_id: "anon", tool_name: "lookup", tool_input: {} })
+    ];
+    const graph = buildAgentGraph(frames, { focus: false });
+    const anon = byId(graph, "tool:anon");
+    for (const model of ["mi:a", "mi:b"]) {
+      assert.notEqual(anon.position.y, byId(graph, model).position.y, `not drawn as ${model}'s step`);
+    }
   });
 
   it("tolerates reply_delta for a model_interaction_id without a prior model_interaction_started", () => {
@@ -260,9 +318,14 @@ describe("parallel model interactions", () => {
 
     const focused = buildAgentGraph(frames, { focus: true });
     assert.ok(byId(focused, "mi-summary"), "finished model calls collapse into mi-summary");
-    assert.equal(byId(focused, "mi-summary").data.title, "2 model calls");
-    /* One comma-joined pill listed each model once, so two calls read as one model. */
-    assert.deepEqual(byId(focused, "mi-summary").data.pills, [{ label: "gpt-5.4-mini ×2", tip: "gpt-5.4-mini ×2" }], "a pill per model, counted to add up to the title");
+    /* One model across every call titles the card; a count title and a "×2" pill said it twice. */
+    assert.equal(byId(focused, "mi-summary").data.title, "gpt-5.4-mini");
+    assert.deepEqual(byId(focused, "mi-summary").data.legend.map((entry) => entry.name), ["gpt-5.4-mini"]);
+    assert.deepEqual(
+      byId(focused, "mi-summary").data.runs.map((run) => run.ids),
+      [["mi-1"], ["mi-2"]],
+      "two calls of one run draw a segment each, side by side"
+    );
     assert.equal(byId(focused, "mi-summary").data.subtitle, undefined);
     assert.equal(byId(focused, "mi:mi-1"), undefined);
     assert.equal(byId(focused, "mi:mi-2"), undefined);
@@ -278,7 +341,7 @@ describe("parallel model interactions", () => {
   });
 
   /* A pipeline keeping two calls going, with tools its code runs on its own, used to draw a card
-     per call numbered #1 to #N. Running peers fold into one expandable card like Subagent activity. */
+     per call. Running peers fold into one expandable card like Subagent activity. */
   it("keeps a long pipeline to one folded card, folds running peers together, and links no code-run tool to a model", () => {
     const frames = [
       frame("message_accepted", { handler: "generate_topics", payload: {}, disposition: "opened" }),
@@ -295,17 +358,14 @@ describe("parallel model interactions", () => {
 
     const graph = buildAgentGraph(frames, { focus: false });
     assert.equal(graph.nodes.filter((node) => node.id.startsWith("mi:")).length, 0, "running peers fold; no per-call cards");
-    assert.equal(byId(graph, "mi-summary").data.title, "38 model calls");
+    assert.equal(byId(graph, "mi-summary").data.title, "jev-latest");
+    assert.equal(byId(graph, "mi-summary").data.runs.flatMap((run) => run.ids).length, 38);
     const parallel = byId(graph, "mi-parallel");
-    assert.equal(parallel.data.title, "2 model calls");
-    assert.equal(parallel.data.parallelExpanded, false, "collapsed by default");
+    assert.equal(parallel.data.title, "jev-latest");
     assert.deepEqual(
-      parallel.data.parallelMembers.map((member) => ({ model: member.model, number: member.number })),
-      [
-        { model: "jev-latest", number: 1 },
-        { model: "jev-latest", number: 2 }
-      ],
-      "the two running together are numbered among themselves, not #39 and #40 of one chained group"
+      parallel.data.runs.map((run) => run.ids),
+      [["p-39"], ["p-40"]],
+      "the two running together are tagged by id among themselves, not as #39/#40 of one chained group"
     );
     /* Code-run tools must not pretend to be a model step once peers fold. */
     for (const edge of graph.edges) {
@@ -318,31 +378,206 @@ describe("parallel model interactions", () => {
     }
   });
 
-  it("opens the parallel-running model list when expandedParallelModels is set", () => {
-    const frames = [
-      frame("message_accepted", { handler: "ask", payload: { text: "go" }, disposition: "opened" }),
-      frame("turn_started", { user_message: "go" }),
-      frame("model_interaction_started", { model: "jev-latest", model_interaction_id: "a" }),
-      frame("model_interaction_started", { model: "jev-latest", model_interaction_id: "b" }),
-      frame("model_interaction_started", { model: "jev-latest", model_interaction_id: "c" })
-    ];
-    const closed = buildAgentGraph(frames, { focus: false });
-    assert.equal(byId(closed, "mi-parallel").data.parallelExpanded, false);
-    assert.ok((byId(closed, "mi-parallel").data.nodeHeight ?? 0) < 100, "collapsed card stays short");
-
-    const open = buildAgentGraph(frames, { focus: false, expandedParallelModels: true });
-    assert.equal(byId(open, "mi-parallel").data.parallelExpanded, true);
-    assert.equal(byId(open, "mi-parallel").data.parallelMembers.length, 3);
+  /* An approval evaluation hangs under the gated call's card; the model row below used to start
+     right under that card, so the evaluation sat on top of the next model. */
+  it("leaves room under a row for the approval evaluation hanging from it", () => {
+    const graph = buildAgentGraph(
+      [
+        frame("turn_started", { user_message: "go" }),
+        frame("model_interaction_started", { model: "gpt", model_interaction_id: "a" }),
+        frame("model_interaction_started", { model: "claude", model_interaction_id: "b" }),
+        frame("thought_summary", { model_interaction_id: "a", delta: { delta: "Charging." } }),
+        frame("thought_summary", { model_interaction_id: "b", delta: { delta: "Waiting." } }),
+        frame("tool_requested", { tool_id: "judge", tool_name: "charge_card", tool_input: {}, model_interaction_id: "a" }),
+        frame("tool_approval_requested", { tool_id: "judge", tool_name: "charge_card", tool_input: {}, model_interaction_id: "a" }),
+        frame("auto_approval_evaluation_started", { tool_id: "judge", tool_name: "charge_card", evaluation_id: "eval", evaluator: "jev_evaluator" })
+      ],
+      { focus: true }
+    );
+    const evaluation = graph.nodes.find((node) => node.id.startsWith("approval:"));
+    const below = byId(graph, "mi:b");
+    assert.ok(evaluation, "the evaluation draws");
     assert.ok(
-      (byId(open, "mi-parallel").data.nodeHeight ?? 0) >
-        (byId(closed, "mi-parallel").data.nodeHeight ?? 0),
-      "expanded card grows for the member list"
+      below.position.y >= evaluation.position.y + evaluation.height,
+      `the next model row starts under the evaluation (${below.position.y} < ${evaluation.position.y + evaluation.height})`
+    );
+  });
+
+  /* One busy call used to keep every idle peer beside it on a card of its own. */
+  it("folds the idle running calls even while another running call drives tools", () => {
+    const start = (id, model) => frame("model_interaction_started", { model, model_interaction_id: id });
+    const graph = buildAgentGraph(
+      [
+        frame("turn_started", { user_message: "go" }),
+        start("busy", "claude-sonnet-5-5"),
+        frame("tool_requested", { tool_id: "t1", tool_name: "deploy", tool_input: {}, model_interaction_id: "busy" }),
+        start("j1", "jev-latest"),
+        start("j2", "jev-latest"),
+        start("j3", "jev-latest")
+      ],
+      { focus: true }
+    );
+    assert.ok(byId(graph, "mi:busy"), "the call driving a tool keeps its card");
+    assert.deepEqual(byId(graph, "mi-parallel").data.runs.flatMap((run) => run.ids), ["j1", "j2", "j3"]);
+    assert.equal(graph.nodes.filter((node) => /^mi:j\d$/.test(node.id)).length, 0);
+  });
+
+  /* Wrapped in arrival order, the folded models sat third beside two tools the code ran first and
+     had no edge to, and every step they led to dropped to the row below. */
+  it("starts the model fold on its own row below tools the code ran before any model", () => {
+    const frames = [
+      frame("message_accepted", { handler: "generate_topics", payload: {}, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" }),
+      frame("tool_start", { tool_id: "t-ctx", tool_name: "get_skill_context", tool_input: {} }),
+      frame("tool_end", { tool_id: "t-ctx", tool_name: "get_skill_context", tool_output: {} }),
+      frame("tool_start", { tool_id: "t-repos", tool_name: "list_public_repositories", tool_input: {} }),
+      frame("tool_end", { tool_id: "t-repos", tool_name: "list_public_repositories", tool_output: {} })
+    ];
+    for (let n = 1; n <= 3; n += 1) {
+      frames.push(
+        frame("model_interaction_started", { model: "jev-latest", model_interaction_id: `m-${n}` }),
+        frame("model_interaction_ended", { model: "jev-latest", model_interaction_id: `m-${n}`, usage: { input_tokens: 10, output_tokens: 1 } })
+      );
+    }
+    frames.push(frame("tool_start", { tool_id: "t-pr", tool_name: "list_candidate_prs", tool_input: {} }));
+
+    const graph = buildAgentGraph(frames, { focus: false });
+    const ctx = byId(graph, "tool:t-ctx");
+    const summary = byId(graph, "mi-summary");
+    assert.ok(byId(graph, "tool:t-repos").position.y === ctx.position.y, "the pre-model tools share a row");
+    assert.ok(summary.position.y > ctx.position.y, "the model fold drops to the next row");
+    assert.equal(summary.position.x, ctx.position.x, "and leads it");
+  });
+
+  /* Drilling into the folded calls, like drilling into a subagent: each level draws its runs,
+     batches or calls in order, with a trail back. */
+  it("draws a drilled-in fold level by level, with a crumb for each step", () => {
+    const frames = [
+      frame("message_accepted", { handler: "route", payload: {}, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" })
+    ];
+    let n = 0;
+    const batch = (model, size) => {
+      const ids = Array.from({ length: size }, () => `m-${(n += 1)}`);
+      for (const id of ids) frames.push(frame("model_interaction_started", { model, model_interaction_id: id }));
+      for (const id of ids)
+        frames.push(frame("model_interaction_ended", { model, model_interaction_id: id, usage: { input_tokens: 10, output_tokens: 1 } }));
+    };
+    batch("jev", 3);
+    batch("claude", 1);
+    batch("jev", 2);
+    batch("jev", 2);
+
+    const whole = buildAgentGraph(frames, { focus: false });
+    assert.deepEqual(byId(whole, "mi-summary").data.drillPath, ["mi-summary"]);
+    assert.equal(whole.foldTrail, undefined);
+
+    const fold = buildAgentGraph(frames, { focus: false, foldPath: ["mi-summary"] });
+    const cards = fold.nodes.filter((node) => node.id.startsWith("group:") || node.id.startsWith("mi:"));
+    assert.deepEqual(
+      cards.map((node) => node.data.title + (node.data.subtitle ? ` (${node.data.subtitle})` : "")),
+      ["jev", "claude", "jev (2 batches)"],
+      "one card per run, in the order they ran"
+    );
+    assert.equal(cards[0].data.runs.length, 3, "a parallel run shows its calls side by side instead of a tag");
+    assert.equal(byId(fold, "input"), undefined, "a drilled-in level draws only what it holds");
+    assert.equal(byId(fold, "mi-summary"), undefined);
+    assert.deepEqual(fold.foldTrail.map((crumb) => crumb.label), ["Model calls"]);
+    assert.ok(edgeBetween(fold, cards[0].id, cards[1].id), "the runs are linked in order");
+
+    const run = buildAgentGraph(frames, { focus: false, foldPath: cards[2].data.drillPath });
+    assert.deepEqual(run.foldTrail.map((crumb) => crumb.label), ["Model calls", "jev ×4 · 2 batches"]);
+    const batches = run.nodes.filter((node) => node.id.startsWith("group:"));
+    assert.deepEqual(batches.map((node) => node.data.title), ["Batch 1", "Batch 2"]);
+    /* A batch's strip is its calls side by side, which says "parallel" without a tag. */
+    assert.deepEqual(batches[1].data.runs.map((row) => row.ids), [["m-7"], ["m-8"]]);
+    assert.equal(batches[1].data.subtitle, undefined);
+
+    const calls = buildAgentGraph(frames, { focus: false, foldPath: batches[1].data.drillPath });
+    assert.deepEqual(
+      calls.nodes.filter((node) => node.id.startsWith("mi:")).map((node) => node.id),
+      ["mi:m-7", "mi:m-8"],
+      "a batch draws its calls as their own cards"
+    );
+
+    const stale = buildAgentGraph(frames, { focus: false, foldPath: ["mi-summary", "run:gone"] });
+    assert.ok(byId(stale, "mi-summary"), "a path that no longer resolves draws the agent whole");
+    assert.equal(stale.foldTrail, undefined);
+  });
+
+  /* Open parallel tools fold like bare running models: one expandable card, tagged by tool_id
+     when names collide. The live thinking model sits beside that card instead of under a tool pile. */
+  it("folds open parallel tools into one card beside the live model", () => {
+    const frames = [
+      frame("message_accepted", { handler: "generate_topics", payload: {}, disposition: "opened" }),
+      frame("turn_started", { user_message: "go" })
+    ];
+    for (let n = 1; n <= 3; n += 1) {
+      frames.push(
+        frame("model_interaction_started", { model: "jev-latest", model_interaction_id: `done-${n}` }),
+        frame("model_interaction_ended", {
+          model: "jev-latest",
+          model_interaction_id: `done-${n}`,
+          usage: { input_tokens: 10, output_tokens: 1 }
+        })
+      );
+    }
+    frames.push(
+      frame("model_interaction_started", { model: "claude-sonnet-5-5", model_interaction_id: "live" }),
+      frame("thought_summary", { model_interaction_id: "live", delta: { delta: "Checking sources." } })
+    );
+    for (let i = 0; i < 6; i += 1) {
+      frames.push(
+        frame("tool_requested", {
+          tool_id: `t-${i}`,
+          tool_name: i % 2 === 0 ? "get_file_contents" : "search_code",
+          tool_input: { i },
+          model_interaction_id: "live"
+        })
+      );
+    }
+    const graph = buildAgentGraph(frames, { focus: false });
+    assert.ok(byId(graph, "mi-summary"), "finished models fold");
+    assert.ok(byId(graph, "mi:live"), "thinking model stays expanded");
+    assert.equal(graph.nodes.filter((node) => node.id.startsWith("tool:")).length, 0, "open tools fold");
+    const tools = byId(graph, "tool-parallel");
+    assert.equal(tools.data.title, "Tool calls");
+    assert.deepEqual(
+      tools.data.legend.map((entry) => [entry.name, entry.count]),
+      [["get_file_contents", 3], ["search_code", 3]],
+      "every tool name is listed with its count, never a +N"
+    );
+    assert.equal(tools.data.runs.flatMap((run) => run.ids).length, 6);
+    assert.ok(edgeBetween(graph, "mi:live", "tool-parallel"), "model links to the folded tools");
+    assert.ok(
+      byId(graph, "mi:live").position.y <= tools.position.y + 1,
+      "thinking model is not parked under the tool fan-out"
+    );
+    assert.ok(
+      Math.abs(byId(graph, "mi:live").position.y - tools.position.y) < 40,
+      "live model and folded tools share a swimlane row"
+    );
+
+    /* The reader's name filter: a hidden model's own card leaves with its edges, and folded cards
+       keep its calls as marked rows so the order around them still reads. */
+    const filtered = buildAgentGraph(frames, { focus: false, hiddenNames: new Set(["claude-sonnet-5-5", "jev-latest"]) });
+    assert.equal(byId(filtered, "mi:live"), undefined, "the hidden model's own card leaves");
+    assert.ok(
+      filtered.edges.every((edge) => edge.source !== "mi:live" && edge.target !== "mi:live"),
+      "and no edge points at it"
+    );
+    assert.deepEqual(byId(filtered, "mi-summary").data.runs.map((run) => run.hidden), [true, true, true], "each hidden call keeps its place");
+    assert.deepEqual(
+      filtered.callNames.filter((entry) => entry.kind === "model").map((entry) => [entry.name, entry.count]),
+      [["claude-sonnet-5-5", 1], ["jev-latest", 3]],
+      "the filter menu still offers every name, hidden or not, alphabetically to find one"
     );
   });
 
   /* Filter-off used to put every settled tool on one swimlane row once models folded to
-     mi-summary, so a long capture fitView'd into an unreadable hairline. */
-  it("wraps settled tools into the 3-column grid once every model call has folded", () => {
+     mi-summary, so a long capture fitView'd into an unreadable hairline; then a card per call made
+     it 22,000px tall. Twelve calls of one tool are one run card now, each a drill away. */
+  it("draws twelve settled calls of one tool as one run card once every model call has folded", () => {
     const frames = [
       frame("message_accepted", { handler: "generate_topics", payload: {}, disposition: "opened" }),
       frame("turn_started", { user_message: "go" })
@@ -366,14 +601,12 @@ describe("parallel model interactions", () => {
     const graph = buildAgentGraph(frames, { focus: false });
     assert.ok(byId(graph, "mi-summary"), "finished calls fold");
     assert.equal(graph.nodes.filter((node) => node.id.startsWith("mi:")).length, 0, "no expanded model cards");
-    const tools = graph.nodes.filter((node) => node.id.startsWith("tool:"));
-    assert.equal(tools.length, 12);
-    const xs = [...new Set(tools.map((node) => node.position.x))].sort((a, b) => a - b);
-    const ys = [...new Set(tools.map((node) => node.position.y))].sort((a, b) => a - b);
-    assert.equal(xs.length, 3, "settled tools wrap to 3 columns, not one infinite row");
-    assert.ok(ys.length >= 4, `12 tools among the folded summary need several rows, got ${ys.length}`);
-    const width = Math.max(...tools.map((node) => node.position.x)) - Math.min(...tools.map((node) => node.position.x));
-    assert.ok(width < 900, `tool span ${width}px must stay near 3 cards, not a hairline-wide row`);
+    assert.equal(graph.nodes.filter((node) => node.id.startsWith("tool:")).length, 0, "no card per call");
+    const runs = graph.nodes.filter((node) => node.id.startsWith("group:"));
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].data.title, "get_pull_request");
+    assert.equal(runs[0].data.runs.flatMap((row) => row.ids).length, 12);
+    assert.equal(byId(graph, "mi-summary").position.x, runs[0].position.x, "the agent's own calls keep a row of their own, not the model's");
   });
 
   it("collapses finished nested subagents in focus mode while keeping running subagents expanded", () => {

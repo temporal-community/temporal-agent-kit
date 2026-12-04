@@ -20,6 +20,18 @@ import {
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { handlerReply, outputSchemaTracker, streamingIsData, stripJsonFence } from "$lib/state/handlerReply";
 import { UNKNOWN_TOOL_INPUT } from "$lib/state/logValue";
+import {
+  foldLegend,
+  foldLevelItems,
+  foldRuns,
+  foldStatusCounts,
+  resolveFoldSteps,
+  runRows,
+  type FoldCall,
+  type FoldLegendEntry,
+  type FoldStatus,
+  type FoldRun
+} from "$lib/state/foldRuns";
 import { sameModelNumbers } from "$lib/state/modelCallNumbers";
 import { formatDuration, modelInteractionIdOf } from "$lib/state/replayLog";
 import { NO_THOUGHT_SUMMARY, thoughtDeltaText } from "$lib/state/thoughtSummary";
@@ -42,8 +54,6 @@ export interface AgentNodeData {
   title: string;
   state: string;
   subtitle?: string;
-  /** Several labels where one subtitle would run them together: a folded card's models, one each. */
-  pills?: readonly { label: string; tip: string }[];
   detail?: string;
   /** A runtime boundary's one line on why its detail is missing. */
   reason?: string;
@@ -73,17 +83,19 @@ export interface AgentNodeData {
   /** Compact icon+count summary for collapsed subagent cards. */
   summaryCounts?: { models: number; tools: number; subagents: number };
   /**
-   * Running parallel model calls folded into one card (like Subagent activity): each row is one
-   * call, and `parallelExpanded` says whether the list is open.
+   * A folded card's calls (like Subagent activity): every name it holds, and the order they ran
+   * in as runs (see foldRuns), drawn as a strip whose segments open their run.
    */
-  parallelMembers?: readonly {
-    id: string;
-    model: string;
-    number: number | null;
-    state: string;
-    thinking: boolean;
-  }[];
-  parallelExpanded?: boolean;
+  legend?: readonly FoldLegendEntry[];
+  runs?: readonly FoldRun[];
+  /** The fold path a folded card opens onto the canvas (see AgentGraphOptions.foldPath). */
+  drillPath?: readonly string[];
+  /** A settled fold: its status line and strip only, its names one hover or drill away. */
+  compact?: boolean;
+  /** What a strip segment of this card opens: its run, or its batch. */
+  rowDrill?: "run" | "batch";
+  /** A folded card's calls by status (see foldStatusCounts), in place of a bare total. */
+  statusCounts?: readonly { status: FoldStatus; count: number }[];
   interfaces?: AgentInterfaceSummary[];
   /** Never empty — see contextFor(). The inspector renders these in order. */
   context?: AgentNodeContext[];
@@ -111,6 +123,17 @@ export interface AgentNodeContext {
   kind: "text" | "code" | "json" | "markdown";
 }
 
+export interface FoldTrailCrumb {
+  label: string;
+  path: string[];
+}
+
+export interface CallName {
+  kind: "model" | "tool";
+  name: string;
+  count: number;
+}
+
 export interface AgentGraph {
   nodes: Node<AgentNodeData>[];
   edges: Edge[];
@@ -120,6 +143,10 @@ export interface AgentGraph {
       back to idle. */
   failed: boolean;
   usage: CostSummary;
+  /** Every model and tool name the graph holds, with its call count: what the name filter offers. */
+  callNames: readonly CallName[];
+  /** Where a drilled-in fold path landed, one crumb per level; absent at the agent itself. */
+  foldTrail?: readonly FoldTrailCrumb[];
   /** Set on a subagent whose stream the merge gave up on: what the UI knows of it instead. */
   unreadable?: UnreadableChildState;
 }
@@ -232,7 +259,6 @@ interface ToolRuntime {
      model chose were being thrown away the moment the tool answered. */
   input?: string;
   output?: string;
-  subtitle?: string;
   isCodeMode?: boolean;
   script?: string;
   parentToolId?: ToolId;
@@ -340,8 +366,14 @@ interface AgentGraphOptions {
   linger?: ReadonlySet<ToolId>;
   /** No edge is `animated`, so an open step's edge keeps its dash standing still. */
   reducedMotion?: boolean;
-  /** Whether the folded parallel-running model card lists its members open. */
-  expandedParallelModels?: boolean;
+  /** Model and tool names the reader hid: their cards leave, and folded cards mark their rows. */
+  hiddenNames?: ReadonlySet<string>;
+  /**
+   * Drill into a folded card, like drilling into a subagent: a fold id, then `run:<key>`, then
+   * `batch:<n>`. The runtime then draws that level's runs, batches or calls in order, and
+   * nothing else.
+   */
+  foldPath?: readonly string[];
 }
 
 type RuntimeNodeId =
@@ -350,17 +382,22 @@ type RuntimeNodeId =
   | "reasoning"
   | "mi-summary"
   | "mi-parallel"
+  | "tool-parallel"
+  | "tool-finished"
   | "tool-container"
   | "subagent"
   | "output"
   | ModelInteractionNodeId
   | ModelInteractionReasoningNodeId
   | ToolRuntimeNodeId
+  | FoldGroupNodeId
   | ApprovalEvaluationNodeId
   | LaneScopedNodeId
   | SteerNodeId;
 
 type ModelInteractionNodeId = `mi:${string}`;
+/** A run or batch of calls, drawn as its own folded card on a drilled-in level. */
+type FoldGroupNodeId = `group:${string}`;
 type ModelInteractionReasoningNodeId = `mi-reasoning:${string}`;
 type ToolRuntimeNodeId = `tool:${ToolId}`;
 
@@ -713,6 +750,96 @@ function scopedId(workflowId: string, localId: string): string {
   return `${workflowId}::${localId}`;
 }
 
+const noHiddenNames: ReadonlySet<string> = new Set();
+
+/**
+ * One entry per kind and name, counts summed: models, then tools, each alphabetical. The filter
+ * menu is for finding a name, as the console's other checklist filters are; the cards' legends
+ * order by count, to show where the calls went.
+ */
+function mergeCallNames(names: readonly CallName[]): CallName[] {
+  const byKey = new Map<string, CallName>();
+  for (const entry of names) {
+    const key = `${entry.kind}:${entry.name}`;
+    const seen = byKey.get(key);
+    byKey.set(key, seen ? { ...seen, count: seen.count + entry.count } : { ...entry });
+  }
+  return [...byKey.values()].sort((a, b) =>
+    a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "model" ? -1 : 1
+  );
+}
+const foldLegendLineHeight = 26;
+/* The most calls a one-run fold draws as a segment each. */
+const foldPerCallMax = 32;
+/* The run strip under the status line: its labeled bar, its margin and the gap above it. */
+const foldStripHeight = 30;
+
+/* Wrapped legend lines, by length rather than by measuring: no card observes its own size. */
+function legendLines(legend: readonly FoldLegendEntry[]): number {
+  /* Measured on the card: a chip is about 5.6px a character plus 27px of padding, border and gap,
+     in a 229px row. A little over, so a card is never shorter than its legend. */
+  const room = largeStateNodeWidth - 26;
+  let lines = 1;
+  let used = 0;
+  for (const entry of legend) {
+    const width = Math.min(room, Math.ceil((entry.name.length + String(entry.count).length) * 5.8 + 28));
+    if (used > 0 && used + width > room) {
+      lines += 1;
+      used = 0;
+    }
+    used += width + 4;
+  }
+  return lines;
+}
+
+/**
+ * What every folded card carries. One name titles the card; mixed names take the kind, and a
+ * legend lists every name, each a toggle for the graph's name filter. Rows keep the order.
+ */
+function foldCard(
+  id: RuntimeNodeId,
+  calls: readonly FoldCall[],
+  kind: string,
+  options: AgentGraphOptions,
+  merge = true,
+  settled = false
+): Pick<AgentNodeData, "title" | "legend" | "runs" | "nodeHeight" | "compact"> {
+  const hidden = options.hiddenNames ?? noHiddenNames;
+  const legend = foldLegend(calls, hidden);
+  const runs = foldRuns(calls, hidden, { merge });
+  return {
+    title: legend.length === 1 ? legend[0]!.name : kind,
+    legend,
+    runs,
+    compact: settled,
+    /* The header, the status line and the body's padding; measured on the card. Short of the
+       card, the ports drew below where the edges end: they sit at half the rendered height. */
+    nodeHeight:
+      73 +
+      /* A chip line and the gap under it, plus the body's wider gap above the first line. */
+      (!settled && legend.length > 1 ? legendLines(legend) * foldLegendLineHeight + 4 : 0) +
+      (runRows(runs).length > 1 ? foldStripHeight : 0)
+  };
+}
+
+type TopFoldId = "mi-summary" | "mi-parallel" | "tool-parallel" | "tool-finished";
+
+function isTopFoldId(id: string): id is TopFoldId {
+  return id === "mi-summary" || id === "mi-parallel" || id === "tool-parallel" || id === "tool-finished";
+}
+
+function foldVariant(id: TopFoldId): "model" | "tool" {
+  return id.startsWith("mi-") ? "model" : "tool";
+}
+
+function foldKind(id: TopFoldId): string {
+  return id === "tool-finished" ? "Finished tool calls" : id === "tool-parallel" ? "Tool calls" : "Model calls";
+}
+
+function isFoldGroupNodeId(id: string): id is FoldGroupNodeId {
+  return id.startsWith("group:");
+}
+
 function toolRuntimeNodeId(toolId: ToolId): ToolRuntimeNodeId {
   return `tool:${toolId}`;
 }
@@ -843,8 +970,9 @@ function toolIdFromRuntimeNodeId(id: ToolRuntimeNodeId): ToolId {
 }
 
 /**
- * Focus view: a settled tool leaves the canvas, and nothing stands in for it —
- * the transcript holds what it did. Accumulated view is this not running.
+ * Focus view: a settled tool leaves the canvas for the one folded card that counts them
+ * (`tool-finished`), so the filter reads as collapsed rather than as missing work.
+ * Accumulated view is this not running. Returns what it dropped, in order.
  *
  * `linger` holds back the ones that just finished, so a call leaves having been
  * seen to finish rather than blinking out mid-turn. See AgentGraphOptions.linger.
@@ -861,13 +989,17 @@ function dropSettledTools(
   order: RuntimeNodeId[],
   inFlight: Set<ToolId>,
   linger: ReadonlySet<ToolId>
-): void {
+): ToolRuntimeNodeId[] {
+  const dropped: ToolRuntimeNodeId[] = [];
   const kept = order.filter((id) => {
     if (!isToolRuntimeNodeId(id)) return true;
     const toolId = toolIdFromRuntimeNodeId(id);
-    return inFlight.has(toolId) || linger.has(toolId);
+    if (inFlight.has(toolId) || linger.has(toolId)) return true;
+    dropped.push(id);
+    return false;
   });
   order.splice(0, order.length, ...kept);
+  return dropped;
 }
 
 function codeModeScriptFromToolInput(input: unknown): string | null {
@@ -931,15 +1063,19 @@ function columnLefts(widths: readonly number[], columns: number, gap: number): n
 const maxAdaptiveCardWidth = 360;
 
 /**
- * Width a non-container card needs so its title and status chip fit on one line
- * without ellipsis. Clamped to keep extreme names from blowing up the canvas.
+ * Width a non-container card needs so its title (or peer-id subtitle) and status
+ * chip fit on one line without ellipsis. Clamped to keep extreme names from
+ * blowing up the canvas.
  */
 function preferredCardWidth(data: AgentNodeData): number {
   const base = dimensionsForData(data).width;
   if (data.size === "container" || typeof data.nodeWidth === "number") {
     return base;
   }
-  const estimated = Math.ceil(data.title.length * 8.2 + data.state.length * 7.2 + 78);
+  const labelLen = Math.max(data.title.length, data.variant === "model" ? (data.subtitle?.length ?? 0) : 0);
+  /* A folded card's header also holds its open button (AgentStateNode's head-button). */
+  const headButtons = data.drillPath ? 1 : 0;
+  const estimated = Math.ceil(labelLen * 8.2 + data.state.length * 7.2 + 78 + headButtons * 32);
   return Math.max(base, Math.min(maxAdaptiveCardWidth, estimated));
 }
 
@@ -947,7 +1083,12 @@ function runtimeLayoutFor(
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>,
   pairs: ModelPair[] = [openerModelPair],
-  tools?: ReadonlyMap<ToolId, ToolRuntime>
+  tools?: ReadonlyMap<ToolId, ToolRuntime>,
+  /* A drilled-in fold level reads in order, so it never takes the per-model swimlanes. */
+  plainGrid = false,
+  /* Cards an open approval evaluation hangs under: their row holds it, or the next row's cards
+     sit on top of it. */
+  satelliteOwners: ReadonlySet<RuntimeNodeId> = new Set()
 ): RuntimeLayout {
   const attachedByModel = new Map<RuntimeNodeId, RuntimeNodeId>();
   const attachedReasonings = new Set<RuntimeNodeId>();
@@ -958,100 +1099,131 @@ function runtimeLayoutFor(
     }
   }
 
-  /* When two or more parallel model interactions share a lane, lay each model
-     out on its own horizontal swimlane row (model -> reasoning -> its requested
-     tools) so parallel streams read left-to-right without crossing edges. */
-  const parallelModels = order.filter((id) => isModelInteractionNodeId(id));
-  /* Tools the agent's code ran with no model asking (a tool_start with no tool_requested). Beside
-     the model cards they read as the model's next step, so they take a row of their own. */
-  const codeRunTools = order.filter((id) => {
-    if (!isToolRuntimeNodeId(id)) return false;
-    const tool = tools?.get(id.slice("tool:".length));
+  /* Model-first rows: down is time, across is cause. Every model card (a call, a fold of calls,
+     the opener's) starts a row, and what it caused follows to its right: its thought, the tools it
+     asked for, the folded card of those tools. Column one is only ever a model, the column a
+     reader scans for what the agent decided. A tool nobody asked for (the agent's own code) never
+     reads as a model's step: it keeps a row of its own, in time order. */
+  const modelNodes = order.filter((id) => isModelFlowNode(id) && !attachedReasonings.has(id));
+  /* One model call reads fine as one compact row (input, model, its tools, output); rows only
+     pay for themselves once there is an order to show: several model cards, a fold, or tools
+     the agent's code ran beside a model. */
+  const codeRunBesideModel = order.some((id) => {
+    const tool = isToolRuntimeNodeId(id) ? tools?.get(id.slice("tool:".length)) : undefined;
     return tool != null && !tool.wasRequested && !tool.parentToolId;
   });
-  /* mi-summary counts as a model-flow node for edges, but it is not a swimlane peer: with only
-     the folded card left, fall through to the wrapping 3-column grid. Otherwise every settled
-     tool dumped onto one row and fitView zoomed the pane to a hairline. */
-  if (parallelModels.length >= 2 || (codeRunTools.length > 0 && parallelModels.length >= 1)) {
+  const hasFold = order.some((id) => isTopFoldId(id) || isFoldGroupNodeId(id));
+  if (!plainGrid && modelNodes.length > 0 && (modelNodes.length >= 2 || hasFold || codeRunBesideModel)) {
     const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
     const dimsOf = (id: RuntimeNodeId): NodeDimensions => {
       const data = dataById.get(id);
       return data ? dimensionsForData(data) : { width: stateNodeWidth, height: stateNodeHeight };
     };
-
-    const toolsByModel = new Map<string, RuntimeNodeId[]>();
-    const claimed = new Set<RuntimeNodeId>();
-    for (const modelNodeId of parallelModels) {
-      claimed.add(modelNodeId);
-      const reasoningId = attachedByModel.get(modelNodeId);
-      if (reasoningId) claimed.add(reasoningId);
-      toolsByModel.set(modelNodeId.slice("mi:".length), []);
+    const modelSet = new Set<RuntimeNodeId>(modelNodes);
+    const toolOf = (id: RuntimeNodeId) => (isToolRuntimeNodeId(id) ? tools?.get(id.slice("tool:".length)) : undefined);
+    const memberTools = (id: RuntimeNodeId) =>
+      (dataById.get(id)?.runs ?? []).flatMap((run) => run.ids).map((memberId) => tools?.get(memberId));
+    /* A folded model card stands for the calls it holds, so a tool one of them asked for is that
+       card's. */
+    const foldOfModel = new Map<string, RuntimeNodeId>();
+    for (const fold of ["mi-summary", "mi-parallel"] as const) {
+      if (!modelSet.has(fold)) continue;
+      for (const run of dataById.get(fold)?.runs ?? []) for (const id of run.ids) foldOfModel.set(id, fold);
     }
-    if (tools) {
-      for (const id of order) {
-        if (!isToolRuntimeNodeId(id)) continue;
-        const requestedBy = tools.get(id.slice("tool:".length))?.requestedByModelId;
-        if (requestedBy && toolsByModel.has(requestedBy)) {
-          toolsByModel.get(requestedBy)!.push(id);
-          claimed.add(id);
-        }
+    const requestedModel = (modelId: string | undefined): RuntimeNodeId | null => {
+      if (!modelId) return null;
+      const id = modelInteractionNodeId(modelId);
+      return modelSet.has(id) ? id : foldOfModel.get(modelId) ?? null;
+    };
+
+    /* Who owns what: the model the stream names (model_interaction_id on tool_requested), or the
+       fold holding it. Order decides only for the opener's model card, which carries no id: a
+       turn without ids has that one model, so its requested calls are its own. Anything else the
+       stream does not attribute keeps a row of its own rather than a guessed owner. */
+    const owner = new Map<RuntimeNodeId, RuntimeNodeId>();
+    for (const model of modelNodes) {
+      const reasoningId = attachedByModel.get(model);
+      if (reasoningId) owner.set(reasoningId, model);
+    }
+    for (const id of order) {
+      const byId = requestedModel(toolOf(id)?.requestedByModelId);
+      if (byId) owner.set(id, byId);
+    }
+    /* A folded card of tool calls: the open or finished fold, or a finished run of its own. */
+    const toolFolds = new Set(
+      order.filter(
+        (id) => id === "tool-parallel" || id === "tool-finished" || (isFoldGroupNodeId(id) && dataById.get(id)?.variant === "tool")
+      )
+    );
+    for (const fold of toolFolds) {
+      const members = memberTools(fold);
+      const hits = new Map<RuntimeNodeId, number>();
+      for (const member of members) {
+        const byId = requestedModel(member?.requestedByModelId);
+        if (byId) hits.set(byId, (hits.get(byId) ?? 0) + 1);
       }
+      const best = [...hits].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (best) owner.set(fold, best);
+    }
+    /* Asked for at all: a tool with tool_requested, or a fold whose every call had one. */
+    const requested = (id: RuntimeNodeId): boolean => {
+      if (toolFolds.has(id)) {
+        return memberTools(id).every((member) => member?.wasRequested === true);
+      }
+      const tool = toolOf(id);
+      return tool?.wasRequested === true && !tool.parentToolId;
+    };
+    let current: RuntimeNodeId | null = null;
+    for (const id of order) {
+      if (modelSet.has(id)) current = isModelInteractionNodeId(id) || isTopFoldId(id) ? null : id;
+      else if (current && !owner.has(id) && requested(id)) owner.set(id, current);
     }
 
-    const codeRun = new Set<RuntimeNodeId>(codeRunTools);
-    const firstModelIdx = order.findIndex((id) => isModelInteractionNodeId(id));
-    const preNodes: RuntimeNodeId[] = [];
-    const postNodes: RuntimeNodeId[] = [];
-    for (let i = 0; i < order.length; i += 1) {
-      const id = order[i]!;
-      if (claimed.has(id) || codeRun.has(id)) continue;
-      if (i < firstModelIdx) preNodes.push(id);
-      else postNodes.push(id);
-    }
-
-    /* Bundles that are not a model→tools swimlane wrap like the ordinary 3-column grid. A single
-       infinite row is what made filter-off skill-sync captures unreadable. */
+    /* Every model starts a row, so a long row wraps under itself across the full width: leaving
+       column one empty below the model doubled the height of a model with many runs. */
     const wrapRows = (ids: RuntimeNodeId[]): RuntimeNodeId[][] => {
-      if (ids.length === 0) return [];
-      if (ids.length <= layout.columns) return [ids];
       const wrapped: RuntimeNodeId[][] = [];
-      for (let i = 0; i < ids.length; i += layout.columns) {
-        wrapped.push(ids.slice(i, i + layout.columns));
-      }
+      for (let i = 0; i < ids.length; i += layout.columns) wrapped.push(ids.slice(i, i + layout.columns));
       return wrapped;
     };
 
-    const rows: RuntimeNodeId[][] = [];
-    rows.push(...wrapRows(preNodes));
-    for (const modelNodeId of parallelModels) {
-      const row: RuntimeNodeId[] = [modelNodeId];
-      const reasoningId = attachedByModel.get(modelNodeId);
-      if (reasoningId) row.push(reasoningId);
-      const requested = toolsByModel.get(modelNodeId.slice("mi:".length)) ?? [];
-      row.push(...requested);
-      rows.push(row);
+    const owned = new Map<RuntimeNodeId, RuntimeNodeId[]>();
+    for (const id of order) {
+      const model = owner.get(id);
+      if (!model) continue;
+      const list = owned.get(model);
+      if (list) list.push(id);
+      else owned.set(model, [id]);
     }
-    rows.push(...wrapRows(postNodes));
-    rows.push(...wrapRows(codeRunTools));
+    const rows: RuntimeNodeId[][] = [];
+    let loose: RuntimeNodeId[] = [];
+    for (const id of order) {
+      if (modelSet.has(id)) {
+        rows.push(...wrapRows(loose));
+        loose = [];
+        rows.push(...wrapRows([id, ...(owned.get(id) ?? [])]));
+      } else if (!owner.has(id)) {
+        loose.push(id);
+      }
+    }
+    rows.push(...wrapRows(loose));
 
     /* Align peer cards in each column to the widest non-container peer in that
-       column so titles do not truncate while swimlanes stay crisp and aligned. */
+       column so titles do not truncate while rows stay crisp and aligned. */
     const columnWidths: number[] = [];
     for (const row of rows) {
-      for (let col = 0; col < row.length; col += 1) {
-        const data = dataById.get(row[col]!);
-        if (!data || data.size === "container") continue;
+      row.forEach((id, col) => {
+        const data = dataById.get(id);
+        if (!data || data.size === "container") return;
         columnWidths[col] = Math.max(columnWidths[col] ?? 0, preferredCardWidth(data));
-      }
+      });
     }
     for (const row of rows) {
-      for (let col = 0; col < row.length; col += 1) {
-        const data = dataById.get(row[col]!);
+      row.forEach((id, col) => {
+        const data = dataById.get(id);
         const colWidth = columnWidths[col];
-        if (data && data.size !== "container" && colWidth != null) {
-          data.nodeWidth = colWidth;
-        }
-      }
+        if (data && data.size !== "container" && colWidth != null) data.nodeWidth = colWidth;
+      });
     }
 
     let cursorY = layout.gridStartY;
@@ -1060,12 +1232,13 @@ function runtimeLayoutFor(
     for (const row of rows) {
       let cursorX = layout.gridStartX;
       let rowHeight = 0;
-      for (const id of row) {
+      row.forEach((id) => {
         const dims = dimsOf(id);
         positions.set(id, { x: cursorX, y: cursorY });
         cursorX += dims.width + runtimeColumnGap;
-        rowHeight = Math.max(rowHeight, dims.height);
-      }
+        const satellite = satelliteOwners.has(id) ? approvalEvaluationGapY + stateNodeHeight : 0;
+        rowHeight = Math.max(rowHeight, dims.height + satellite);
+      });
       const rowWidth = Math.max(stateNodeWidth, cursorX - layout.gridStartX - runtimeColumnGap);
       contentWidth = Math.max(contentWidth, rowWidth);
       contentHeight = Math.max(contentHeight, cursorY - layout.gridStartY + rowHeight);
@@ -1080,18 +1253,34 @@ function runtimeLayoutFor(
     };
   }
 
-  const flowOrder = attachedReasonings.size > 0
+  const filteredOrder = attachedReasonings.size > 0
     ? order.filter((id) => !attachedReasonings.has(id))
     : order;
+  /* Tools the code ran before any model call keep a row of their own, and the first model card
+     starts the next one beside the steps it led to; wrapped in after them, it read as their peer.
+     A null is an empty grid cell. */
+  const firstModelSlot = filteredOrder.findIndex((id) => isModelFlowNode(id));
+  const ledByCodeRunTools =
+    firstModelSlot > 0 &&
+    filteredOrder.slice(0, firstModelSlot).every((id) => {
+      const tool = isToolRuntimeNodeId(id) ? tools?.get(id.slice("tool:".length)) : undefined;
+      return tool != null && !tool.wasRequested && !tool.parentToolId;
+    });
+  const padCells = ledByCodeRunTools ? (layout.columns - (firstModelSlot % layout.columns)) % layout.columns : 0;
+  const flowOrder: (RuntimeNodeId | null)[] = padCells
+    ? [...filteredOrder.slice(0, firstModelSlot), ...Array<null>(padCells).fill(null), ...filteredOrder.slice(firstModelSlot)]
+    : filteredOrder;
   const gridColWidths: number[] = [];
   for (let slot = 0; slot < flowOrder.length; slot += 1) {
-    const data = dataById.get(flowOrder[slot]!);
+    const id = flowOrder[slot];
+    const data = id == null ? undefined : dataById.get(id);
     if (!data || data.size === "container") continue;
     const col = slot % layout.columns;
     gridColWidths[col] = Math.max(gridColWidths[col] ?? 0, preferredCardWidth(data));
   }
   for (let slot = 0; slot < flowOrder.length; slot += 1) {
-    const data = dataById.get(flowOrder[slot]!);
+    const id = flowOrder[slot];
+    const data = id == null ? undefined : dataById.get(id);
     const col = slot % layout.columns;
     const colWidth = gridColWidths[col];
     if (data && data.size !== "container" && colWidth != null) {
@@ -1100,6 +1289,7 @@ function runtimeLayoutFor(
   }
   const positions = new Map<RuntimeNodeId, { x: number; y: number }>();
   const sizes = flowOrder.map((id) => {
+    if (id == null) return { width: 0, height: 0 };
     const data = dataById.get(id);
     const dimensions = data
       ? dimensionsForData(data)
@@ -1129,12 +1319,14 @@ function runtimeLayoutFor(
   let contentHeight = stateNodeHeight;
 
   for (let slot = 0; slot < flowOrder.length; slot += 1) {
+    const id = flowOrder[slot];
+    if (id == null) continue;
     const dimensions = sizes[slot];
     const col = slot % layout.columns;
     const row = Math.floor(slot / layout.columns);
     const x = layout.gridStartX + lefts[col];
     const y = layout.gridStartY + tops[row];
-    positions.set(flowOrder[slot], { x, y });
+    positions.set(id, { x, y });
     contentWidth = Math.max(contentWidth, x - layout.gridStartX + dimensions.width);
     contentHeight = Math.max(contentHeight, y - layout.gridStartY + dimensions.height);
   }
@@ -1534,16 +1726,39 @@ function addRuntimeFlowEdges(
   const orderSet = new Set<string>(order);
   const seenEdgeIds = new Set<string>();
   const positionIndex = buildRuntimePositionIndex(runtimeLayout.positions);
+  const incoming = new Map<string, string[]>();
   const pushEdge = (source: string, target: string) => {
     const id = `flow-${source}-${target}`;
     if (seenEdgeIds.has(id)) return;
     seenEdgeIds.add(id);
+    incoming.set(target, [...(incoming.get(target) ?? []), source]);
     edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex)));
+  };
+  /* A tool hands its result back to the call that asked for it. While that call is still running,
+     a model call started beside it was fed by what fed the asker, not by the tool. */
+  const runningAsker = (source: string): string | undefined => {
+    if (!isToolRuntimeNodeId(source)) return undefined;
+    const modelId = tools.get(source.slice("tool:".length))?.requestedByModelId;
+    const asker = modelId ? modelInteractionNodeId(modelId) : undefined;
+    return asker && dataById.get(asker)?.state === "running" ? asker : undefined;
   };
 
   let sources: string[] = [];
   for (const segment of runtimeFlowSegments(order, dataById)) {
     for (const target of segment.ids) {
+      if (target === "tool-parallel" || target === "tool-finished" || isFoldGroupNodeId(target)) {
+        const memberIds = dataById.get(target)?.runs?.flatMap((run) => run.ids) ?? [];
+        let linked = false;
+        for (const memberId of memberIds) {
+          const tool = tools.get(memberId);
+          if (!tool?.requestedByModelId) continue;
+          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
+          if (!orderSet.has(modelNodeId)) continue;
+          pushEdge(modelNodeId, target);
+          linked = true;
+        }
+        if (linked) continue;
+      }
       if (isToolRuntimeNodeId(target)) {
         const tool = tools.get(target.slice("tool:".length));
         if (tool?.requestedByModelId) {
@@ -1565,6 +1780,16 @@ function addRuntimeFlowEdges(
         /* A model call is linked to the tools it asked for, never to ones the agent's code ran on
            its own: nothing on the stream says that tool fed this call. */
         if (isModelFlowNode(target) && isToolRuntimeNodeId(source) && !tools.get(source.slice("tool:".length))?.wasRequested) continue;
+        const toolFoldSource =
+          source === "tool-parallel" ||
+          source === "tool-finished" ||
+          (isFoldGroupNodeId(source) && dataById.get(source as RuntimeNodeId)?.variant === "tool");
+        if (isModelFlowNode(target) && toolFoldSource) continue;
+        const asker = isModelFlowNode(target) ? runningAsker(source) : undefined;
+        if (asker) {
+          for (const askerSource of incoming.get(asker) ?? []) pushEdge(askerSource, target);
+          continue;
+        }
         pushEdge(source, target);
       }
     }
@@ -2193,7 +2418,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       status: "requested",
       tone: "tool",
       statusTone: "queue",
-      subtitle: parentToolId ? "Code Mode host call" : "waiting to dispatch",
       parentToolId,
       flowGroup: flowGroupForTool(toolId, parentToolId)
     };
@@ -2527,7 +2751,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (script) {
         runtime.isCodeMode = true;
         runtime.script = script;
-        runtime.subtitle = "Code Mode script";
       }
       if ("tool_input" in frame.data) {
         // tool_requested carries null when the model streamed arguments the backend could not
@@ -2546,43 +2769,21 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         runtime.status = "requested";
         runtime.tone = "tool";
         runtime.statusTone = "queue";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode script"
-          : parentToolId
-            ? "Code Mode host call"
-            : s.modelState === "running"
-              ? "model still running"
-              : "waiting to dispatch";
       } else if (frame.event === "tool_start") {
         runtime.status = "running";
         runtime.tone = "tool";
         runtime.statusTone = "tool";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode running"
-          : parentToolId
-            ? "host call running"
-            : "execution started";
         if (runtime.isCodeMode) markCodeModeStarted(frame.data.tool_id);
       } else if (frame.event === "tool_progress_delta") {
         runtime.status = "running";
         runtime.tone = "tool";
         runtime.statusTone = "tool";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode running"
-          : parentToolId
-            ? "host call running"
-            : "execution in progress";
         runtime.detail = frame.data.progress_delta;
         runtime.output = frame.data.progress_delta;
       } else if (frame.event === "tool_end") {
         runtime.status = "done";
         runtime.tone = "done";
         runtime.statusTone = "done";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode completed"
-          : parentToolId
-            ? "host call completed"
-            : "execution completed";
         runtime.detail = toolOutputText(frame.data.tool_output);
         runtime.output = runtime.detail;
         if (runtime.isCodeMode) markCodeModeFinished(frame.data.tool_id);
@@ -2591,11 +2792,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         runtime.status = "failed";
         runtime.tone = "error";
         runtime.statusTone = "error";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode failed"
-          : parentToolId
-            ? "host call failed"
-            : "execution failed";
         runtime.detail = frame.data.message;
         runtime.output = frame.data.message;
         if (runtime.isCodeMode) markCodeModeFinished(frame.data.tool_id);
@@ -2680,18 +2876,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         runtime.status = "awaiting";
         runtime.tone = "approval";
         runtime.statusTone = "approval";
-        runtime.subtitle = runtime.isCodeMode
-          ? "Code Mode approval gate"
-          : parentToolId
-            ? "host call approval gate"
-            : "human approval gate";
         runtime.detail = JSON.stringify(frame.data.tool_input, null, 2);
         runtime.input = runtime.detail;
       } else {
         runtime.status = frame.data.approved ? "approved" : "denied";
         runtime.tone = frame.data.approved ? "done" : "error";
         runtime.statusTone = frame.data.approved ? "done" : "error";
-        runtime.subtitle = frame.data.approved ? "approval granted" : "approval denied";
         runtime.detail = frame.data.reason ?? runtime.detail;
         s.resolvedApprovalToolIds.add(frame.data.tool_id);
         if (!frame.data.approved) {
@@ -2710,14 +2900,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         runtime.status = "awaiting";
         runtime.tone = "approval";
         runtime.statusTone = "approval";
-        runtime.subtitle = "waiting on client";
         runtime.detail = JSON.stringify(frame.data.tool_input, null, 2);
         runtime.input = runtime.detail;
       } else {
         runtime.status = "running";
         runtime.tone = "tool";
         runtime.statusTone = "tool";
-        runtime.subtitle = "callback answered";
       }
       s.tools.set(frame.data.tool_id, runtime);
     } else if (
@@ -2853,8 +3041,18 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
        below keys "drew a card and said nothing" off the card having existed, and
        asking `order` after the splice answers about the wrong thing. */
     const reasoningSeen = order.includes("reasoning");
+    let finishedToolIds: ToolId[] = [];
+    /* Runs and batches drawn as folded cards of their own: a drilled-in level's, or the
+       finished runs the canvas shows with the filter off. */
+    const foldGroups = new Map<
+      FoldGroupNodeId,
+      { calls: FoldCall[]; variant: "model" | "tool"; title: string; subtitle?: string; path: string[]; level: "run" | "batch" }
+    >();
     if (options.focus) {
-      dropSettledTools(order, s.activeRuntimeToolIds, lingeringTools);
+      const firstToolAt = order.findIndex((id) => isToolRuntimeNodeId(id));
+      const dropped = dropSettledTools(order, s.activeRuntimeToolIds, lingeringTools);
+      finishedToolIds = dropped.map(toolIdFromRuntimeNodeId);
+      if (dropped.length > 0) order.splice(Math.min(firstToolAt, order.length), 0, "tool-finished");
       /* A finished thought trace is a completed event too, and the transcript
          holds it either way. While fragments are still arriving it stays. */
       if (s.reasoningState !== "running") {
@@ -2871,6 +3069,45 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         const at = order.indexOf(modelInteractionReasoningNodeId(mi.id));
         if (at >= 0) order.splice(at, 1);
       }
+    } else {
+      /* Filter off draws every finished call, but as its runs: one card for a call on its own,
+         one folded card for calls of one tool back to back, each where its first call ran. A
+         card a call drew 41 times over made the canvas 22,000px tall and every parallel batch
+         an all-to-all knot of edges; each call is still a drill away. A Code Mode script keeps
+         its own card, since its calls draw inside it, and so does a failure: it is what a reader
+         looks for, and an identical retry already stacks onto it. */
+      const settled = order.filter((id): id is ToolRuntimeNodeId => {
+        if (!isToolRuntimeNodeId(id)) return false;
+        const toolId = toolIdFromRuntimeNodeId(id);
+        const tool = shownTools.get(toolId);
+        return (
+          tool != null &&
+          !tool.isCodeMode &&
+          !tool.parentToolId &&
+          tool.status !== "failed" &&
+          !s.activeRuntimeToolIds.has(toolId) &&
+          !lingeringTools.has(toolId)
+        );
+      });
+      finishedToolIds = settled.map(toolIdFromRuntimeNodeId);
+      const calls = finishedToolIds.flatMap((toolId) => {
+        const tool = shownTools.get(toolId)!;
+        return [{ id: tool.id, name: tool.name, batch: tool.flowGroup, state: tool.status }];
+      });
+      const firstOf = new Map<RuntimeNodeId, RuntimeNodeId>();
+      for (const item of foldLevelItems("fold", calls, noHiddenNames, { open: false })) {
+        if (item.kind === "call") {
+          firstOf.set(toolRuntimeNodeId(item.call.id), toolRuntimeNodeId(item.call.id));
+          continue;
+        }
+        const path = ["tool-finished", ...item.steps];
+        const groupId: FoldGroupNodeId = `group:${path.join("/")}`;
+        foldGroups.set(groupId, { calls: item.calls, variant: "tool", title: item.title, subtitle: item.subtitle, path, level: item.level });
+        firstOf.set(toolRuntimeNodeId(item.calls[0]!.id), groupId);
+      }
+      const settledSet = new Set<RuntimeNodeId>(settled);
+      const runs = order.flatMap((id) => (settledSet.has(id) ? (firstOf.has(id) ? [firstOf.get(id)!] : []) : [id]));
+      order.splice(0, order.length, ...runs);
     }
     /* Finished model calls fold into one card, filter or not. Bare running peers (no thought, no
        requested tool still on the canvas) fold into one expandable card too — like Subagent
@@ -2892,31 +3129,198 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       order.splice(0, order.length, ...kept);
       order.splice(Math.min(firstAt, order.length), 0, "mi-summary");
     }
-    const runningMiIds = new Set(runningModelIds.map((id) => id.slice("mi:".length)));
-    const bareRunning =
-      runningModelIds.length >= 2 &&
-      runningModelIds.every((id) => {
-        const mi = s.modelInteractions.get(id.slice("mi:".length));
-        return mi != null && mi.reasoningState !== "running" && mi.reasoningState !== "captured";
-      }) &&
-      ![...shownTools.values()].some(
-        (tool) => tool.requestedByModelId != null && runningMiIds.has(tool.requestedByModelId)
-      );
-    if (bareRunning) {
-      const firstAt = order.indexOf(runningModelIds[0]!);
-      const dropSet = new Set<RuntimeNodeId>(runningModelIds);
+    const drivingIds = new Set([...shownTools.values()].map((tool) => tool.requestedByModelId));
+    const bareRunning = runningModelIds.filter((id) => {
+      const mi = s.modelInteractions.get(id.slice("mi:".length));
+      return mi != null && mi.reasoningState !== "running" && mi.reasoningState !== "captured" && !drivingIds.has(mi.id);
+    });
+    if (bareRunning.length >= 2) {
+      const firstAt = order.indexOf(bareRunning[0]!);
+      const dropSet = new Set<RuntimeNodeId>(bareRunning);
       const kept = order.filter((id) => !dropSet.has(id));
       order.splice(0, order.length, ...kept);
       order.splice(Math.min(firstAt, order.length), 0, "mi-parallel");
     }
-    /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the live card, so a
-       turn whose last tool settled off the canvas, or whose model call just folded, would have no
-       active node at all. The newest survivor is where the run is. */
-    if (activeNodeId && !order.includes(activeNodeId)) {
-      activeNodeId = order.at(-1) ?? null;
+    /* Open parallel tools (requested/running, not at an approval gate) fold into one expandable
+       card like mi-parallel / Subagent activity — a fan-out of waiting get_file_contents cards
+       is the same visual noise bare model peers were. Awaiting-approval tools stay on their own. */
+    const parallelOpenTools = order.filter((id): id is ToolRuntimeNodeId => {
+      if (!isToolRuntimeNodeId(id)) return false;
+      const tool = shownTools.get(toolIdFromRuntimeNodeId(id));
+      return (
+        tool != null &&
+        !tool.parentToolId &&
+        (tool.status === "requested" || tool.status === "running")
+      );
+    });
+    /* Only where the model calls folded too: elsewhere a wide fan of unfinished tools keeps a card
+       each (focusFold pins why), and calls from separate messages never share a card. */
+    const modelsFolded = order.includes("mi-summary") || order.includes("mi-parallel");
+    if (modelsFolded && parallelOpenTools.length >= 2) {
+      const dropSet = new Set<RuntimeNodeId>(parallelOpenTools);
+      const firstAt = order.indexOf(parallelOpenTools[0]!);
+      const kept = order.filter((id) => !dropSet.has(id));
+      order.splice(0, order.length, ...kept);
+      /* Sit beside the live model when there is one, so the wrapping grid / swimlane does not
+         park thinking under a tool pile the way filter-off skill-sync did. */
+      const anchor =
+        runningModelIds.find((id) => order.includes(id)) ??
+        (order.includes("mi-parallel") ? ("mi-parallel" as RuntimeNodeId) : null) ??
+        (order.includes("mi-summary") ? ("mi-summary" as RuntimeNodeId) : null);
+      const at =
+        anchor != null ? order.indexOf(anchor) + 1 : Math.min(firstAt, order.length);
+      order.splice(at, 0, "tool-parallel");
+      if (activeNodeId && dropSet.has(activeNodeId)) activeNodeId = "tool-parallel";
+    }
+    /* The reader's name filter: a hidden model's or tool's own cards leave, edges and all. Folded
+       cards keep the calls as marked rows instead, so the order around them still reads. */
+    const hiddenNames = options.hiddenNames ?? noHiddenNames;
+    if (hiddenNames.size > 0) {
+      const kept = order.filter((id) => {
+        if (isModelInteractionNodeId(id)) {
+          const mi = s.modelInteractions.get(id.slice("mi:".length));
+          return mi == null || !hiddenNames.has(mi.model);
+        }
+        if (isToolRuntimeNodeId(id)) {
+          const tool = shownTools.get(toolIdFromRuntimeNodeId(id));
+          return tool == null || tool.parentToolId != null || !hiddenNames.has(tool.name);
+        }
+        return true;
+      });
+      order.splice(0, order.length, ...kept);
     }
 
-    const embeddedToolLayout = layoutEmbeddedToolGraphs(options.embeddedToolGraphs ?? []);
+    /* The calls a top-level folded card holds, in the order they started. */
+    function foldCallsFor(id: TopFoldId): FoldCall[] {
+      if (id === "mi-summary" || id === "mi-parallel") {
+        const bare = new Set<string>(bareRunning);
+        return [...s.modelInteractions.values()]
+          .filter((mi) => (id === "mi-parallel" ? bare.has(modelInteractionNodeId(mi.id)) : mi.state !== "running"))
+          .map((mi) => ({
+            id: mi.id,
+            name: mi.model,
+            batch: mi.flowGroup,
+            state: mi.reasoningState === "running" ? "streaming" : mi.state,
+            inputTokens: mi.inputTokens,
+            outputTokens: mi.outputTokens,
+            unreported: mi.unreportedTokens
+          }));
+      }
+      const tools =
+        id === "tool-finished"
+          ? finishedToolIds.flatMap((toolId) => shownTools.get(toolId) ?? [])
+          : [...shownTools.values()].filter(
+              (tool) => !tool.parentToolId && (tool.status === "requested" || tool.status === "running")
+            );
+      return tools.map((tool) => ({ id: tool.id, name: tool.name, batch: tool.flowGroup, state: tool.status }));
+    }
+
+    /* A drilled-in fold path, like a drilled-in subagent: the runtime draws that level's runs,
+       batches or calls in order and nothing else. A path that no longer resolves (its card has
+       not arrived at this point of a replay) leaves the agent drawn whole. */
+    const foldScope = ((): { trail: FoldTrailCrumb[] } | null => {
+      const [foldId, ...steps] = options.foldPath ?? [];
+      const present = order.includes(foldId as RuntimeNodeId) || (foldId === "tool-finished" && finishedToolIds.length > 0);
+      if (foldId == null || !isTopFoldId(foldId) || !present) return null;
+      const calls = foldCallsFor(foldId);
+      const resolved = resolveFoldSteps(calls, steps);
+      if (!resolved) return null;
+      const variant = foldVariant(foldId);
+      const legend = foldLegend(calls);
+      const trail: FoldTrailCrumb[] = [
+        { label: legend.length === 1 ? legend[0]!.name : foldKind(foldId), path: [foldId] },
+        ...resolved.trail.map((crumb) => ({ label: crumb.label, path: [foldId, ...crumb.steps] }))
+      ];
+      const items = foldLevelItems(resolved.level, resolved.calls, options.hiddenNames ?? noHiddenNames);
+      const scoped: RuntimeNodeId[] = items.map((item) => {
+        if (item.kind === "call") {
+          return variant === "model" ? modelInteractionNodeId(item.call.id) : toolRuntimeNodeId(item.call.id);
+        }
+        const path = [foldId, ...steps, ...item.steps];
+        const groupId: FoldGroupNodeId = `group:${path.join("/")}`;
+        foldGroups.set(groupId, { calls: item.calls, variant, title: item.title, subtitle: item.subtitle, path, level: item.level });
+        return groupId;
+      });
+      order.splice(0, order.length, ...scoped);
+      return { trail };
+    })();
+
+    /* A drilled-in level draws only what it holds: the turn's Input and Output belong to the agent. */
+    const inputExternal = inputPlacement === "external" && foldScope == null;
+    const outputExternal = outputPlacement === "external" && foldScope == null;
+
+    /* What every folded card draws, a top-level fold or a drilled-in run or batch. */
+    function foldNodeData(
+      id: RuntimeNodeId,
+      calls: FoldCall[],
+      variant: "model" | "tool",
+      kind: string,
+      drill: { drillPath?: string[]; rowDrill?: "run" | "batch"; subtitle?: string; title?: string; perCall?: boolean }
+    ): AgentNodeData {
+      const live = calls.filter((call) => call.state === "running" || call.state === "streaming");
+      const open = live.length > 0 || calls.some((call) => call.state === "requested");
+      /* Calls that form one run (a batch, or one model's or tool's calls running together) draw a
+         segment per call: one segment would only repeat the card, while side by side they show how
+         many ran at once. Each then opens the card itself. Past 32 they are slivers nobody counts,
+         so a longer single run keeps its status line and totals without a strip. */
+      const perCall =
+        drill.perCall || (calls.length > 1 && calls.length <= foldPerCallMax && foldRuns(calls).length === 1);
+      const stripCalls = perCall ? calls.map((call) => ({ ...call, batch: undefined })) : calls;
+      const card = foldCard(id, stripCalls, kind, options, !perCall && drill.rowDrill !== "batch", !open);
+      const callNode = (callId: string) =>
+        variant === "model" ? modelInteractionNodeId(callId) : toolRuntimeNodeId(callId);
+      /* One name's tokens add up; across names they do not (see foldRuns), so a mixed card keeps
+         them per row and per legend entry instead. */
+      const oneModel = variant === "model" && !open && card.legend!.length === 1;
+      const unreported = calls.filter((call) => call.unreported).length;
+      /* Calls side by side already say "parallel"; a run's other shapes the strip cannot show. */
+      const subtitle = perCall && drill.subtitle === "parallel" ? undefined : drill.subtitle;
+      return {
+        ...card,
+        title: drill.title ?? card.title!,
+        subtitle,
+        drillPath: drill.drillPath,
+        rowDrill: perCall ? undefined : drill.rowDrill,
+        statusCounts: foldStatusCounts(calls),
+        tone: variant === "model" ? (open ? "model" : "neutral") : "tool",
+        variant,
+        state:
+          variant === "model"
+            ? open
+              ? "running"
+              : "finished"
+            : open
+              ? live.length > 0
+                ? "running"
+                : "requested"
+              : /* Failed only when nothing here succeeded: one failure in many is a red count and
+                   strip segment, not a red card. */
+                calls.every((call) => call.state === "failed")
+                ? "failed"
+                : "done",
+        active: activeNodeId === id || calls.some((call) => activeNodeId === callNode(call.id)),
+        size: "large",
+        ...(oneModel
+          ? {
+              metrics: [
+                tokenMetric("input", calls.reduce((acc, call) => acc + (call.inputTokens ?? 0), 0), false, unreported),
+                tokenMetric("output", calls.reduce((acc, call) => acc + (call.outputTokens ?? 0), 0), false, unreported)
+              ],
+              nodeHeight: card.nodeHeight! + 44 + (subtitle ? foldLegendLineHeight : 0)
+            }
+          : { nodeHeight: card.nodeHeight! + (subtitle ? foldLegendLineHeight : 0) })
+      };
+    }
+
+    /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the live card, so a
+       turn whose last tool settled off the canvas, or whose model call just folded, would have no
+       active node at all. The newest survivor is where the run is; the finished-tools fold is
+       where it was. */
+    if (activeNodeId && !order.includes(activeNodeId)) {
+      activeNodeId = order.findLast((id) => id !== "tool-finished") ?? null;
+    }
+
+    const embeddedToolLayout = foldScope ? null : layoutEmbeddedToolGraphs(options.embeddedToolGraphs ?? []);
     if (embeddedToolLayout && !order.includes("tool-container")) {
       order.push("tool-container");
     }
@@ -2982,33 +3386,17 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         if (s.currentUserEnvelope && s.currentUserEnvelope !== rendered) {
           sections.push(maybeJsonSection("Raw message", s.currentUserEnvelope));
         }
-      } else if (id === "mi-summary") {
-        const finished = [...s.modelInteractions.values()].filter((mi) => mi.state !== "running");
+      } else if (isTopFoldId(id) || isFoldGroupNodeId(id)) {
+        const calls = isTopFoldId(id) ? foldCallsFor(id) : foldGroups.get(id)?.calls ?? [];
         sections.push({
-          label: `Finished model interactions (${finished.length})`,
+          label: `Calls in the order they started (${calls.length})`,
           text: JSON.stringify(
-            finished.map((mi) => ({
-              id: mi.id,
-              model: mi.model,
-              state: mi.state,
-              input_tokens: mi.inputTokens,
-              output_tokens: mi.outputTokens
-            })),
-            null,
-            2
-          ),
-          kind: "json"
-        });
-      } else if (id === "mi-parallel") {
-        const running = [...s.modelInteractions.values()].filter((mi) => mi.state === "running");
-        sections.push({
-          label: `Running model interactions (${running.length})`,
-          text: JSON.stringify(
-            running.map((mi) => ({
-              id: mi.id,
-              model: mi.model,
-              state: mi.state,
-              thinking: mi.reasoningState === "running"
+            calls.map((call) => ({
+              id: call.id,
+              name: call.name,
+              batch: call.batch ?? null,
+              state: call.state,
+              ...(call.inputTokens != null ? { input_tokens: call.inputTokens, output_tokens: call.outputTokens } : {})
             })),
             null,
             2
@@ -3196,66 +3584,22 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           active: activeNodeId === id
         };
       }
-      if (id === "mi-summary") {
-        const finished = [...s.modelInteractions.values()].filter((mi) => mi.state !== "running");
-        /* One pill per model, counted, so the pills add up to the title; past two, the rest in a "+N" pill. */
-        const calls = new Map<string, number>();
-        for (const mi of finished) calls.set(mi.model, (calls.get(mi.model) ?? 0) + 1);
-        const named = [...calls].map(([model, count]) => (count > 1 ? `${model} ×${count}` : model));
-        const pills =
-          named.length <= 2
-            ? named.map((label) => ({ label, tip: label }))
-            : [...named.slice(0, 2).map((label) => ({ label, tip: label })), { label: `+${named.length - 2}`, tip: named.slice(2).join(", ") }];
-        const inputSum = finished.reduce((acc, mi) => acc + mi.inputTokens, 0);
-        const outputSum = finished.reduce((acc, mi) => acc + mi.outputTokens, 0);
-        const unreported = finished.filter((mi) => mi.unreportedTokens).length;
-        return {
-          tone: "neutral",
-          title: `${finished.length} model calls`,
-          state: "finished",
-          pills,
-          active: activeNodeId === id,
-          size: "large",
-          metrics: [
-            tokenMetric("input", inputSum, false, unreported),
-            tokenMetric("output", outputSum, false, unreported)
-          ]
-        };
+      if (isTopFoldId(id)) {
+        return foldNodeData(id, foldCallsFor(id), foldVariant(id), foldKind(id), {
+          drillPath: foldScope ? undefined : [id],
+          rowDrill: foldScope ? undefined : "run"
+        });
       }
-      if (id === "mi-parallel") {
-        const running = [...s.modelInteractions.values()].filter((mi) => mi.state === "running");
-        const numbers = sameModelNumbers(running.map((mi) => mi.model));
-        const calls = new Map<string, number>();
-        for (const mi of running) calls.set(mi.model, (calls.get(mi.model) ?? 0) + 1);
-        const named = [...calls].map(([model, count]) => (count > 1 ? `${model} ×${count}` : model));
-        const pills =
-          named.length <= 2
-            ? named.map((label) => ({ label, tip: label }))
-            : [...named.slice(0, 2).map((label) => ({ label, tip: label })), { label: `+${named.length - 2}`, tip: named.slice(2).join(", ") }];
-        const expanded = Boolean(options.expandedParallelModels);
-        const visibleRows = expanded ? Math.min(running.length, 4) : 0;
-        const memberRow = 22;
-        const listPad = expanded ? 8 : 0;
-        return {
-          tone: "model",
-          variant: "model",
-          title: `${running.length} model calls`,
-          state: "running",
-          pills,
-          active: activeNodeId === id || running.some((mi) => activeNodeId === modelInteractionNodeId(mi.id)),
-          size: "large",
-          summaryCounts: { models: running.length, tools: 0, subagents: 0 },
-          parallelExpanded: expanded,
-          parallelMembers: running.map((mi, index) => ({
-            id: mi.id,
-            model: mi.model,
-            number: numbers[index] ?? null,
-            state: mi.state,
-            thinking: mi.reasoningState === "running"
-          })),
-          /* Header + optional member list; capped so a 10-wide fan-out stays a card, not a column. */
-          nodeHeight: 86 + listPad + visibleRows * memberRow
-        };
+      if (isFoldGroupNodeId(id)) {
+        const group = foldGroups.get(id)!;
+        return foldNodeData(id, group.calls, group.variant, group.title, {
+          drillPath: group.path,
+          rowDrill: group.level === "run" ? "batch" : undefined,
+          /* A batch draws a segment per call side by side, which says "parallel" better than a tag. */
+          subtitle: group.level === "batch" ? undefined : group.subtitle,
+          title: group.level === "batch" ? group.title : undefined,
+          perCall: group.level === "batch"
+        });
       }
       if (isModelInteractionNodeId(id)) {
         const mi = s.modelInteractions.get(id.slice("mi:".length));
@@ -3388,7 +3732,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           title: runtime?.name ?? "Tool",
           state: retryCount > 1 ? `${toolStatus} ×${retryCount}` : toolStatus,
           statusTone: runtime?.statusTone,
-          subtitle: runtime?.subtitle ?? "tool lifecycle",
+          /* What the call is to a script, the one fact here the status word cannot say. A
+             lifecycle phrase ("execution completed") only repeated it. */
+          subtitle: runtime?.isCodeMode ? "Code Mode script" : runtime?.parentToolId ? "Code Mode host call" : undefined,
           detail,
           size: codeModeDimensions ? "container" : undefined,
           nodeWidth: codeModeDimensions?.width,
@@ -3480,8 +3826,20 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     const laneOrders = laneIds.map((messageId) =>
       order.filter((id) => (s.nodeLane.get(id) ?? null) === messageId)
     );
+    const satelliteOwners = new Set<RuntimeNodeId>(
+      [...s.evaluations.values()]
+        .filter((evaluation) => !satelliteDismissed(evaluation))
+        .map((evaluation) => approvalAnchorOwner(evaluation.toolId))
+    );
     const laneLayouts = laneOrders.map((laneOrder, index) =>
-      runtimeLayoutFor(laneOrder, runtimeDataById, modelPairsFor(laneOrder, laneIds[index] ?? null), s.tools)
+      runtimeLayoutFor(
+        laneOrder,
+        runtimeDataById,
+        modelPairsFor(laneOrder, laneIds[index] ?? null),
+        s.tools,
+        foldScope != null,
+        satelliteOwners
+      )
     );
 
     /* How far below a lane's first card row its approval satellites reach, so the next lane
@@ -3508,7 +3866,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
 
     /* How tall the Input and Output cards beside a lane stand: the opener's are full cards, a
        joined handler's compact ones. None when the graph keeps them inside the runtime. */
-    const externalEnds = inputPlacement === "external" || outputPlacement === "external";
+    const externalEnds = inputExternal || outputExternal;
     const endHeightOf = (index: number) =>
       !externalEnds ? 0 : index === 0 ? resultNodeHeight : stateNodeHeight;
 
@@ -3651,19 +4009,19 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         });
       });
     }
-    if (s.inputSeen && inputPlacement === "external") {
+    if (s.inputSeen && inputExternal) {
       nodes.push(
         node("input", lanesDrawn ? { x: layout.input.x, y: laneEndY(0) } : layout.input, nodeDataFor("input"))
       );
     }
-    if (inputPlacement === "external") {
+    if (inputExternal) {
       laneIds.forEach((messageId, index) => {
         if (messageId == null) return;
         const id = laneScopedNodeId("input", messageId);
         nodes.push(node(id, { x: layout.input.x, y: laneEndY(index) }, nodeDataFor(id)));
       });
     }
-    if (outputPlacement === "external") {
+    if (outputExternal) {
       laneIds.forEach((messageId, index) => {
         if (messageId == null || !s.lanes.get(messageId)?.outputSeen) return;
         const id = laneScopedNodeId("output", messageId);
@@ -3710,7 +4068,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         drawnToolNodeIds.add(childNodeId);
       }
     }
-    if (s.outputSeen && outputPlacement === "external") {
+    if (s.outputSeen && outputExternal) {
       const outputAt = outputPosition(boundaryWidth);
       nodes.push(
         node("output", lanesDrawn ? { x: outputAt.x, y: laneEndY(0) } : outputAt, nodeDataFor("output"))
@@ -3849,7 +4207,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       );
     });
     const runtimeFlowOrder = laneFlowOrders[0]!;
-    if (!lanesDrawn && s.inputSeen && inputPlacement === "external") {
+    if (!lanesDrawn && s.inputSeen && inputExternal) {
       edges.push(
         edge("flow-input-agent-runtime", "input", "agent-runtime", {
           sourceHandle: "source-right",
@@ -3860,12 +4218,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     if (lanesDrawn) {
       laneIds.forEach((messageId) => {
         const laneId = laneNodeId(messageId);
-        if (inputPlacement === "external" && (messageId != null || s.inputSeen)) {
+        if (inputExternal && (messageId != null || s.inputSeen)) {
           const inputId = messageId == null ? "input" : laneScopedNodeId("input", messageId);
           edges.push(edge(`flow-${inputId}-${laneId}`, inputId, laneId));
         }
         const outputSeen = messageId == null ? s.outputSeen : Boolean(s.lanes.get(messageId)?.outputSeen);
-        if (outputPlacement === "external" && outputSeen) {
+        if (outputExternal && outputSeen) {
           const outputId = messageId == null ? "output" : laneScopedNodeId("output", messageId);
           edges.push(edge(`flow-${laneId}-${outputId}`, laneId, outputId, { kind: "output" }));
         }
@@ -3903,7 +4261,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       edges.push(steerEdge);
     }
 
-    if (!lanesDrawn && s.outputSeen && outputPlacement === "external") {
+    if (!lanesDrawn && s.outputSeen && outputExternal) {
       const outputSources = terminalRuntimeSources(runtimeFlowOrder, runtimeDataById);
       if (outputSources.length > 1) {
         edges.push(
@@ -3933,7 +4291,14 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       activeTurn: s.activeTurn,
       status: runtimeStatus,
       failed: s.failed,
-      usage
+      usage,
+      foldTrail: foldScope?.trail,
+      callNames: mergeCallNames([
+        ...[...s.modelInteractions.values()].map((mi): CallName => ({ kind: "model", name: mi.model, count: 1 })),
+        ...[...s.tools.values()]
+          .filter((tool) => !tool.parentToolId)
+          .map((tool): CallName => ({ kind: "tool", name: tool.name, count: 1 }))
+      ])
     };
   }
 }
@@ -4107,7 +4472,7 @@ function composeStatus(statuses: AgentGraph["status"][]): AgentGraph["status"] {
 
 type TreeGraphOptions = Pick<
   AgentGraphOptions,
-  "focus" | "linger" | "reducedMotion" | "expandedParallelModels"
+  "focus" | "linger" | "reducedMotion" | "hiddenNames" | "foldPath"
 > & {
   /** Drill into one workflow in the tree as the top-level stage (breadcrumbs). */
   scopeWorkflowId?: string | null;
@@ -4171,7 +4536,9 @@ function agentGraphOptions(
     focus: options.focus,
     linger: options.linger,
     reducedMotion: options.reducedMotion,
-    expandedParallelModels: options.expandedParallelModels
+    hiddenNames: options.hiddenNames,
+    /* The stage's own folds: a subagent drawn inside it keeps its cards. */
+    foldPath: isTopLevel ? options.foldPath : undefined
   };
 }
 
@@ -4349,6 +4716,8 @@ function treeGraph(
     activeTurn: builtGraphs.find((graph) => graph.activeTurn != null)?.activeTurn ?? null,
     status: composeStatus(builtGraphs.map((graph) => graph.status)),
     failed: builtGraphs.some((graph) => graph.failed),
-    usage: mergeCostSummaries(agents.map((agent) => folds.get(agent)!.usage()))
+    usage: mergeCostSummaries(agents.map((agent) => folds.get(agent)!.usage())),
+    callNames: mergeCallNames(builtGraphs.flatMap((graph) => graph.callNames)),
+    foldTrail: builtGraphs.find((graph) => graph.foldTrail)?.foldTrail
   };
 }

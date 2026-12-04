@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { Funnel, Map as MapIcon, Minus, X } from "@lucide/svelte";
+  import { Funnel, ListFilter, Map as MapIcon, Minus, X } from "@lucide/svelte";
   import {
     Background,
     BackgroundVariant,
@@ -31,10 +31,12 @@
   import AgentLaneNode from "./AgentLaneNode.svelte";
   import AgentStateNode, {
     kindFromState,
+    setFoldDriller,
+    setNameFilterToggler,
     setNodeLogViewer,
-    setNodeOpener,
-    setParallelModelsToggler
+    setNodeOpener
   } from "./AgentStateNode.svelte";
+  import { placeMenu } from "$lib/components/primitives/placeMenu";
   import AgentWorkflowNode, { setWorkflowDriller } from "./AgentWorkflowNode.svelte";
   import AutoFitView from "./AutoFitView.svelte";
   import FitGraphButton from "./FitGraphButton.svelte";
@@ -77,8 +79,12 @@
     onScopeChange?: (workflowId: string | null) => void;
     /** Toggle a child subagent's inline expanded/collapsed state. */
     onToggleSubagentExpanded?: (workflowId: string, expanded: boolean) => void;
-    /** Open or close the folded parallel-running model calls card. */
-    onToggleParallelModelsExpanded?: (expanded: boolean) => void;
+    /** Model and tool names hidden from the canvas; the filter menu and card legends toggle them. */
+    hiddenNames?: readonly string[];
+    onToggleHiddenName?: (name: string) => void;
+    onShowAllNames?: () => void;
+    /** Open a folded card's calls as the canvas (a fold path), or [] to go back to the agent. */
+    onFoldPathChange?: (path: readonly string[]) => void;
   }
 
   let {
@@ -94,8 +100,44 @@
     breadcrumbs = [],
     onScopeChange,
     onToggleSubagentExpanded,
-    onToggleParallelModelsExpanded
+    hiddenNames = [],
+    onToggleHiddenName,
+    onShowAllNames,
+    onFoldPathChange
   }: Props = $props();
+  const uid = $props.id();
+  /* One trail from the root agent to where the canvas stands: subagents, then any folded card
+     drilled into (its calls, a run, a batch). A fold opened on the root agent starts at its name. */
+  const crumbs = $derived.by(() => {
+    const foldTrail = graph.foldTrail ?? [];
+    const agentCrumbs = breadcrumbs.length
+      ? breadcrumbs.map((crumb, index) => ({
+          key: crumb.workflowId,
+          label: crumb.label,
+          select: () => onScopeChange?.(index === 0 ? null : crumb.workflowId)
+        }))
+      : foldTrail.length
+        ? [{ key: "agent", label: agentLabel || "Agent", select: () => onFoldPathChange?.([]) }]
+        : [];
+    return [
+      ...agentCrumbs,
+      ...foldTrail.map((crumb) => ({ key: crumb.path.join("/"), label: crumb.label, select: () => onFoldPathChange?.(crumb.path) }))
+    ];
+  });
+
+  /* Escape climbs one level of a drilled-in fold, as the breadcrumb before the last would. */
+  function climbFold(event: KeyboardEvent): void {
+    const foldTrail = graph.foldTrail ?? [];
+    if (event.key !== "Escape" || foldTrail.length === 0 || event.defaultPrevented) return;
+    if ((event.target as Element | null)?.closest("dialog, [popover], input, textarea")) return;
+    event.preventDefault();
+    onFoldPathChange?.(foldTrail.at(-2)?.path ?? []);
+  }
+  const nameGroups = $derived(
+    (["model", "tool"] as const)
+      .map((kind) => ({ kind, names: graph.callNames.filter((entry) => entry.kind === kind) }))
+      .filter((group) => group.names.length > 0)
+  );
   let nodes = $state.raw<Node<AgentNodeData>[]>([]);
   let edges = $state.raw<Edge[]>([]);
   let settled = $state(false);
@@ -282,8 +324,11 @@
     currentScope: () => currentScopeWorkflowId
   });
 
-  setParallelModelsToggler((expanded) => {
-    onToggleParallelModelsExpanded?.(expanded);
+  setNameFilterToggler((name) => onToggleHiddenName?.(name));
+
+  setFoldDriller((path) => {
+    inspectedNode = null;
+    onFoldPathChange?.(path);
   });
 
   setNodeOpener((nodeId) => {
@@ -331,7 +376,8 @@
 {#if !runHasTurns}
   <StateFlowEmpty {agentLabel} {accepts} />
 {:else}
-<div class="flow-wrap" class:settled bind:this={flowWrapElement}>
+<!-- svelte-ignore a11y_no_static_element_interactions: Escape is a shortcut for the breadcrumb, which stays the control -->
+<div class="flow-wrap" class:settled bind:this={flowWrapElement} onkeydown={climbFold}>
   <!-- A plain wheel belongs to the rail, so a sideways scroll over the graph still
        moves between panes. Pinch (ctrl+wheel), the corner buttons and dragging
        still zoom and pan the canvas, as on the timeline. -->
@@ -361,21 +407,17 @@
       hold={tweening}
       onSettled={() => (settled = true)}
     />
-    {#if breadcrumbs.length > 1 && onScopeChange}
+    {#if crumbs.length > 1}
       <Panel position="top-left" class="breadcrumb-panel">
         <nav class="flow-breadcrumbs" aria-label="Agent flow scope">
-          {#each breadcrumbs as crumb, index (crumb.workflowId)}
+          {#each crumbs as crumb, index (crumb.key)}
             {#if index > 0}
               <span class="crumb-sep" aria-hidden="true">/</span>
             {/if}
-            {#if index === breadcrumbs.length - 1}
-              <span class="crumb-current" aria-current="location">{crumb.label}</span>
+            {#if index === crumbs.length - 1}
+              <span class="crumb-current" aria-current="location" data-tip={crumb.label} data-tip-below>{crumb.label}</span>
             {:else}
-              <button
-                type="button"
-                class="crumb-button"
-                onclick={() => onScopeChange(index === 0 ? null : crumb.workflowId)}
-              >
+              <button type="button" class="crumb-button" data-tip={crumb.label} data-tip-below onclick={crumb.select}>
                 {crumb.label}
               </button>
             {/if}
@@ -402,7 +444,41 @@
              size/layout glyph (it sits under zoom and fit). -->
         <Funnel size={14} />
       </ControlButton>
+      {#if graph.callNames.length > 1}
+        <ControlButton
+          id={`${uid}-names-button`}
+          class="graph-names-toggle"
+          aria-label={hiddenNames.length ? `Filter models and tools: ${hiddenNames.length} hidden` : "Filter models and tools"}
+          aria-pressed={hiddenNames.length > 0}
+          popovertarget={`${uid}-names`}
+        >
+          <ListFilter size={14} />
+        </ControlButton>
+      {/if}
     </Controls>
+    <!-- The app's checklist filter (DataTable, SessionControls): one group per kind, counted. -->
+    <div
+      id={`${uid}-names`}
+      class="table-menu"
+      popover="auto"
+      ontoggle={(event) => placeMenu(event, document.getElementById(`${uid}-names-button`))}
+    >
+      {#each nameGroups as group (group.kind)}
+        <div class="menu-group" role="group" aria-labelledby={`${uid}-names-${group.kind}`}>
+          <span class="kicker menu-heading" id={`${uid}-names-${group.kind}`}>{group.kind === "model" ? "Models" : "Tools"}</span>
+          {#each group.names as entry (entry.name)}
+            <label class="menu-check">
+              <input type="checkbox" checked={!hiddenNames.includes(entry.name)} onchange={() => onToggleHiddenName?.(entry.name)} />
+              <span dir="auto">{entry.name}</span>
+              <span class="kicker menu-count">{entry.count.toLocaleString()}</span>
+            </label>
+          {/each}
+        </div>
+      {/each}
+      {#if hiddenNames.length}
+        <button type="button" class="menu-clear" onclick={() => onShowAllNames?.()}>Show all</button>
+      {/if}
+    </div>
     {#if showMinimap}
       <MiniMap
         pannable
@@ -784,7 +860,8 @@
   }
 
   /* IconButton's pressed recipe; out-specifies xyflow's :hover. */
-  :global(.svelte-flow__controls-button.graph-focus-toggle[aria-pressed="true"]) {
+  :global(.svelte-flow__controls-button.graph-focus-toggle[aria-pressed="true"]),
+  :global(.svelte-flow__controls-button.graph-names-toggle[aria-pressed="true"]) {
     color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: color-mix(in srgb, var(--accent) 13%, var(--surface-2));
@@ -849,22 +926,37 @@
     clip-path: inset(12% round 1px);
   }
 
+  /* Spans the pane so the trail is sized by the canvas, not the window; only the trail takes clicks. */
   :global(.breadcrumb-panel) {
-    margin: 12px 0 0 12px;
+    right: 0;
+    margin: 12px 12px 0 12px;
+    pointer-events: none;
   }
 
   .flow-breadcrumbs {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: calc(100vw - 80px);
+    max-width: 100%;
     padding: 5px 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
     background: var(--surface-1);
     font-size: var(--font-sm);
     line-height: 1.3;
-    overflow-x: auto;
+    pointer-events: auto;
+  }
+
+  /* Ancestors give way before the current level, which is where the reader is. */
+  .crumb-button,
+  .crumb-current {
+    min-width: 4ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .crumb-current {
+    flex-shrink: 0.25;
   }
 
   .crumb-button {

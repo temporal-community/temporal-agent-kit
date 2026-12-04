@@ -118,6 +118,7 @@ js_library(
     srcs = ["flowProjection.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        ":foldRuns",
         ":handlerReply",
         ":inboundMessageText",
         ":logValue",
@@ -208,6 +209,18 @@ js_library(
         ":replyStatus",
         "//typescript/apps/ui/src/lib/cost:pricing",
     ],
+)
+
+js_library(
+    name = "foldRuns",
+    srcs = ["foldRuns.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+vitest_test(
+    name = "foldRuns_test",
+    src = "foldRuns.test.mjs",
+    deps = [":foldRuns"],
 )
 
 js_library(

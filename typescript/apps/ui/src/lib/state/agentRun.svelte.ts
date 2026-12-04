@@ -24,7 +24,15 @@ import type {
 import { SYNTHESIZED, isClientSideStreamError } from "$lib/api/types";
 import { HttpAgentApi, workflowGone } from "$lib/api/httpClient";
 import { contextWindowUsage, summarizeCost, usagePointAt, usageTimelineBuilder } from "$lib/cost/pricing";
-import { clearUrlSessionId, readOperatorPrefs, readUrlSessionId, writeOperatorPrefs, writeUrlSessionId } from "./agentRunStorage";
+import {
+  clearUrlSessionId,
+  readOperatorPrefs,
+  readUrlList,
+  readUrlSessionId,
+  writeOperatorPrefs,
+  writeUrlList,
+  writeUrlSessionId
+} from "./agentRunStorage";
 import {
   agentTreeGraphBuilder,
   heldIdsFromFrame,
@@ -528,8 +536,13 @@ export class AgentRunController {
   graphScopeWorkflowId = $state<string | null>(null);
   graphExpandedSubagents = $state<Record<string, boolean>>({});
   #graphExpandedSubagentsMap = $derived(new Map(Object.entries(this.graphExpandedSubagents)));
-  /** Whether the folded parallel-running model card lists its members open. */
-  graphExpandedParallelModels = $state(false);
+  /** Model and tool names the reader hid from State Flow, from its filter menu or a card's legend.
+      In the URL as one `hide` parameter per name, beside the drill path, so a link opens the view. */
+  graphHiddenNames = $state<string[]>(readUrlList("hide"));
+  #graphHiddenNamesSet = $derived(new Set(this.graphHiddenNames));
+  /** A drilled-in folded card on State Flow: a fold id, then its run, then its batch. In the URL as
+      one `fold` parameter per step, so a link or reload opens the same level. */
+  graphFoldPath = $state<string[]>(readUrlList("fold"));
   effectiveGraphScopeWorkflowId = $derived.by(() => {
     const id = this.graphScopeWorkflowId;
     if (!id) return null;
@@ -575,7 +588,8 @@ export class AgentRunController {
       scopeWorkflowId: this.effectiveGraphScopeWorkflowId,
       compactSubagents: true,
       expandedSubagents: this.#graphExpandedSubagentsMap,
-      expandedParallelModels: this.graphExpandedParallelModels
+      hiddenNames: this.#graphHiddenNamesSet,
+      foldPath: this.graphFoldPath
     })
   );
   messageTargets = $derived(this.#messageTargets());
@@ -2811,11 +2825,16 @@ export class AgentRunController {
   setGraphFocus(focus: boolean): void {
     this.graphFocus = focus;
     this.graphExpandedSubagents = {};
-    this.graphExpandedParallelModels = false;
     writeOperatorPrefs({ graphFocus: focus });
   }
 
+  setGraphFoldPath(path: readonly string[]): void {
+    this.graphFoldPath = [...path];
+    writeUrlList("fold", path);
+  }
+
   setGraphScope(workflowId: string | null): void {
+    this.setGraphFoldPath([]);
     if (!workflowId) {
       this.graphScopeWorkflowId = null;
       return;
@@ -2835,8 +2854,21 @@ export class AgentRunController {
     };
   }
 
-  toggleParallelModelsExpanded(expanded: boolean): void {
-    this.graphExpandedParallelModels = expanded;
+  toggleGraphHiddenName(name: string): void {
+    this.#setGraphHiddenNames(
+      this.graphHiddenNames.includes(name)
+        ? this.graphHiddenNames.filter((hidden) => hidden !== name)
+        : [...this.graphHiddenNames, name]
+    );
+  }
+
+  showAllGraphNames(): void {
+    this.#setGraphHiddenNames([]);
+  }
+
+  #setGraphHiddenNames(names: string[]): void {
+    this.graphHiddenNames = names;
+    writeUrlList("hide", names);
   }
 
   setPlaybackSpeed(speed: PlaybackSpeed): void {

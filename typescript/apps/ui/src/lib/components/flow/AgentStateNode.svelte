@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { createContext } from "svelte";
+  import { createContext, getContext, setContext } from "svelte";
   import type { AgentNodeData } from "$lib/state/flowProjection";
   import { STATUS_TONES, type StatusKind } from "$lib/components/primitives/StatusChip.svelte";
 
@@ -11,9 +11,18 @@
   export const [getNodeLogViewer, setNodeLogViewer, hasNodeLogViewer] =
     createContext<(nodeId: string) => void>();
 
-  /** Open or close the folded parallel-running model list (like Subagent activity expand). */
-  export const [getParallelModelsToggler, setParallelModelsToggler, hasParallelModelsToggler] =
-    createContext<(expanded: boolean) => void>();
+  const NAME_FILTER = Symbol("name-filter");
+  const FOLD_DRILLER = Symbol("fold-driller");
+
+  /** Open a folded card's calls as the canvas, the way a subagent's flow opens (AgentWorkflowNode). */
+  export function setFoldDriller(drill: (path: readonly string[]) => void): void {
+    setContext(FOLD_DRILLER, drill);
+  }
+
+  /** Hide or show one model or tool name across the graph, from a folded card's legend. */
+  export function setNameFilterToggler(toggle: (name: string) => void): void {
+    setContext(NAME_FILTER, toggle);
+  }
 
   /**
    * Which chip a card wears, read off the words already on it.
@@ -88,6 +97,7 @@
   import {
     ArrowDownToLine,
     ArrowUpFromLine,
+    ArrowUpRight,
     Bot,
     ChevronDown,
     ChevronRight,
@@ -105,6 +115,9 @@
   import MetricStrip from "$lib/components/primitives/MetricStrip.svelte";
   import StateGlyph from "$lib/components/primitives/StateGlyph.svelte";
   import StatusChip from "$lib/components/primitives/StatusChip.svelte";
+  import { formatTokens } from "$lib/cost/pricing";
+  import { foldStatusOf, runRows, runShape, type FoldRun, type FoldTokens } from "$lib/state/foldRuns";
+  import RunStrip, { type RunStripSegment } from "./RunStrip.svelte";
 
   interface Props {
     id: string;
@@ -116,22 +129,116 @@
 
   const openNode = hasNodeOpener() ? getNodeOpener() : null;
   const viewInLogs = hasNodeLogViewer() ? getNodeLogViewer() : null;
-  const toggleParallelModels = hasParallelModelsToggler() ? getParallelModelsToggler() : null;
 
   let resultBody = $state<HTMLElement | null>(null);
   let thoughtOpenOverride = $state<boolean | null>(null);
   const thoughtOpen = $derived(thoughtOpenOverride ?? Boolean(data.thought?.streaming));
-  const parallelMembers = $derived(data.parallelMembers ?? []);
-  const isParallel = $derived(parallelMembers.length > 0);
-  const parallelExpanded = $derived(Boolean(data.parallelExpanded));
-  /* Cap the open list so a wide fan-out stays a card; the inspector has every call. */
-  const parallelVisibleCap = 4;
-  const parallelVisible = $derived(
-    parallelExpanded ? parallelMembers.slice(0, parallelVisibleCap) : []
+  const toggleName = getContext<((name: string) => void) | undefined>(NAME_FILTER);
+  const drillFold = getContext<((path: readonly string[]) => void) | undefined>(FOLD_DRILLER);
+
+  /* A strip segment opens its run (on a top-level fold) or its batch (on a drilled-in run); on a
+     batch, whose segments are its calls, it opens the batch. */
+  function rowPath(row: FoldRun): string[] | null {
+    if (!data.drillPath) return null;
+    if (!data.rowDrill) return [...data.drillPath];
+    if (data.rowDrill === "run") return [...data.drillPath, `run:${row.key}`];
+    return row.batch === undefined ? null : [...data.drillPath, `batch:${row.batch}`];
+  }
+  const legend = $derived(data.legend ?? []);
+  const isParallel = $derived(legend.length > 0);
+  const foldTotal = $derived(legend.reduce((sum, entry) => sum + entry.count, 0));
+  const foldNoun = $derived(data.variant === "tool" ? "tool" : "model");
+  /* One name titles the card; mixed ones are titled by their kind and list every name. */
+  const parallelLabel = $derived(
+    legend.length === 1 ? `${foldTotal} ${data.title} calls` : `${foldTotal} ${data.title.toLowerCase()}`
   );
-  const parallelOverflow = $derived(
-    parallelExpanded ? Math.max(0, parallelMembers.length - parallelVisibleCap) : 0
+  /* The order they ran in, as a strip: one segment per run. A card of one run has nothing to
+     order, so it draws none. */
+  const stripRows = $derived.by(() => {
+    const rows = runRows(data.runs ?? []);
+    return rows.length > 1 ? rows : [];
+  });
+  /* Wide enough to find and press: a run of one call still gets a real segment, a run of a
+     hundred does not crowd out the rest. */
+  const stripWeight = (calls: number) => 1 + Math.log2(calls);
+  /* A segment names its model or tool when the name fits inside it, so the strip reads without a
+     hover. By length rather than by measuring, like the title's tip. One name across the card is
+     already its title, so nothing is labeled then. */
+  const stripLabels = $derived.by(() => {
+    const labels = new Map<string, string>();
+    if (legend.length < 2 || stripRows.length === 0) return labels;
+    const weights = stripRows.map((row) => stripWeight("hiddenCalls" in row ? row.hiddenCalls : row.ids.length));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const room = (data.nodeWidth ?? 255) - 28 - 2 * (stripRows.length - 1);
+    stripRows.forEach((row, index) => {
+      if ("hiddenCalls" in row) return;
+      if ((weights[index]! / total) * room >= row.name.length * 6 + 10) labels.set(row.key, row.name);
+    });
+    return labels;
+  });
+  /* What the strip draws: a segment per run in order, each saying what it holds on hover. */
+  const rowSegments = $derived(
+    stripRows.map((row, index): RunStripSegment => {
+      if ("hiddenCalls" in row) {
+        return {
+          key: row.key,
+          weight: stripWeight(row.hiddenCalls),
+          status: "hidden",
+          label: null,
+          heading: `${row.hiddenCalls.toLocaleString()} hidden`,
+          detail: row.names.join(", "),
+          path: null
+        };
+      }
+      const shape = runShape(row);
+      return {
+        key: row.key,
+        weight: stripWeight(row.ids.length),
+        status: foldStatusOf(row.state),
+        label: stripLabels.get(row.key) ?? null,
+        heading: `${index + 1}. ${row.name}${row.ids.length > 1 ? ` ×${row.ids.length}` : ""}${shape ? ` · ${shape}` : ""}`,
+        detail: [tokenNote(row.tokens, true), row.ids.length === 1 ? row.ids[0]! : ""].filter(Boolean).join(" · "),
+        path: rowPath(row)
+      };
+    })
   );
+  /* Past 24 segments a strip is a barcode nobody can read or press (73 batches left 4px each), so
+     neighbors merge, in order. A merged segment wears its most urgent status, so one failure
+     still shows, says which runs or batches it holds, and opens the card. */
+  const STRIP_MAX = 24;
+  const statusRank: Record<RunStripSegment["status"], number> = { failed: 4, waiting: 3, running: 2, done: 1, hidden: 0 };
+  const stripSegments = $derived.by((): RunStripSegment[] => {
+    if (rowSegments.length <= STRIP_MAX) return rowSegments;
+    const size = Math.ceil(rowSegments.length / STRIP_MAX);
+    const noun = data.rowDrill === "batch" ? "Batches" : "Runs";
+    const merged: RunStripSegment[] = [];
+    for (let at = 0; at < rowSegments.length; at += size) {
+      const group = rowSegments.slice(at, at + size);
+      const calls = stripRows
+        .slice(at, at + size)
+        .reduce((sum, row) => sum + ("hiddenCalls" in row ? row.hiddenCalls : row.ids.length), 0);
+      merged.push({
+        key: group[0]!.key,
+        weight: group.reduce((sum, segment) => sum + segment.weight, 0),
+        status: group.reduce((worst, segment) => (statusRank[segment.status] > statusRank[worst] ? segment.status : worst), group[0]!.status),
+        label: null,
+        heading: `${noun} ${at + 1}–${at + group.length} · ${calls.toLocaleString()} calls`,
+        detail: "",
+        path: data.drillPath ? [...data.drillPath] : null
+      });
+    }
+    return merged;
+  });
+  const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+  /* Per row and per name only: providers count tokens differently, so nothing here adds names. */
+  function tokenNote(tokens: FoldTokens | null, exact = false): string {
+    if (!tokens) return "";
+    if (tokens.unreported > 0 && tokens.input === 0 && tokens.output === 0) return "usage not reported";
+    const floor = tokens.unreported > 0 ? "≥ " : "";
+    if (exact) return `${floor}${formatTokens(tokens.input)} in · ${floor}${formatTokens(tokens.output)} out`;
+    return `↓${floor}${compactTokens.format(tokens.input)} ↑${floor}${compactTokens.format(tokens.output)}`;
+  }
   const metricsWithIcons = $derived(
     data.metrics?.map((metric) => {
       if (metric.icon) return metric;
@@ -227,11 +334,10 @@
   const hasBody = $derived(
     data.size === "container" ||
       Boolean(data.subtitle) ||
-      Boolean(data.pills?.length) ||
+      isParallel ||
       hasResult ||
       metricsWithIcons.length > 0 ||
-      Boolean(data.thought) ||
-      (isParallel && parallelExpanded)
+      Boolean(data.thought)
   );
   /* Same vocabulary kindFromState reads. Only the node the cursor is on tails
      its text, so a scrub never drags a card the reader is not looking at. */
@@ -247,8 +353,8 @@
       statusKind !== "approval"
   );
   /* Parallel fold keeps Cpu even while running — the group mark, like Bot on Subagent activity. */
-  const showModelMark = $derived((data.variant === "model" && showKindIcon) || isParallel);
-  const showToolMark = $derived(data.variant === "tool" && showKindIcon);
+  const showModelMark = $derived(data.variant === "model" && (showKindIcon || isParallel));
+  const showToolMark = $derived(data.variant === "tool" && (showKindIcon || isParallel));
   const showSubagentMark = $derived(data.variant === "subagent" && showKindIcon);
   const streaming = $derived(data.active === true && running);
   /* A string, so an equal one stops here: a graph update that leaves this card's
@@ -261,6 +367,12 @@
     typeof data.nodeWidth === "number" ? Math.max(18, Math.floor((data.nodeWidth - 110) / 7.5)) : 18
   );
   const titleTip = $derived(data.title.length > titleCharBudget ? data.title : undefined);
+  /* A long title gives way in the middle, as MountTrees' names do: names sharing a prefix
+     (a server, a provider path) differ at the end. */
+  const titleParts = $derived.by(() => {
+    const chars = [...data.title];
+    return titleTip && chars.length > 28 ? [chars.slice(0, -14).join(""), chars.slice(-14).join("")] : [data.title, ""];
+  });
 
   /* A hidden handle, drawn as a port in its edge's color only when an edge uses it. */
   function port(handle: string) {
@@ -283,7 +395,8 @@
     data.active && "active",
     selected && "selected",
     prompt && "prompt",
-    !hasBody && "head-only"
+    !hasBody && "head-only",
+    isParallel && "fold"
   ]}
   style={nodeStyle}
 >
@@ -321,29 +434,26 @@
       {:else}
         <StateGlyph kind={statusKind} {running} />
       {/if}
-      <span class="title" dir="auto">{data.title}</span>
+      <span class="title" dir="auto"><span class="title-stem">{titleParts[0]}</span>{#if titleParts[1]}<span class="title-tail">{titleParts[1]}</span>{/if}</span>
     </span>
     <span class="head-end">
       <StatusChip label={data.state} kind={statusKind} plain />
-      {#if isParallel && toggleParallelModels}
-        <!-- Pane-header chrome (`head-button`), not IconButton: a bordered 28px
-             control overfills this 32px band and fights the status word. -->
+      {#if isParallel && data.drillPath && drillFold}
+        {@const drillPath = data.drillPath}
         <button
           type="button"
           class="head-button nodrag nopan"
-          aria-expanded={parallelExpanded}
-          aria-label={parallelExpanded ? `Collapse ${data.title}` : `Expand ${data.title}`}
-          data-tip={parallelExpanded ? "Collapse model calls" : "Expand model calls"}
+          aria-label={`Open ${parallelLabel} as the flow`}
+          data-tip="Open these calls"
+          data-tip-align="end"
+          onpointerdown={(event) => event.stopPropagation()}
+          onmousedown={(event) => event.stopPropagation()}
           onclick={(event) => {
             event.stopPropagation();
-            toggleParallelModels(!parallelExpanded);
+            drillFold(drillPath);
           }}
         >
-          {#if parallelExpanded}
-            <ChevronDown size={13} aria-hidden="true" />
-          {:else}
-            <ChevronRight size={13} aria-hidden="true" />
-          {/if}
+          <ArrowUpRight size={13} aria-hidden="true" />
         </button>
       {/if}
     </span>
@@ -387,16 +497,73 @@
 
   {#if hasBody}
     <div class="body">
-      {#if data.pills?.length}
-        <span class="kinds">
-          {#each data.pills as pill (pill.label)}
-            <span class="kind" dir="auto" data-tip={pill.tip}><span class="kind-text">{pill.label}</span></span>
-          {/each}
+      {#if isParallel}
+        {@const hiddenCalls = legend.filter((entry) => entry.hidden).reduce((sum, entry) => sum + entry.count, 0)}
+        <span class="fold-count">
+          <!-- The header's mark already says what these are; this says how they stand. -->
+          <span class="fold-status" data-tip={parallelLabel} aria-label={parallelLabel}>
+            {#each data.statusCounts ?? [] as entry (entry.status)}
+              <span class={["fold-status-entry", entry.status]}>
+                <StateGlyph
+                  kind={entry.status === "done"
+                    ? "complete"
+                    : entry.status === "failed"
+                      ? "error"
+                      : entry.status === "waiting"
+                        ? "queued"
+                        : data.variant === "tool"
+                          ? "tool"
+                          : "model"}
+                  running={entry.status === "running"}
+                />
+                <span>{entry.count.toLocaleString()} {entry.status}</span>
+              </span>
+            {/each}
+          </span>
+          {#if legend.length > 1}
+            <span>{legend.length} {foldNoun}s</span>
+          {/if}
+          {#if hiddenCalls > 0}
+            <span>{hiddenCalls.toLocaleString()} hidden</span>
+          {/if}
         </span>
-      {:else if data.subtitle}
-        <span class="kind" dir="auto">
+        {#if stripSegments.length}
+          <RunStrip
+            segments={stripSegments}
+            variant={data.variant === "tool" ? "tool" : "model"}
+            ariaLabel={`${parallelLabel}, in the order they ran`}
+            onOpen={(path) => drillFold?.(path)}
+          />
+        {/if}
+        {#if legend.length > 1 && !data.compact}
+          <!-- Every name, never a "+N": each is the graph's name filter for that name. A settled
+               fold leaves them to its strip, its drill-in and the filter menu. -->
+          <div class="fold-legend" role="group" aria-label={foldNoun === "tool" ? "Tools on this card" : "Models on this card"}>
+            {#each legend as entry (entry.name)}
+              <button
+                type="button"
+                class="fold-name nodrag nopan"
+                aria-pressed={!entry.hidden}
+                aria-label={`${entry.hidden ? "Show" : "Hide"} ${entry.name}, ${entry.count} call${entry.count === 1 ? "" : "s"}`}
+                data-tip={[`${entry.hidden ? "Show" : "Hide"} ${entry.name}`, tokenNote(entry.tokens, true)].filter(Boolean).join(" · ")}
+                disabled={!toggleName}
+                onpointerdown={(event) => event.stopPropagation()}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  toggleName?.(entry.name);
+                }}
+              >
+                <span class="fold-name-text fade-end" dir="auto">{entry.name}</span>
+                <span class="fold-name-count">{entry.count.toLocaleString()}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+      {#if data.subtitle}
+        <span class="kind" dir="auto" data-tip={data.subtitle}>
           {#if prompt}<TextQuote size={11} aria-hidden="true" />{/if}
-          <span class="kind-text">{data.subtitle}</span>
+          <span class="kind-text fade-end">{data.subtitle}</span>
         </span>
       {/if}
       {#if hasResult}
@@ -433,25 +600,6 @@
       {/if}
       {#if metricsWithIcons.length}
         <MetricStrip metrics={metricsWithIcons} dense bare />
-      {/if}
-      {#if parallelVisible.length}
-        <ul class="parallel-members" aria-label="Running model calls">
-          {#each parallelVisible as member (member.id)}
-            <li class="parallel-member">
-              <StateGlyph
-                kind={member.thinking ? "reasoning" : "thinking"}
-                running={true}
-              />
-              <span class="parallel-model" dir="auto">{member.model}</span>
-              {#if member.number != null}
-                <span class="parallel-num">#{member.number}</span>
-              {/if}
-            </li>
-          {/each}
-          {#if parallelOverflow > 0}
-            <li class="parallel-more">+{parallelOverflow} more</li>
-          {/if}
-        </ul>
       {/if}
       {#if data.thought}
         <div class="thought-disclosure nodrag nopan">
@@ -566,13 +714,36 @@
     gap: var(--gap-sm);
   }
 
+  /* Flex centers a line box, whose middle sits above the letters: about a tenth of the font size
+     above the point midway between lowercase and capital centers. Moved down by that much, a mark
+     beside words centers on them. Digits stand as tall as capitals, so a mark beside a bare
+     number needs none. */
+  .title-wrap > :global(:first-child:not(.title)),
+  .fold-status-entry > :global(.state-glyph) {
+    translate: 0 0.1em;
+  }
+
+  .title-wrap {
+    font-size: var(--font-xl);
+  }
+
   .title {
+    display: flex;
     min-width: 0;
     overflow: hidden;
     font-size: var(--font-xl);
     font-weight: 500;
-    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .title-stem {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .title-tail {
+    flex: none;
   }
 
   /* Same cues the transcript spends on the playhead row: the hairline
@@ -669,68 +840,95 @@
 
   .kind-text {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  /* One row: a long model name cuts its own pill, never the pill beside it. */
-  .kinds {
+  /* One line; past its width the name and hidden counts give way before the statuses do. */
+  .fold-count {
     min-width: 0;
-    max-width: 100%;
-    display: flex;
-    gap: var(--gap-xs);
-    overflow: hidden;
-  }
-
-  .parallel-members {
-    flex: 0 0 auto;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .parallel-member {
-    min-width: 0;
-    height: 20px;
     display: flex;
     align-items: center;
-    gap: var(--gap-sm);
-    color: var(--color-content-secondary);
-    font-size: var(--font-sm);
-  }
-
-  .parallel-model {
-    min-width: 0;
+    gap: var(--gap-md);
     overflow: hidden;
-    text-overflow: ellipsis;
+    color: var(--color-content-tertiary);
+    font-size: var(--font-sm);
     white-space: nowrap;
   }
 
-  .parallel-num {
-    flex: 0 0 auto;
-    color: var(--color-content-tertiary);
+  .fold-status {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-md);
+  }
+
+  .fold-status-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--color-content-secondary);
     font-variant-numeric: tabular-nums;
   }
 
-  .parallel-more {
-    height: 20px;
-    display: flex;
-    align-items: center;
-    color: var(--color-content-tertiary);
-    font-size: var(--font-sm);
-    padding-left: calc(13px + var(--gap-sm));
+  .fold-status-entry.failed {
+    color: var(--color-content-primary);
+    font-weight: 500;
   }
+
+  /* Wraps rather than cutting to a "+N": every name stays findable. flowProjection's
+     legendLines reserves the lines by the same chip recipe. */
+  .fold-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .fold-name {
+    min-width: 0;
+    max-width: 100%;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-xs);
+    padding: 0 var(--gap-md);
+    border: 1px solid var(--color-border-primary);
+    border-radius: var(--radius-pill);
+    background: var(--color-surface-overlay-secondary);
+    color: var(--color-content-primary);
+    font-size: var(--font-sm);
+    cursor: pointer;
+  }
+
+  .fold-name:disabled {
+    cursor: default;
+  }
+
+  .fold-name[aria-pressed="false"] {
+    border-style: dashed;
+    background: transparent;
+    color: var(--color-content-tertiary);
+    text-decoration: line-through;
+  }
+
+  .fold-name:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .fold-name-text {
+    min-width: 0;
+  }
+
+  .fold-name-count {
+    flex: none;
+    color: var(--color-content-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A bar, not rows: State Flow shows how the calls ran, the Logs pane reads them out. */
 
   .head-end :global(.head-button) {
     flex: none;
-  }
-
-  .kinds > .kind {
-    flex: 0 1 auto;
   }
 
   /* The message is the point of the card, so it is set as text to be read. */
@@ -996,6 +1194,19 @@
   :global(.svelte-flow__node:focus-visible) .state-node.head-only .head :global(.chip),
   :global(.svelte-flow__node.selected) .state-node.head-only .head :global(.chip) {
     opacity: 0;
+  }
+
+  /* A folded card's foot is its run strip, which the usual tray would cover and block, and its
+     header carries the status a live fold must keep showing. So the tray sits at the end of the
+     status line, over its least telling part (the name count), faded in from the card. */
+  .state-node.fold .actions {
+    top: 6px;
+    right: var(--gap-md);
+    bottom: auto;
+    left: auto;
+    padding: 0 0 0 24px;
+    border-radius: 0;
+    background: linear-gradient(to left, var(--color-surface-primary) 70%, transparent);
   }
 
   .state-node:hover .actions,

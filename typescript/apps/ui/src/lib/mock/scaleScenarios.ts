@@ -1862,8 +1862,154 @@ const SCALE_SCENARIOS: Record<string, ScenarioListing & { build: (name: string) 
   codemode: { label: "Code Mode", group: "Agents", build: () => codeModeScenario() },
   parallel: { label: "Parallel model calls", group: "Agents", build: () => parallelModelsScenario() },
   rings: { label: "Every ring state", group: "Agents", build: () => ringStatesScenario() },
-  pipeline: { label: "Long model pipeline", group: "Agents", build: () => pipelineScenario() }
+  pipeline: { label: "Long model pipeline", group: "Agents", build: () => pipelineScenario() },
+  mixedmodels: { label: "Mixed model runs", group: "Agents", build: () => mixedModelsScenario() },
+  foldsbreak: {
+    label: "Folds and runs",
+    group: "Agents",
+    variants: { demo: "Demo", worst: "Worst case", empty: "Empty", one: "One", huge: "Huge (5,000 calls)" },
+    build: () => foldsBreakScenario(dataParam("demo"))
+  }
 };
+
+/* State Flow's folded cards against kind and unkind data, one turn each. Demo is what the cards
+   were built against. Worst case is what production hands them: provider model strings and MCP
+   tool names at real lengths, every status at once (failed, waiting on approval, running,
+   done), usage never reported and usage in the billions, a tool called once beside one called
+   two hundred times, thirty tool names on one card, a lone model call with no id. Empty is a
+   turn with no calls; One is one model call and one tool; Huge is 5,000 calls, mostly
+   parallel, for what the projection and the strip do at scale. */
+function foldsBreakScenario(variant: string): MockScenario {
+  let clock = 0;
+  let n = 0;
+  const at = (dt = 0.05) => meta(1, (clock += dt));
+  const frames: AgentSseFrame[] = [
+    frame("message_accepted", { type: "message_accepted", ...at(), handler: "audit", payload: { scope: "every repository" }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...at() })
+  ];
+  const models = (model: string, size: number, opts: { usage?: [number, number] | null; end?: boolean } = {}) => {
+    const ids = Array.from({ length: size }, () => `call-${(n += 1).toString(16).padStart(4, "0")}-9f8e7d6c-5b4a-4c3d-8e2f`);
+    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: id, ...at(0.01), model }));
+    if (opts.end === false) return ids;
+    for (const id of ids) {
+      const [input, output] = opts.usage === null ? [0, 0] : (opts.usage ?? [1800, 60]);
+      frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: id, ...at(0.2), model, usage: opts.usage === null ? null : usage(input, output, 0, 0) }));
+    }
+    return ids;
+  };
+  const tools = (tool_name: string, size: number, opts: { by?: string; outcome?: "ok" | "error" | "open" | "approval" } = {}) => {
+    for (let i = 0; i < size; i += 1) {
+      const tool_id = `toolu_${(n += 1).toString(36)}${"x".repeat(18)}`;
+      if (opts.by) frames.push(frame("tool_requested", { type: "tool_requested", ...at(0.01), tool_id, tool_name, tool_input: { i }, model_interaction_id: opts.by }));
+      if (opts.outcome === "approval") {
+        frames.push(frame("tool_approval_requested", { type: "tool_approval_requested", ...at(0.01), tool_id, tool_name, tool_input: { i } }));
+        continue;
+      }
+      frames.push(frame("tool_start", { type: "tool_start", ...at(0.01), tool_id, tool_name, tool_input: { i } }));
+      if (opts.outcome === "open") continue;
+      frames.push(
+        opts.outcome === "error"
+          ? frame("tool_error", { type: "tool_error", ...at(0.1), tool_id, tool_name, message: "Not Found: the path does not point to a file or directory in the repository." })
+          : frame("tool_end", { type: "tool_end", ...at(0.1), tool_id, tool_name, tool_output: { ok: true, i } })
+      );
+    }
+  };
+
+  if (variant === "one") {
+    const [id] = models("gpt-5.5", 1);
+    tools("search_code", 1, { by: id });
+  } else if (variant === "worst") {
+    const longModel = "accounts/fireworks/models/llama-v3p1-405b-instruct-long-context";
+    const vendorModel = "anthropic/claude-opus-5-5-extended-context-preview-2026-11-20";
+    const [lead] = models("jev-latest", 3, { usage: [1_234_567_890, 98_765_432] });
+    tools("mcp__github-enterprise-cloud__list_pull_request_review_comments", 41, { by: lead });
+    models(vendorModel, 1, { usage: null });
+    tools("get_skill_context", 1);
+    models("jev-latest", 200, { usage: [3_600, 55] });
+    models("gpt-5.5", 1);
+    const thirty = [
+      "Bash", "Agent", "StructuredOutput", "search_code", "get_file_contents", "list_commits",
+      "mcp__linear-workspace__search_issues_by_label_and_cycle", "mcp__notion__retrieve_database_query_results",
+      "mcp__slack__conversations_history", "mcp__github__pull_request_read", "mcp__github__get_commit",
+      "mcp__github__search_code", "read_file", "write_file", "apply_patch", "run_tests", "lint", "format",
+      "fetch_url", "summarize", "translate", "classify_intent", "lookup_customer", "create_ticket",
+      "update_ticket", "send_email", "schedule_meeting", "query_warehouse", "render_chart", "Benachrichtigungseinstellungen_aktualisieren"
+    ];
+    const [mixer] = models(longModel, 2);
+    thirty.forEach((name, i) => tools(name, 1 + (i % 4), { by: mixer, outcome: i % 9 === 4 ? "error" : "ok" }));
+    const [live] = models("claude-sonnet-5-5", 1, { end: false });
+    tools("mcp__github-enterprise-cloud__list_pull_request_review_comments", 25, { by: live, outcome: "open" });
+    tools("deploy_to_production", 1, { by: live, outcome: "approval" });
+    models("jev-latest", 5, { end: false });
+  } else if (variant === "huge") {
+    for (let batch = 0; batch < 200; batch += 1) {
+      const [by] = models(batch % 7 === 0 ? "claude-sonnet-5-5" : "jev-latest", 10);
+      tools(batch % 3 === 0 ? "mcp__github__get_file_contents" : "get_pull_request", 15, { by, outcome: batch % 41 === 7 ? "error" : "ok" });
+    }
+  } else if (variant !== "empty") {
+    const [a] = models("jev-latest", 3);
+    tools("search_code", 2, { by: a });
+    models("claude-sonnet-5-5", 1);
+    models("jev-latest", 3);
+  }
+
+  /* A workflow per variant: the console caches a session's frames by workflow id. */
+  const sessions = [{ ...sessionList(1)[0]!, workflow_id: `agent-session-scale-folds-${variant}`, agent_workflow_type: "MontyDynamicAgent", label: "Folds and runs", execution_status: "RUNNING", closed: false }];
+  return { agents, sessions, frames, instantFrames: frames.length };
+}
+
+/* Many models taking turns, the way a router fans work out: five jev-latest at once, then claude,
+   five more jev, gpt, three back-to-back jev batches, claude, gemini, and on through eleven models,
+   one with a name long enough to break a pill and one that never reports usage. It ends with a
+   running fan-out of tools under seven names. */
+function mixedModelsScenario(): MockScenario {
+  let clock = 0;
+  let n = 0;
+  const at = (dt = 0.2) => meta(1, (clock += dt));
+  const frames: AgentSseFrame[] = [
+    frame("message_accepted", { type: "message_accepted", ...at(), handler: "route", payload: { task: "triage the week's incidents" }, disposition: "opened" }),
+    frame("turn_started", { type: "turn_started", ...at() })
+  ];
+  const batch = (model: string, size: number, reported = true) => {
+    const ids = Array.from({ length: size }, () => `mix-${(n += 1)}`);
+    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: id, ...at(0.02), model }));
+    for (const id of ids) {
+      frames.push(
+        frame("model_interaction_ended", {
+          type: "model_interaction_ended",
+          model_interaction_id: id,
+          ...at(0.3),
+          model,
+          usage: reported ? usage(1200 + (n % 9) * 310, 40 + (n % 5) * 7, 0, 0) : null
+        })
+      );
+    }
+  };
+  const longModel = `anthropic/claude-opus-5-5-${"extended-context-preview-".repeat(4)}2026-11-20`;
+  batch("jev-latest", 5);
+  batch("claude-sonnet-5-5", 1);
+  batch("jev-latest", 5);
+  batch("gpt-5.5", 1);
+  batch("jev-latest", 5);
+  batch("jev-latest", 5);
+  batch("jev-latest", 5);
+  batch("claude-sonnet-5-5", 1);
+  batch("gemini-3.5-pro", 1);
+  for (const model of ["mistral-large-3", "llama-5-405b", "deepseek-v4", "qwen-4-max", "grok-5", longModel]) {
+    batch("jev-latest", 3);
+    batch(model, 2, model !== "grok-5");
+  }
+  const tools = ["get_pull_request", "mcp__github__get_file_contents", "search_code", "Bash", "Agent", "StructuredOutput", `lookup_${"incident_".repeat(8)}`];
+  tools.forEach((tool_name, i) => {
+    for (let k = 0; k <= i % 3; k += 1) {
+      const tool_id = `mix-tool-${i}-${k}`;
+      frames.push(frame("tool_start", { type: "tool_start", ...at(0.03), tool_id, tool_name, tool_input: { i, k } }));
+    }
+  });
+
+  const sessions = [{ ...sessionList(1)[0]!, workflow_id: "agent-session-scale-mixed", agent_workflow_type: "MontyDynamicAgent", label: "Mixed model runs", execution_status: "RUNNING", closed: false }];
+  return { agents, sessions, frames, instantFrames: frames.length };
+}
 
 /* A long pipeline in one turn, shaped like a skill-sync agent: its code runs two tools on its own,
    then keeps two model calls going at a time, each starting as another finishes, and after some of

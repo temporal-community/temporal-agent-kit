@@ -11,17 +11,14 @@ import { AgentRunController } from "./agentRun.svelte.ts";
 const { freshStorage } = installBrowserSurface();
 
 describe("the State Flow filter", () => {
-  it("clears subagents and parallel model lists opened or closed by hand when it is turned", () => {
+  it("clears subagents opened or closed by hand when it is turned", () => {
     freshStorage();
     const run = new AgentRunController({});
     run.toggleSubagentExpanded("wf-scout", true);
     run.toggleSubagentExpanded("wf-auditor", false);
-    run.toggleParallelModelsExpanded(true);
     assert.deepEqual(run.graphExpandedSubagents, { "wf-scout": true, "wf-auditor": false });
-    assert.equal(run.graphExpandedParallelModels, true);
 
     run.setGraphFocus(!run.graphFocus);
     assert.deepEqual(run.graphExpandedSubagents, {}, "the filter's rule applies to every subagent again");
-    assert.equal(run.graphExpandedParallelModels, false, "the parallel model list closes with the filter");
   });
 });

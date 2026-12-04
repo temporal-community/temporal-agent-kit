@@ -1046,8 +1046,10 @@
           onScopeChange={(workflowId) => run.setGraphScope(workflowId)}
           onToggleSubagentExpanded={(workflowId, expanded) =>
             run.toggleSubagentExpanded(workflowId, expanded)}
-          onToggleParallelModelsExpanded={(expanded) =>
-            run.toggleParallelModelsExpanded(expanded)}
+          hiddenNames={run.graphHiddenNames}
+          onToggleHiddenName={(name) => run.toggleGraphHiddenName(name)}
+          onShowAllNames={() => run.showAllGraphNames()}
+          onFoldPathChange={(path) => run.setGraphFoldPath(path)}
         />
       {:else if pane.kind === "chat" && run.sessionGone && run.frames.length === 0}
         <EmptyState title="This session's workflow no longer exists and nothing was cached" />

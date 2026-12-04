@@ -21,7 +21,7 @@ function flow(runHasTurns) {
   return stripComments(
     render(AgentStateFlow, {
       props: {
-        graph: { nodes: [root], edges: [] },
+        graph: { nodes: [root], edges: [], callNames: [] },
         ready: true,
         focus: false,
         onFocusChange: () => {},

@@ -81,7 +81,8 @@ function wrappingGraph() {
   /* Requested by the model, so they flow on in its grid; tools the code runs on its own take a row
      of their own and never wrap. */
   for (const n of [1, 2, 3, 4]) {
-    const call = { tool_id: `w${n}`, tool_name: "step", tool_input: {} };
+    /* Distinct names, so each call draws its own card for the row to wrap. */
+    const call = { tool_id: `w${n}`, tool_name: `step_${n}`, tool_input: {} };
     list.push(frame("tool_requested", call), frame("tool_start", call), frame("tool_end", { ...call, tool_output: "ok" }));
   }
   return buildAgentGraph(list);
@@ -222,5 +223,27 @@ describe("the state graph's edges", () => {
     const list = frames("running");
     list.push(frame("callback_requested", { ...tool, output_schema: {} }));
     assertInto(buildAgentGraph(list), toolId, waiting);
+  });
+});
+
+/* Model calls that ran together share what fed them. A peer that started after another peer
+   asked for a tool is not fed by that tool, which was still waiting on approval. */
+describe("parallel model calls", () => {
+  it("hang off what fed their group, not off a peer's tool", () => {
+    const mi = (id) => frame("model_interaction_started", { model_interaction_id: id, model: id === "a" ? "sonnet" : "jev" });
+    const { edges } = buildAgentGraph([
+      frame("turn_started", { user_message: "go", turn_number: 1 }),
+      mi("x"),
+      frame("model_interaction_ended", { model_interaction_id: "x", model: "jev" }),
+      mi("a"),
+      frame("tool_requested", { ...tool, model_interaction_id: "a" }),
+      frame("tool_approval_requested", tool),
+      mi("b"),
+      mi("c")
+    ]);
+    const into = (target) => edges.filter((edge) => edge.target === target).map((edge) => edge.source).sort();
+    assert.deepEqual(into("mi:a"), ["mi-summary"]);
+    assert.deepEqual(into("mi-parallel"), into("mi:a"), "the idle peers share the first call's sources");
+    assert.ok(!edges.some((edge) => edge.source === toolId && edge.target.startsWith("mi:")), "no edge from the peer's tool");
   });
 });

@@ -44,6 +44,12 @@ Code again after the last finished turn, and sends the prompt again.
 
 See the [Claude Agent SDK Hello example](../../../examples/claude_agent_sdk_hello).
 
+### Known limits
+
+- One query at a time per client. A message handler that calls `query()` while another is running
+  fails with a `MessageHandlerError`; use `runner.steer(...)` for mid-turn input, as the example's
+  `ask` handler does.
+
 ## Streaming
 
 To stream to Agent Kit, pass `ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)` and

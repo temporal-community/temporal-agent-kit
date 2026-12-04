@@ -161,17 +161,17 @@ class ClaudeTestAgent:
                 return TextReply(text=message.result or "")
         raise ApplicationError("Claude Code ended without a result.")
 
-    @agent.accepts(mid_turn=MidTurn.ENQUEUE)
-    async def ask(self, message: TextMessage) -> TextReply:
-        """Ask Claude something."""
-        return await self._ask(message.text)
-
     @agent.accepts(mid_turn=MidTurn.ACCEPT)
-    async def btw(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
+    async def ask(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
         """Steer Claude while it works, or ask it something while it is idle."""
         if ctx.joined_turn:
             self._runner.steer(message.text)
             return TextReply(text="")
+        return await self._ask(message.text)
+
+    @agent.accepts(mid_turn=MidTurn.ACCEPT)
+    async def ask_without_steering(self, message: TextMessage) -> TextReply:
+        """Ask Claude something, even mid-turn, which a client cannot do."""
         return await self._ask(message.text)
 
     @agent.teardown
@@ -426,7 +426,7 @@ class Session:
         return events
 
     async def steer(self, prompt: str) -> None:
-        await self.client.submit_message("btw", {"text": prompt})
+        await self.client.submit_message("ask", {"text": prompt})
 
     async def restart_worker(self, *, before_start: Callable[[], None] | None = None) -> None:
         """Shut down the Worker, as when its process stops, and start a new one."""

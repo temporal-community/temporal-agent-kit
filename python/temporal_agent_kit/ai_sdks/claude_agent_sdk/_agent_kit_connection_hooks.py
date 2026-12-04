@@ -18,9 +18,9 @@ from temporal_agent_kit.agent_protocol import (
     TokenUsage,
     ToolRequested,
 )
-from temporal_agent_kit.agent_workflow import _CURRENT_STREAM_CONTEXT, AgentWorkflowRunner
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import agent_kit_tool_name
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import Output
+from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import ConnectionHooks, Output
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
@@ -66,18 +66,11 @@ class _ModelCall:
         )
 
 
-class AgentKitConnectionHooks:
+class AgentKitConnectionHooks(ConnectionHooks):
     """Publishes Agent Kit events for Claude Code."""
 
     def __init__(self) -> None:
-        self._context: TurnStreamContext | None = None
         self._model_call = _ModelCall()
-
-    def before_write(self) -> None:
-        """Store the current context for on_message to use."""
-        context = _CURRENT_STREAM_CONTEXT.get()
-        if context is not None:
-            self._context = context
 
     async def on_message(self, message: Output) -> None:
         """Publish the Agent Kit events for one message from Claude Code."""
@@ -89,9 +82,12 @@ class AgentKitConnectionHooks:
 
     async def _publish(self, event: AgentStreamItem) -> None:
         """Add an event for the message being published."""
-        if self._context:
-            async with AgentWorkflowRunner.publisher_from_activity(self._context) as publisher:
-                publisher.publish(event)
+        if self.query_context is None:
+            return
+
+        context = TurnStreamContext.model_validate(self.query_context)
+        async with AgentWorkflowRunner.publisher_from_activity(context) as publisher:
+            publisher.publish(event)
 
     async def _publish_tool_requests(self, message: Output) -> None:
         """Publish a ToolRequested for each tool call in an assistant message. Claude Code sends it before running them."""

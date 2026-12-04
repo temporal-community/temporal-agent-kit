@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,6 @@ from temporal_agent_kit.agent_protocol import (
     ToolStartEvent,
 )
 from temporal_agent_kit.agent_workflow import (
-    _CURRENT_STREAM_CONTEXT,
     _CURRENT_MESSAGE_ID,
     AgentWorkflowRunner,
     ToolApprovalDenied,
@@ -111,6 +110,15 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         self._model_interaction_id = None
         self._running_tools.clear()
         await super().disconnect()
+
+    async def query(
+        self, prompt: str | AsyncIterable[dict[str, Any]], session_id: str = "default", *, query_context: Any = None
+    ) -> None:
+        if self._prompt is not None:
+            raise ApplicationError("A query is already running on this client. Use runner.steer(...) to send input mid-turn.")
+
+        self._context = self._runner.current_stream_context
+        await super().query(prompt, session_id, query_context=query_context if query_context is not None else self._context)
 
     async def receive_messages(self) -> AsyncIterator[Message]:
         async for message in super().receive_messages():
@@ -251,20 +259,9 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     def _transport_hooks(self, base: TransportHooks | None) -> TransportHooks:
         hooks: TransportHooks = {**(base or {})}
 
-        original_before_write = hooks.get("before_write")
-        async def before_write(task_queue: str) -> None:
-            context = _CURRENT_STREAM_CONTEXT.get()
-            if context is not None:
-                self._context = context
-
-            if original_before_write is not None:
-                await original_before_write(task_queue)
-        hooks["before_write"] = before_write
-
         original_on_message = hooks.get("on_message")
         async def on_message(task_queue: str) -> None:
             if self._context is not None:
-                _CURRENT_STREAM_CONTEXT.set(self._context)
                 _CURRENT_MESSAGE_ID.set(self._context.message_id)
 
             if original_on_message is not None:

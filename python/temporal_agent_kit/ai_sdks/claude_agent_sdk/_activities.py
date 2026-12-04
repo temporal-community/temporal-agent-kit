@@ -129,7 +129,7 @@ class _ClaudeCodeConnection:
     async def write(self, request: WriteActivityInput) -> None:
         """Write to Claude Code's stdin."""
         transport = self._running_transport()
-        self._connection_hooks.before_write()
+        self._connection_hooks.query_context = request.query_context
         await transport.write(request.text)
 
     async def end_input(self) -> None:

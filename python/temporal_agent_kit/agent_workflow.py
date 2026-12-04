@@ -423,11 +423,6 @@ _CURRENT_MESSAGE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar
     "agent_message_id", default=None
 )
 
-# The runner's ``current_stream_context`` for the message being handled.
-_CURRENT_STREAM_CONTEXT: contextvars.ContextVar[TurnStreamContext | None] = contextvars.ContextVar(
-    "agent_stream_context", default=None
-)
-
 
 class _Ambient:
     """Sentinel for ``_pub(message_id=...)`` meaning "read :data:`_CURRENT_MESSAGE_ID`".
@@ -614,7 +609,7 @@ async def _apply_approval_policy(
             declared_criteria_set=auto_approval_criteria,
         )
         decision = (
-            await runner._run_auto_mode_evaluator(auto_ctx, tool_id=tool_id, stream=ctx)
+            await runner._run_auto_mode_evaluator(auto_ctx, tool_id=tool_id)
             if auto_ctx is not None
             else None
         )
@@ -2573,7 +2568,6 @@ class AgentWorkflowRunner:
         ctx: AutoApprovalContext,
         *,
         tool_id: str,
-        stream: TurnStreamContext,
     ) -> AutoApprovalDecision | None:
         """Run the agent's auto mode evaluator over one gated call, publishing the
         evaluation bracket around it.
@@ -2616,10 +2610,7 @@ class AgentWorkflowRunner:
         evaluation_id = workflow.uuid4().hex
         evaluator = _evaluator_label(evaluator_fn)
 
-        def close(event: AgentStreamItem) -> None:
-            self._pub(stream.turn_id, stream.turn_number, event)
-
-        close(
+        self.publish(
             AutoApprovalEvaluationStarted(
                 tool_id=tool_id,
                 tool_name=ctx.tool_name,
@@ -2633,7 +2624,19 @@ class AgentWorkflowRunner:
         # someone else" an outcome the gate can reach at all.
         task = asyncio.ensure_future(evaluator_fn(ctx))
         settled = lambda: self._status.is_approval_resolved(tool_id) or self._closed  # noqa: E731
-        await workflow.wait_condition(lambda: task.done() or settled())
+        try:
+            await workflow.wait_condition(lambda: task.done() or settled())
+        except asyncio.CancelledError:
+            await _cancel_and_settle(task)
+            self.publish(
+                AutoApprovalEvaluationSuperseded(
+                    tool_id=tool_id,
+                    tool_name=ctx.tool_name,
+                    evaluation_id=evaluation_id,
+                    evaluator=evaluator,
+                )
+            )
+            raise
 
         if settled():
             # Someone else answered. Their decision stands whether or not the evaluator got
@@ -2644,7 +2647,7 @@ class AgentWorkflowRunner:
             if task.done() and not task.cancelled() and task.exception() is None:
                 reached = task.result().verdict
             await _cancel_and_settle(task)
-            close(
+            self.publish(
                 AutoApprovalEvaluationSuperseded(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
@@ -2674,7 +2677,7 @@ class AgentWorkflowRunner:
                     evaluator,
                     ctx.tool_name,
                 )
-            close(
+            self.publish(
                 AutoApprovalEvaluationError(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
@@ -2685,7 +2688,7 @@ class AgentWorkflowRunner:
             )
             return None
 
-        close(
+        self.publish(
             AutoApprovalEvaluationEnded(
                 tool_id=tool_id,
                 tool_name=ctx.tool_name,
@@ -3180,20 +3183,11 @@ class AgentWorkflowRunner:
         the turn it JOINED, and with this message's ``message_id``, parked in
         :data:`_CURRENT_MESSAGE_ID` for the whole task so everything the handler causes —
         deltas from a model activity, tool lifecycle, approval gates, subagent brackets — is
-        attributed without any of those call sites knowing about it. :data:`_CURRENT_STREAM_CONTEXT`
-        is set beside it to this participant's stream context. Neither is reset: they live in
-        this task's own context, which ends with the task.
+        attributed without any of those call sites knowing about it. The var is set and never
+        reset: it is this task's own context, which ends with the task.
         """
         turn_id, turn_number = admitted.turn_id, admitted.turn_number
         _CURRENT_MESSAGE_ID.set(admitted.message_id)
-        _CURRENT_STREAM_CONTEXT.set(
-            TurnStreamContext(
-                turn_id=turn_id,
-                turn_number=turn_number,
-                message_id=admitted.message_id,
-                agent_id=self._agent_id,
-            )
-        )
         self._pub(turn_id, turn_number, MessageHandlerStart())
         try:
             result = await self._dispatch_turn(agent, admitted, joined=joined)

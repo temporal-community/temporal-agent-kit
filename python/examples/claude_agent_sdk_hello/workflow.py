@@ -80,13 +80,8 @@ class ClaudeAgentSDKHelloWorkflow:
 
         raise ApplicationError("Claude Code ended without a result.")
 
-    @agent.accepts(mid_turn=MidTurn.ENQUEUE)
-    async def ask(self, message: TextMessage) -> TextReply:
-        """Ask Claude something. Sent while Claude is working, it waits for the current turn to end."""
-        return await self._ask(message.text)
-
     @agent.accepts(mid_turn=MidTurn.ACCEPT)
-    async def btw(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
+    async def ask(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
         """Steer Claude while it is working. Sent while Claude is idle, it is asked like `ask`."""
         if ctx.joined_turn:
             self._runner.steer(message.text)

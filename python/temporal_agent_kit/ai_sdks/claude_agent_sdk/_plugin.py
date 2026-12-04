@@ -17,17 +17,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._activities import TemporalTransportActivities
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import DEFAULT_MAX_CONNECTIONS
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._subprocess import SubprocessConnector
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import ConnectionHooks, Connector, Output
-
-
-class _NoopConnectionHooks:
-    """The connection hooks for a plugin that isn't given any: they do nothing."""
-
-    def before_write(self) -> None:
-        """Do nothing."""
-
-    async def on_message(self, message: Output) -> None:
-        """Do nothing."""
+from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import ConnectionHooks, Connector
 
 
 class ClaudeAgentSDKPlugin(SimplePlugin):
@@ -71,7 +61,7 @@ class ClaudeAgentSDKPlugin(SimplePlugin):
         self._hook_activities = hook_activities
         self._connector = connector if connector is not None else SubprocessConnector()
         self._max_connections = max_connections
-        self._connection_hooks: type[ConnectionHooks] = connection_hooks or _NoopConnectionHooks
+        self._connection_hooks: type[ConnectionHooks] = connection_hooks or ConnectionHooks
 
         def workflow_runner(runner: WorkflowRunner | None) -> WorkflowRunner:
             if runner is None:

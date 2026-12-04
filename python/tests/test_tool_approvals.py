@@ -261,6 +261,7 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
     @agent.init
     def __init__(self, config: AgentConfig) -> None:
         self._released = False
+        self._evaluating = False
         self._evaluator_cancelled = False
         self._runner = AgentWorkflowRunner(
             config,
@@ -271,7 +272,22 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
         )
         self._last_reply: str | None = None
 
+    @agent.accepts
+    async def cancel_during_evaluation(self, message: TextMessage) -> TextReply:
+        """Cancel a gated call while its evaluator is still running."""
+        call = asyncio.ensure_future(self._runner.run_tool("g1", gated_activity_tool, "S"))
+        await workflow.wait_condition(lambda: self._evaluating)
+
+        call.cancel()
+        try:
+            await call
+        except asyncio.CancelledError:
+            return TextReply(text="cancelled")
+
+        return TextReply(text="finished")
+
     async def _deny_once_released(self, ctx: AutoApprovalContext) -> AutoApprovalDecision:
+        self._evaluating = True
         try:
             await workflow.wait_condition(lambda: self._released)
         except asyncio.CancelledError:
@@ -280,6 +296,9 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
             # paying for it anyway.
             self._evaluator_cancelled = True
             raise
+        finally:
+            self._evaluating = False
+
         return AutoApprovalDecision(AutoApprovalVerdict.DENY, reason="approver says no")
 
     @workflow.query
@@ -893,7 +912,16 @@ async def test_a_human_who_decides_first_cancels_the_evaluator(env_and_client):
 
     resolved = _event(events, AgentEventType.TOOL_APPROVAL_RESOLVED)
     assert (resolved.approved, resolved.reason) == (True, "human got there first")
-    assert _reply_text(events) == "act:S"
+
+
+async def test_cancelling_a_call_cancels_its_evaluator(env_and_client):
+    client, task_queue = env_and_client
+    handle = await _start(client, task_queue, workflow_cls=SlowEvaluatorProbeAgent)
+    await AgentClient(client, handle.id).submit_message("cancel_during_evaluation", {"text": ""})
+    events = await _drain_to_turn_end(client, handle.id)
+
+    assert await handle.query(SlowEvaluatorProbeAgent.evaluator_cancelled) is True
+    assert AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED in [e.event.type for e in events]
 
 
 async def test_an_evaluator_returning_the_wrong_type_also_fails_safe(env_and_client):

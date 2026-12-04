@@ -36,15 +36,18 @@ class TemporalClaudeSDKClient(ClaudeSDKClient):
         """Start Claude Code after the last finished turn, retrying if it fails to start."""
         # Resume after the last finished turn, or start a new session if none finished.
         self.options = dataclasses.replace(self.options, resume=self._session_id, resume_session_at=self._reply_id)
-        self._temporal_transport.options = self.options
+        self._temporal_transport.set_options(self.options)
         await super().connect(prompt)
 
-    async def query(self, prompt: str | AsyncIterable[dict[str, Any]], session_id: str = "default") -> None:
+    async def query(
+        self, prompt: str | AsyncIterable[dict[str, Any]], session_id: str = "default", *, query_context: Any = None
+    ) -> None:
         """Send a prompt, reconnecting and sending it again if Claude Code is lost."""
         if not isinstance(prompt, str):
             raise ApplicationError("Streamed prompts are not currently supported. Pass the prompt as a string.", non_retryable=True)
 
         self._prompt = prompt  # Sent again if Claude Code is lost before the result
+        self._temporal_transport.set_query_context(query_context)
 
         while True:
             try:

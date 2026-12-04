@@ -47,19 +47,17 @@ class TransportHooks(TypedDict, total=False):
     """Runs after the close Activity succeeds, given the private Task Queue that was reserved. It does not run if the dedicated Worker is gone."""
 
 
-class ConnectionHooks(Protocol):
+class ConnectionHooks:
     """Activity-side hooks for one Claude Code connection, such as publishing its messages to a stream.
 
     The plugin creates one for each Claude Code connection, and calls it in that connection's Activities.
     """
 
-    def before_write(self) -> None:
-        """Run at the start of each write Activity, before it writes to Claude Code."""
-        ...
+    query_context: Any = None
+    """The context of the query in progress."""
 
     async def on_message(self, message: Output) -> None:
         """Run for each message from Claude Code, in the read Activity, before it signals the message to the Workflow."""
-        ...
 
 
 @dataclass
@@ -86,6 +84,8 @@ class WriteActivityInput:
 
     text: str
     """One or more lines for Claude Code's stdin."""
+    query_context: Any = None
+    """The context of the query in progress."""
 
 
 @dataclass

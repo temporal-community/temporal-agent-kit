@@ -90,8 +90,8 @@ class TemporalTransport(Transport):
                 "object, not a file path"
             )
 
-        self.options = options
-        """The options Claude Code starts with. Change them before ``connect()`` to start it differently, such as resuming a session."""
+        self._options = options
+        self._query_context: Any = None
         self._activity_options: TransportActivityOptions = activity_options or {}
 
         self._task_queue: str | None = None
@@ -107,6 +107,14 @@ class TemporalTransport(Transport):
         # Map replay-safe request IDs back to the Claude Agent SDK's original
         # request IDs when the CLI answers.
         self._sdk_ids: dict[str, str] = {}
+
+    def set_options(self, options: ClaudeAgentOptions) -> None:
+        """Set the options Claude Code starts with. Call it before ``connect()`` to start it differently, such as resuming a session."""
+        self._options = options
+
+    def set_query_context(self, query_context: Any) -> None:
+        """Set the context of the query in progress."""
+        self._query_context = query_context
 
     async def connect(self) -> None:
         """Get a private task queue, run setup, then start Claude Code."""
@@ -185,7 +193,7 @@ class TemporalTransport(Transport):
             try:
                 await workflow.execute_activity(
                     WRITE,
-                    args=[self._connection_id, WriteActivityInput(text=data)],
+                    args=[self._connection_id, WriteActivityInput(text=data, query_context=self._query_context)],
                     **options,
                 )
             except ActivityError:
@@ -303,7 +311,7 @@ class TemporalTransport(Transport):
 
     def _connect_input(self) -> ConnectActivityInput:
         """Claude Code's command line and environment, built from the options as in the Claude Agent SDK."""
-        options = _configure_can_use_tool(self.options)
+        options = _configure_can_use_tool(self._options)
         # The Claude Agent SDK builds the command line only inside its
         # subprocess transport, so that code is borrowed here. Replace this once
         # the Python Claude Agent SDK has a hook like the TypeScript one's

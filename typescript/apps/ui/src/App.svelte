@@ -916,6 +916,7 @@
           sending={run.sending}
           creatingSession={run.creatingSession}
           closed={run.sessionClosed}
+          idleExpired={run.sessionIdleExpired}
           gone={run.sessionGone}
           error={run.connectionError}
           {pendingLabel}
@@ -989,6 +990,7 @@
             creatingSession={run.creatingSession}
             refreshingSessions={run.refreshingSessions}
             closed={run.sessionClosed}
+            idleExpired={run.sessionIdleExpired}
             closedWorkflowIds={run.closedWorkflowIds}
             error={run.connectionError}
             sessionsError={run.sessionsError}
@@ -1040,6 +1042,14 @@
           accepts={(run.session ? run.agentInterfaces[run.session.workflow_id] ?? [] : []).map(
             (item) => item.name
           )}
+          breadcrumbs={run.graphBreadcrumb}
+          onScopeChange={(workflowId) => run.setGraphScope(workflowId)}
+          onToggleSubagentExpanded={(workflowId, expanded) =>
+            run.toggleSubagentExpanded(workflowId, expanded)}
+          hiddenNames={run.graphHiddenNames}
+          onToggleHiddenName={(name) => run.toggleGraphHiddenName(name)}
+          onShowAllNames={() => run.showAllGraphNames()}
+          onFoldPathChange={(path) => run.setGraphFoldPath(path)}
         />
       {:else if pane.kind === "chat" && run.sessionGone && run.frames.length === 0}
         <EmptyState title="This session's workflow no longer exists and nothing was cached" />

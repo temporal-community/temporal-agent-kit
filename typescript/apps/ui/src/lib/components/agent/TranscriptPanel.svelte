@@ -32,7 +32,7 @@
     type TurnLogSummary
   } from "$lib/state/replayLog";
   import type { TraceStep } from "$lib/state/replyStatus";
-  import { STEP_GLYPHS, logLines, type LogLine } from "$lib/state/logTree";
+  import { stepGlyph, logLines, type LogLine } from "$lib/state/logTree";
   import { formatTokens } from "$lib/cost/pricing";
   import { BrainCircuit, CheckCircle2, MessageSquare, Radio, ShieldAlert } from "@lucide/svelte";
 
@@ -266,12 +266,12 @@
       case "agent":
       case "queue":
       case "system":
+      case "subagent":
         return true;
       case "model":
       case "tool":
       case "approval":
       case "reasoning":
-      case "subagent":
       case "error":
         return false;
       default: {
@@ -800,9 +800,12 @@
                   style:--fill={step.state === "failed" || step.state === "rejected" ? "color-mix(in srgb, var(--error) 10%, transparent)" : undefined}
                 >
                   <TraceRow
-                    glyph={STEP_GLYPHS[step.state]}
+                    glyph={stepGlyph(step)}
+                    running={step.state === "running" || step.state === "requested"}
+                    progress={step.progress}
+                    rollup={step.rollup}
                     name={step.name}
-                    mono={step.kind === "tool" || step.kind === "model"}
+                    mono={!step.synthetic && (step.kind === "tool" || step.kind === "model")}
                     status={step.status}
                     figure={cells.figure}
                     note={cells.note}

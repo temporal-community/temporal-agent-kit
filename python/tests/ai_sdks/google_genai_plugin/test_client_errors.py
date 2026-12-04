@@ -241,7 +241,9 @@ def _caller(raises: BaseException) -> dict[str, Any]:
 
 
 _API_REQUEST = _GeminiApiRequest(
-    http_method="post", path="models/gemini-x:generateContent", request_dict={}
+    http_method="post",
+    path="models/gemini-x:generateContent",
+    request_dict={"_url": {"model": "models/gemini-x"}},
 )
 _CALLER_ACTIVITY_INPUTS = {
     "gemini_api_client_async_request": _API_REQUEST,
@@ -269,7 +271,7 @@ async def test_caller_client_error_is_non_retryable(activity_name: str, status_c
 
     with pytest.raises(ApplicationError) as caught:
         await ActivityEnvironment().run(
-            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name]
+            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name].model_copy(deep=True)
         )
 
     assert isinstance(original, genai_errors.ClientError)
@@ -288,7 +290,7 @@ async def test_caller_transient_error_stays_retryable(
 
     with pytest.raises(genai_errors.APIError) as caught:
         await ActivityEnvironment().run(
-            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name]
+            activity_fn, _CALLER_ACTIVITY_INPUTS[activity_name].model_copy(deep=True)
         )
 
     assert caught.value is original
@@ -323,7 +325,7 @@ async def test_streamed_request_mid_stream_client_error_is_non_retryable():
     activity_fn = _streamed_activity_failing_mid_stream(original)
 
     with pytest.raises(ApplicationError) as caught:
-        await ActivityEnvironment().run(activity_fn, _API_REQUEST)
+        await ActivityEnvironment().run(activity_fn, _API_REQUEST.model_copy(deep=True))
 
     _assert_non_retryable(
         caught.value, original, 400, _INVALID_ARGUMENT_MESSAGE
@@ -338,6 +340,6 @@ async def test_streamed_request_mid_stream_transient_error_stays_retryable(
     activity_fn = _streamed_activity_failing_mid_stream(original)
 
     with pytest.raises(genai_errors.APIError) as caught:
-        await ActivityEnvironment().run(activity_fn, _API_REQUEST)
+        await ActivityEnvironment().run(activity_fn, _API_REQUEST.model_copy(deep=True))
 
     assert caught.value is original

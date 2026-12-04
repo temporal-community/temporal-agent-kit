@@ -118,9 +118,11 @@ js_library(
     srcs = ["flowProjection.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        ":foldRuns",
         ":handlerReply",
         ":inboundMessageText",
         ":logValue",
+        ":modelCallNumbers",
         ":replayLog",
         ":thoughtSummary",
         ":toolOutput",
@@ -203,8 +205,34 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":codeModeNesting",
+        ":modelCallNumbers",
         ":replyStatus",
+        "//typescript/apps/ui/src/lib/cost:pricing",
     ],
+)
+
+js_library(
+    name = "foldRuns",
+    srcs = ["foldRuns.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+vitest_test(
+    name = "foldRuns_test",
+    src = "foldRuns.test.mjs",
+    deps = [":foldRuns"],
+)
+
+js_library(
+    name = "modelCallNumbers",
+    srcs = ["modelCallNumbers.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+vitest_test(
+    name = "modelCallNumbers_test",
+    src = "modelCallNumbers.test.mjs",
+    deps = [":modelCallNumbers"],
 )
 
 js_library(
@@ -328,6 +356,7 @@ js_library(
     deps = [
         ":historyGap",
         ":inboundMessageText",
+        ":replayLog",
     ],
 )
 
@@ -369,6 +398,7 @@ js_library(
     deps = [
         ":handlerReply",
         ":inboundMessageText",
+        ":replayLog",
         ":thoughtSummary",
         ":toolOutput",
     ],
@@ -508,6 +538,15 @@ vitest_test(
 vitest_test(
     name = "failedCreate_test",
     src = "failedCreate.test.mjs",
+    deps = [
+        ":agentRun.svelte",
+        "//typescript/apps/ui/tests/support:controllerHarness",
+    ],
+)
+
+vitest_test(
+    name = "graphFocusReset_test",
+    src = "graphFocusReset.test.mjs",
     deps = [
         ":agentRun.svelte",
         "//typescript/apps/ui/tests/support:controllerHarness",
@@ -1070,5 +1109,18 @@ vitest_test(
     src = "outputTone.test.mjs",
     deps = [
         ":flowProjection",
+    ],
+)
+
+vitest_test(
+    name = "parallelModelInteractions_test",
+    src = "parallelModelInteractions.test.mjs",
+    deps = [
+        ":flowProjection",
+        ":nodeLogRows",
+        ":replayLog",
+        ":stepTimeline",
+        ":thoughtSummary",
+        ":transcript",
     ],
 )

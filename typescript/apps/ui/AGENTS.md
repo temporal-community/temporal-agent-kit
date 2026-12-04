@@ -24,7 +24,9 @@ One test under Bazel takes its target's label, for example
 fixtures are in [jsonReplyScenarios.ts](src/lib/mock/jsonReplyScenarios.ts) (`worst`, `empty`,
 `one`, `huge`, `longcontent` and the rest) and [scaleScenarios.ts](src/lib/mock/scaleScenarios.ts)
 (`run100k`, `sessions10k`, `transcript5k`, `agents300`, `panesworst`, `panes3k` and the rest);
-[main.ts](src/main.ts) lists most of them in a fixture bar.
+[main.ts](src/main.ts) lists most of them in a fixture bar. `?mock=skillsync` (and
+`&data=live`) replays a captured skill-sync SSE from
+`public/fixtures/skill-sync-session.sse` — copy the capture there locally; it is gitignored.
 
 Before calling a UI change done, try it with `?mock=worst` and the scale fixtures at narrow and
 wide widths and at the pane's `minSize`.

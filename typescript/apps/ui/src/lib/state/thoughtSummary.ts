@@ -73,11 +73,13 @@ export interface TurnThought {
 export function foldTurnThought(rows: readonly ReplayLogRow[]): TurnThought | null {
   const calls = new Map<string, { count: number; openedAt: number | null; open: boolean }>();
   const spans = new Map<string, { start: number; end: number; scope: string }>();
+  const textByScope = new Map<string, string>();
   let first: ReplayLogRow | null = null;
-  let text = "";
 
   for (const row of rows) {
-    const scope = row.workflowId ?? "";
+    const scope = row.modelInteractionId
+      ? `${row.workflowId ?? ""}:${row.modelInteractionId}`
+      : (row.workflowId ?? "");
     const call = calls.get(scope) ?? { count: 0, openedAt: null, open: false };
     calls.set(scope, call);
     if (row.event === "model_interaction_started") {
@@ -88,7 +90,10 @@ export function foldTurnThought(rows: readonly ReplayLogRow[]): TurnThought | nu
       call.open = false;
     } else if (row.event === "thought_summary") {
       first ??= row;
-      text += row.body ?? "";
+      const chunk = row.body ?? "";
+      if (chunk) {
+        textByScope.set(scope, (textByScope.get(scope) ?? "") + chunk);
+      }
       const key = `${scope}#${call.count}`;
       const span = spans.get(key);
       if (span) span.end = row.timestamp;
@@ -104,5 +109,6 @@ export function foldTurnThought(rows: readonly ReplayLogRow[]): TurnThought | nu
     const call = calls.get(span.scope);
     if (call?.open && key === `${span.scope}#${call.count}`) thinking = true;
   }
+  const text = [...textByScope.values()].join("\n\n");
   return { turnId: first.turnId, firstRowId: first.id, text, seconds, thinking };
 }

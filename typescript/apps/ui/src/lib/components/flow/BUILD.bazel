@@ -11,6 +11,7 @@ js_library(
         ":AgentStateNode",
         ":AgentWorkflowNode",
         ":AutoFitView",
+        ":FitGraphButton",
         ":StateFlowEmpty",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
@@ -21,6 +22,7 @@ js_library(
         "//typescript/apps/ui/src/lib/components/primitives:MetricStrip",
         "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/components/primitives:placeMenu",
         "//typescript/apps/ui/src/lib/state:agentRunStorage",
         "//typescript/apps/ui/src/lib/state:nodeTween",
     ],
@@ -31,6 +33,7 @@ js_library(
     srcs = ["AgentStateNode.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        ":RunStrip",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
         "//typescript/apps/ui:node_modules/svelte",
@@ -40,6 +43,20 @@ js_library(
         "//typescript/apps/ui/src/lib/components/primitives:MetricStrip",
         "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/cost:pricing",
+        "//typescript/apps/ui/src/lib/state:foldRuns",
+    ],
+)
+
+js_library(
+    name = "RunStrip",
+    srcs = ["RunStrip.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@tanstack/charts",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:TipCard",
+        "//typescript/apps/ui/src/lib/state:foldRuns",
     ],
 )
 
@@ -60,8 +77,11 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":AgentStateNode",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
+        "//typescript/apps/ui/src/lib/components/primitives:IconButton",
         "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
     ],
@@ -72,6 +92,18 @@ js_library(
     srcs = ["AutoFitView.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
+        "//typescript/apps/ui:node_modules/@xyflow/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+    ],
+)
+
+js_library(
+    name = "FitGraphButton",
+    srcs = ["FitGraphButton.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":AutoFitView",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
         "//typescript/apps/ui:node_modules/svelte",
     ],
@@ -219,6 +251,7 @@ vitest_test(
         ":AgentWorkflowNode",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/state:flowProjection",
+        "//typescript/apps/ui/src/lib/state:foldRuns",
     ],
 )
 
@@ -228,6 +261,7 @@ vitest_test(
     deps = [
         ":AgentStateFlow",
         "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src:app",
         "//typescript/apps/ui/tests/support:controllerHarness",
     ],
 )

@@ -20,16 +20,29 @@ if (import.meta.env.DEV) (await import("./devErrors.svelte")).collectDevErrors()
    fixture data in the production bundle even though this branch is dropped from it. */
 let api: AgentApi | undefined;
 if (import.meta.env.DEV && new URLSearchParams(location.search).has("mock")) {
-  const [{ MockAgentApi }, { jsonReplyScenarios }, { scaleScenario }] = await Promise.all([
+  const params = new URLSearchParams(location.search);
+  const name = params.get("mock") ?? "";
+  const [{ MockAgentApi }, { jsonReplyScenarios }, { scaleScenario }, skillSync] = await Promise.all([
     import("./lib/api/mockClient"),
     import("./lib/mock/jsonReplyScenarios"),
-    import("./lib/mock/scaleScenarios")
+    import("./lib/mock/scaleScenarios"),
+    import("./lib/mock/skillSyncScenario")
   ]);
-  const name = new URLSearchParams(location.search).get("mock") ?? "";
-  const scenario = jsonReplyScenarios()[name] ?? scaleScenario(name);
+  let scenario = jsonReplyScenarios()[name] ?? scaleScenario(name);
+  if (!scenario && name === skillSync.SKILL_SYNC_LISTING.name) {
+    const { parseSseTranscript } = await import("./lib/mock/parseSseTranscript");
+    const src = params.get("src") || skillSync.SKILL_SYNC_DEFAULT_SRC;
+    const response = await fetch(src);
+    if (!response.ok) {
+      throw new Error(
+        `Missing skill-sync capture at ${src}. Copy skill-sync-session.sse to typescript/apps/ui/public/fixtures/.`
+      );
+    }
+    scenario = skillSync.skillSyncScenario(parseSseTranscript(await response.text()), params.get("data") ?? "settled");
+  }
   if (scenario) api = new MockAgentApi(scenario);
   /* Once per variant, so pins and archives made while looking survive a reload. */
-  const seeded = `${name}:${new URLSearchParams(location.search).get("data") ?? ""}`;
+  const seeded = `${name}:${params.get("data") ?? ""}`;
   if (scenario?.prefs && sessionStorage.getItem("temporal-agent-ui.mock-seeded") !== seeded) {
     writeOperatorPrefs(scenario.prefs);
     sessionStorage.setItem("temporal-agent-ui.mock-seeded", seeded);

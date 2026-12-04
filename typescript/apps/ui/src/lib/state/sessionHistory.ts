@@ -34,8 +34,8 @@ export const openSessionStatus = new SvelteMap<string, RowStatus>();
 
 /* FAILED, TERMINATED, and TIMED_OUT are the statuses Temporal reports for a workflow that
    stopped on its own, not because a person closed it — and `execution_status` carries that
-   for every row, not only the one open in chat. It must not collapse into the same quiet,
-   hollow pip as an ordinary closed session: that hid a session a reader never opened from
+   for every row, not only the one open in chat. It must not collapse into the same quiet
+   closed ring as an ordinary closed session: that hid a session a reader never opened from
    reading as anything but idle. Reuses "error", the kind an open session's own stream
    failure already renders, instead of adding a second status system. */
 const FAILED_EXECUTION_STATUSES = new Set(["FAILED", "TERMINATED", "TIMED_OUT"]);
@@ -57,10 +57,11 @@ export function sessionGone(session: Session): boolean {
 export function sessionRowStatus(session: Session, workerless: ReadonlySet<string>, closedIds: ReadonlySet<string>, open?: RowStatus): RowStatus {
   if (sessionGone(session)) return { kind: "closed", label: "Unavailable" };
   if (sessionFailed(session)) return { kind: "error", label: "Needs attention" };
+  if (open?.kind === "expired") return open;
   if (open?.kind === "closed" || closedIds.has(session.workflow_id) || session.closed) return { kind: "closed", label: "Closed" };
   if (open) return open;
   /* A state, not a warning: see sessionHeadline. */
-  if (workerless.has(session.agent_workflow_type)) return { kind: "idle", label: "No worker" };
+  if (workerless.has(session.agent_workflow_type)) return { kind: "offline", label: "No worker" };
   const seen = lastSeenPending.get(session.workflow_id);
   if (seen) return { kind: "approval", label: `${seen.label} when last seen` };
   return { kind: "idle", label: "Open" };
@@ -116,6 +117,8 @@ export function sessionHeadline(state: {
   failed?: boolean;
   /** The registry reports no worker polling the agent's task queue. */
   noWorker?: boolean;
+  /** The session closed itself after sitting idle past its timeout (`idle_timeout_expired`). */
+  idleExpired?: boolean;
   error: boolean;
   pendingLabel: string | null;
   creating: boolean;
@@ -128,7 +131,7 @@ export function sessionHeadline(state: {
     return { kind: "closed", label: "Unavailable", hint: `${SESSION_GONE_TIP}. What this browser cached is shown read-only.` };
   }
   if (state.failed) return { kind: "error", label: "Needs attention" };
-  if (state.closed) return { kind: "closed", label: "Closed" };
+  if (state.closed) return state.idleExpired ? { kind: "expired", label: "Closed after idle" } : { kind: "closed", label: "Closed" };
   if (state.error) return { kind: "error", label: "Needs attention" };
   if (state.pendingLabel) return { kind: "approval", label: state.pendingLabel };
   if (state.creating) return { kind: "starting", label: "Starting" };
@@ -147,7 +150,7 @@ export function sessionHeadline(state: {
     return { kind: "stuck", label, hint };
   }
   if (state.sending) return { kind: "thinking", label: "Thinking" };
-  if (state.noWorker) return { kind: "idle", label: "No worker", hint: workerHint };
+  if (state.noWorker) return { kind: "offline", label: "No worker", hint: workerHint };
   return { kind: "available", label: "Available" };
 }
 

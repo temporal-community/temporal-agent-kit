@@ -1,8 +1,26 @@
+<script module lang="ts">
+  import { getContext, setContext } from "svelte";
+
+  const WORKFLOW_DRILLER = Symbol("workflow-driller");
+
+  export interface WorkflowDriller {
+    drill: (workflowId: string) => void;
+    toggleExpand?: (workflowId: string, expanded: boolean) => void;
+    currentScope: () => string | null;
+  }
+
+  export function setWorkflowDriller(driller: WorkflowDriller): void {
+    setContext(WORKFLOW_DRILLER, driller);
+  }
+</script>
+
 <script lang="ts">
+  import { ArrowUpRight, Bot, ChevronDown, ChevronRight, Cpu, Wrench } from "@lucide/svelte";
   import { Handle, Position } from "@xyflow/svelte";
   import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
   import type { AgentNodeData } from "$lib/state/flowProjection";
   import { kindFromState } from "$lib/components/flow/AgentStateNode.svelte";
+  import IconButton from "$lib/components/primitives/IconButton.svelte";
   import StateGlyph from "$lib/components/primitives/StateGlyph.svelte";
   import StatusChip, {
     STATUS_TONES,
@@ -15,11 +33,14 @@
 
   let { data }: Props = $props();
 
-  const headerPrefix = $derived(
-    typeof data.headerPrefix === "string" ? data.headerPrefix : null
-  );
+  const driller = getContext<WorkflowDriller | undefined>(WORKFLOW_DRILLER);
+
   const headerHeight = $derived(
     typeof data.headerHeight === "number" ? `${data.headerHeight}px` : undefined
+  );
+  const hasBody = $derived(
+    typeof data.boundaryHeight !== "number" ||
+      data.boundaryHeight > (typeof data.headerHeight === "number" ? data.headerHeight : 88) + 2
   );
   const interfaces = $derived(
     Array.isArray(data.interfaces) ? data.interfaces : []
@@ -43,23 +64,60 @@
   const running = $derived(statusKind === "thinking" || statusKind === "delegating");
   /* Measured by length, not layout; see the same call in AgentStateNode. */
   const titleTip = $derived(data.title.length > 40 ? data.title : undefined);
+  const portTop = $derived(typeof data.portY === "number" ? `${data.portY}px` : "50%");
+  const summaryCounts = $derived(data.summaryCounts);
+  /* Settled subagent cards inside Subagent activity omit a leading glyph so the
+     container's Bot icon announces the group once; active/error/approval states
+     still surface their status glyph. */
+  const showLeadingGlyph = $derived(
+    runtimeRole !== "subagent" ||
+      running ||
+      statusKind === "error" ||
+      statusKind === "stuck" ||
+      statusKind === "blocked" ||
+      statusKind === "approval"
+  );
+  const drillWorkflowId = $derived(
+    runtimeRole === "subagent" &&
+      typeof data.workflowId === "string" &&
+      data.workflowId.length > 0 &&
+      driller != null &&
+      driller.currentScope() !== data.workflowId
+      ? data.workflowId
+      : null
+  );
 </script>
 
-<div class={["workflow-boundary", runtimeRole, `status-${STATUS_TONES[statusKind]}`]}>
+<div
+  class={[
+    "workflow-boundary",
+    runtimeRole,
+    `status-${STATUS_TONES[statusKind]}`,
+    !hasBody && drillWorkflowId && "drillable-compact"
+  ]}
+>
   <Handle id="target-top" class="workflow-handle" type="target" position={Position.Top} />
+  <Handle
+    id="target-left"
+    class="workflow-handle"
+    type="target"
+    position={Position.Left}
+    style="top: {portTop}"
+  />
   <div class="workflow-head" style:min-height={headerHeight}>
     <div class="workflow-title-group">
       <span class="workflow-title-row" data-tip={titleTip} data-tip-below>
-        <StateGlyph kind={statusKind} {running} />
+        {#if showLeadingGlyph}
+          <StateGlyph kind={statusKind} {running} />
+        {:else if runtimeRole === "subagent" && hasBody}
+          <Bot class="subagent-mark" size={14} aria-hidden="true" />
+        {/if}
         <span class="workflow-title" dir="auto">{data.title}</span>
       </span>
       {#if data.reason}
         <!-- Shown, not a tip, which a keyboard or touch cannot reach. Two lines is what
              runtimeReasonHeight in flowProjection reserves; the inspector has it in full. -->
         <span class="workflow-reason" dir="auto">{markdownToText(data.reason)}</span>
-      {/if}
-      {#if data.subtitle}
-        <span class="workflow-subtitle" dir="auto">{data.subtitle}</span>
       {/if}
       {#if visibleInterfaces.length}
         <div class="interfaces">
@@ -72,16 +130,93 @@
           {/if}
         </div>
       {/if}
+      {#if summaryCounts || data.subtitle}
+        <div class="workflow-meta">
+          {#if summaryCounts}
+            <div class="workflow-counts">
+              {#if summaryCounts.models > 0}
+                <span
+                  class="count-chip count-model"
+                  data-tip={`${summaryCounts.models} model call${summaryCounts.models === 1 ? "" : "s"}`}
+                  data-tip-below
+                >
+                  <Cpu size={12} aria-hidden="true" />
+                  <span>{summaryCounts.models}</span>
+                </span>
+              {/if}
+              {#if summaryCounts.tools > 0}
+                <span
+                  class="count-chip count-tool"
+                  data-tip={`${summaryCounts.tools} tool call${summaryCounts.tools === 1 ? "" : "s"}`}
+                  data-tip-below
+                >
+                  <Wrench size={12} aria-hidden="true" />
+                  <span>{summaryCounts.tools}</span>
+                </span>
+              {/if}
+              {#if summaryCounts.subagents > 0}
+                <span
+                  class="count-chip count-subagent"
+                  data-tip={`${summaryCounts.subagents} nested subagent${summaryCounts.subagents === 1 ? "" : "s"}`}
+                  data-tip-below
+                >
+                  <Bot size={12} aria-hidden="true" />
+                  <span>{summaryCounts.subagents}</span>
+                </span>
+              {/if}
+            </div>
+          {/if}
+          {#if data.subtitle}
+            <span class="workflow-subtitle" dir="auto">{data.subtitle}</span>
+          {/if}
+        </div>
+      {/if}
     </div>
     <span class="workflow-status">
-      {#if headerPrefix}
-        <span>{headerPrefix}</span>
-      {/if}
       <StatusChip label={data.state} kind={statusKind} plain />
     </span>
+    {#if drillWorkflowId && driller}
+      <div class="workflow-actions nodrag nopan">
+        {#if driller.toggleExpand}
+          <IconButton
+            class="nodrag nopan"
+            label={hasBody ? `Collapse ${data.title}` : `Expand ${data.title} inline`}
+            tip={hasBody ? "Collapse subagent" : "Expand inline"}
+            onclick={(event) => {
+              event.stopPropagation();
+              driller.toggleExpand?.(drillWorkflowId, !hasBody);
+            }}
+          >
+            {#if hasBody}
+              <ChevronDown size={14} />
+            {:else}
+              <ChevronRight size={14} />
+            {/if}
+          </IconButton>
+        {/if}
+        <IconButton
+          class="nodrag nopan"
+          label={`Open ${data.title} flow`}
+          tip="Open subagent flow"
+          onclick={(event) => {
+            event.stopPropagation();
+            driller.drill(drillWorkflowId);
+          }}
+        >
+          <ArrowUpRight size={14} />
+        </IconButton>
+      </div>
+    {/if}
   </div>
   <!-- The raised floor the runtime's cards stand on (they are separate nodes, laid over it). -->
-  <div class="workflow-body"></div>
+  {#if hasBody}<div class="workflow-body"></div>{/if}
+  <Handle
+    id="source-right"
+    class="workflow-handle"
+    type="source"
+    position={Position.Right}
+    style="top: {portTop}"
+  />
   <Handle id="source-bottom" class="workflow-handle" type="source" position={Position.Bottom} />
 </div>
 
@@ -144,6 +279,7 @@
   /* Held at the height flowProjection reserves (runtimeHeaderHeight): the runtime's
      cards are laid out from that number, not from this box. */
   .workflow-head {
+    position: relative;
     flex: none;
     min-height: 88px;
     display: flex;
@@ -171,6 +307,21 @@
     pointer-events: auto;
   }
 
+  /* A mark beside words sits a tenth of the font size low, to center on the letters rather than
+     the line box (AgentStateNode's title-wrap explains the number). */
+  .workflow-title-row > :global(:first-child:not(.workflow-title)) {
+    translate: 0 0.1em;
+  }
+
+  .workflow-title-row {
+    font-size: var(--font-xl);
+  }
+
+  .workflow-title-row :global(.subagent-mark) {
+    flex: 0 0 auto;
+    color: var(--accent);
+  }
+
   .workflow-title {
     overflow: hidden;
     font-size: var(--font-xl);
@@ -192,13 +343,50 @@
     line-clamp: 2;
   }
 
+  .workflow-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
   .workflow-subtitle {
+    min-width: 0;
     overflow: hidden;
     color: var(--color-content-secondary);
-    font-size: var(--font-md);
+    font-size: var(--font-sm);
     line-height: 1.3;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .workflow-counts {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--font-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+  }
+
+  .count-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 500;
+  }
+
+  .count-model {
+    color: var(--model);
+  }
+
+  .count-tool {
+    color: var(--tool);
+  }
+
+  .count-subagent {
+    color: var(--accent);
   }
 
   .workflow-status {
@@ -209,6 +397,56 @@
     color: var(--text-3);
     font-size: var(--font-sm);
     white-space: nowrap;
+  }
+
+  .workflow-boundary.drillable-compact {
+    cursor: pointer;
+  }
+
+  .workflow-boundary.drillable-compact:hover {
+    border-color: color-mix(in srgb, var(--accent) 56%, var(--color-border-primary));
+  }
+
+  .workflow-actions {
+    position: absolute;
+    right: var(--gap-md);
+    bottom: var(--gap-md);
+    z-index: 2;
+    display: flex;
+    gap: var(--gap-xs);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-fast) var(--ease-out);
+  }
+
+  .workflow-boundary:hover .workflow-actions,
+  .workflow-boundary:focus-within .workflow-actions,
+  :global(.svelte-flow__node:focus-visible) .workflow-actions,
+  :global(.svelte-flow__node.selected) .workflow-actions {
+    opacity: 1;
+  }
+
+  .workflow-boundary:hover .workflow-actions :global(button),
+  .workflow-boundary:focus-within .workflow-actions :global(button),
+  :global(.svelte-flow__node:focus-visible) .workflow-actions :global(button),
+  :global(.svelte-flow__node.selected) .workflow-actions :global(button) {
+    pointer-events: auto;
+  }
+
+  @media (hover: none) {
+    .workflow-actions {
+      opacity: 1;
+    }
+
+    .workflow-actions :global(button) {
+      pointer-events: auto;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .workflow-actions {
+      transition: none;
+    }
   }
 
   .interfaces {
@@ -223,7 +461,6 @@
      carries the handler's description. */
   .handler {
     min-width: 0;
-    max-width: 96px;
     overflow: hidden;
     padding: var(--gap-2xs) var(--gap-md);
     border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--color-border-primary));
@@ -239,7 +476,6 @@
 
   .handler.more {
     flex: 0 0 auto;
-    max-width: none;
     border-color: var(--color-border-primary);
     background: var(--color-surface-overlay-secondary);
     color: var(--color-content-tertiary);

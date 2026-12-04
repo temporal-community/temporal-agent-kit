@@ -1,9 +1,9 @@
-// ABOUTME: Asserts the graph's focus view removes what has finished and keeps what has not.
-// A settled tool leaves the canvas outright and nothing stands in for it — the transcript holds
-// what it did — while a tool still running, still queued, or sitting at a human approval gate
-// keeps its card. The fold splices runtimeNodeOrder in place and every edge is derived from what
-// survives, so the failure this guards hardest against is an edge pointing at a card that is no
-// longer drawn.
+// ABOUTME: Asserts the graph's focus view folds what has finished and keeps what has not.
+// Settled tools leave for one "finished tool calls" card that counts them, so the filter reads as
+// collapsed rather than as missing work, while a tool still running, still queued, or sitting at a
+// human approval gate keeps its card. The fold splices runtimeNodeOrder in place and every edge is
+// derived from what survives, so the failure this guards hardest against is an edge pointing at a
+// card that is no longer drawn.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -11,6 +11,7 @@ import { describe, it } from "vitest";
 import { kindFromState } from "$lib/components/flow/AgentStateNode.svelte";
 import {
   buildAgentGraph,
+  buildAgentTreeGraph,
   cursorHoldSteps,
   settledNearCursor,
   settledToolIdFromFrame
@@ -45,8 +46,26 @@ const activeOf = (graph) => graph.nodes.filter((node) => node.data.active === tr
 const mixedTurn = [started, modelStarted, ...settledTool("a"), ...settledTool("b"), ...runningTool("c")];
 
 describe("focus view removes the tools that have finished", () => {
-  it("keeps every card when focus is off", () => {
-    assert.equal(toolCards(graphOf(mixedTurn)).length, 3, "accumulated draws all three tools");
+  /* Off draws every finished call as its run: the settled pair of one tool is one card, the
+     running call its own, each call still a drill away. */
+  it("draws finished calls as their runs when focus is off", () => {
+    const graph = graphOf(mixedTurn);
+    assert.deepEqual(toolCards(graph).map((node) => node.id), ["tool:c"], "the running call keeps its card");
+    const run = graph.nodes.find((node) => node.id.startsWith("group:"));
+    assert.ok(run, "the settled pair is one run card");
+    assert.deepEqual(run.data.runs.flatMap((row) => row.ids), ["a", "b"]);
+    assert.deepEqual(run.data.drillPath.slice(0, 1), ["tool-finished"], "and drills to its calls");
+    assert.equal(
+      graphOf([started, modelStarted, ...settledTool("a")]).nodes.filter((node) => node.id === "tool:a").length,
+      1,
+      "a call on its own keeps its full card"
+    );
+  });
+
+  /* "execution completed" under a DONE chip said the status twice; a tool card's tag is only for
+     what the status cannot say, its place in a Code Mode script. */
+  it("tags a plain tool card with nothing the status word already says", () => {
+    for (const card of toolCards(graphOf(mixedTurn))) assert.equal(card.data.subtitle, undefined, card.id);
   });
 
   it("draws only the tool still running", () => {
@@ -54,13 +73,51 @@ describe("focus view removes the tools that have finished", () => {
     assert.deepEqual(
       cards.map((node) => node.id),
       ["tool:c"],
-      "the settled pair leaves the canvas with nothing standing in for it"
+      "the settled pair leaves the canvas for the folded card"
     );
   });
 
-  /* The lone settled tool used to be kept, on the argument that a summary card
-     reading "×1" cost the same room as the tool it replaced. With no summary
-     card to draw, that exception has nothing left to protect. */
+  /* Dropped with nothing standing in, the filter on and off read alike: work was simply
+     missing. The fold says how much it holds, like a collapsed Subagent activity. */
+  it("folds the settled tools into one card that counts them", () => {
+    const fold = graphOf(mixedTurn, { focus: true }).nodes.find((node) => node.id === "tool-finished");
+    assert.ok(fold, "the settled pair has a card standing in for it");
+    assert.equal(fold.data.title, "hub_write", "one shared name titles the card");
+    assert.equal(fold.data.statusCounts.reduce((sum, entry) => sum + entry.count, 0), 2);
+    assert.deepEqual(fold.data.runs.flatMap((run) => run.ids), ["a", "b"]);
+    assert.equal(fold.data.state, "done");
+    assert.equal(
+      graphOf(mixedTurn).nodes.find((node) => node.id === "tool-finished"),
+      undefined,
+      "with the filter off every tool keeps its own card"
+    );
+  });
+
+  /* One failure in many painted the whole card red and FAILED, the loudest card on the canvas
+     for 232 successes. It is a red count and a red strip segment instead; the card fails only when
+     nothing in it succeeded. A settled fold also drops its legend to its strip and drill-in. */
+  it("keeps a mostly-done fold neutral and compact, failing it only when every call failed", () => {
+    const failedTool = (id) => [
+      frame("tool_requested", { tool_id: id, tool_name: "hub_write", tool_input: { id } }),
+      frame("tool_error", { tool_id: id, tool_name: "hub_write", message: "boom" })
+    ];
+    const foldOf = (frames) => graphOf(frames, { focus: true }).nodes.find((node) => node.id === "tool-finished");
+    const mostlyDone = foldOf([started, modelStarted, ...settledTool("a"), ...settledTool("b"), ...failedTool("c")]);
+    assert.equal(mostlyDone.data.state, "done");
+    assert.deepEqual(mostlyDone.data.statusCounts.map((entry) => entry.status), ["failed", "done"]);
+    assert.equal(mostlyDone.data.compact, true, "a settled fold shows its status and strip only");
+    assert.equal(foldOf([started, modelStarted, ...failedTool("a"), ...failedTool("b")]).data.state, "failed");
+  });
+
+  /* The runtime header counts what ran, not what the filter shows. */
+  it("keeps the runtime's counts the same with the filter on or off", () => {
+    const agent = { workflowId: "wf", role: "parent", label: "parent", frames: mixedTurn };
+    const counts = (options) =>
+      buildAgentTreeGraph([agent], options).nodes.find((node) => node.type === "agentWorkflow").data.summaryCounts;
+    assert.ok(counts({}), "the runtime counts its calls");
+    assert.deepEqual(counts({ focus: true }), counts({}));
+  });
+
   it("removes a settled tool even when it is the only one", () => {
     const graph = graphOf([started, modelStarted, ...settledTool("a")], { focus: true });
     assert.equal(toolCards(graph).length, 0, "one settled tool is still a finished tool");

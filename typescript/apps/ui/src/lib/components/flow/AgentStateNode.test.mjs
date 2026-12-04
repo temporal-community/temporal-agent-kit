@@ -8,9 +8,15 @@ import assert from "node:assert/strict";
 import { render } from "svelte/server";
 import { describe, it, vi } from "vitest";
 
-import AgentStateNode, { resultScrollTop, setNodeOpener } from "./AgentStateNode.svelte";
+import AgentStateNode, {
+  resultScrollTop,
+  setNameFilterToggler,
+  setFoldDriller,
+  setNodeOpener
+} from "./AgentStateNode.svelte";
 import AgentWorkflowNode from "./AgentWorkflowNode.svelte";
 import { buildAgentGraph } from "$lib/state/flowProjection.ts";
+import { foldLegend, foldRuns, foldStatusCounts } from "$lib/state/foldRuns.ts";
 
 /* Handle reads a live SvelteFlow canvas from context; nothing here needs one, so it is stubbed,
    keeping the props it was given for the port checks. */
@@ -31,7 +37,7 @@ function card(data, { opener = false } = {}) {
 }
 
 function head(html, name) {
-  const match = html.match(new RegExp(`class="${name}\\b[^"]*"([\\s\\S]*?)class="(body|workflow-title-group)\\b`));
+  const match = html.match(new RegExp(`class="${name}\\b[^"]*"([\\s\\S]*?)(?:class="(body|workflow-title-group|actions)\\b|</div>)`));
   assert.ok(match, `no ${name} in the rendered card`);
   return match[1];
 }
@@ -102,6 +108,12 @@ describe("a status is a word, not a control", () => {
     assert.match(status, /<span [^>]*class="chip\b[^"]*\bquiet\b/);
     assert.doesNotMatch(status, /\bfilled\b|\binteractive\b|<button/);
   });
+
+  it("omits the body tray when a running card has no body content yet", () => {
+    const html = card({ tone: "model", variant: "model", title: "gpt-5.4-mini", state: "running" });
+    assert.match(html, /class="state-node\b[^"]*\bhead-only\b/);
+    assert.doesNotMatch(html, /class="body\b/);
+  });
 });
 
 describe("the card's ports", () => {
@@ -117,12 +129,34 @@ describe("the card's ports", () => {
       assert.equal(props.style, lit ? "--port-color: var(--live)" : undefined, props.id);
     }
   });
+
+  /* Edges end at the layout's height; a thought opened or still streaming grows the card past it,
+     and a port at 50% of the grown card slid off its edge. */
+  it("sit where the layout's height puts the edge's end, not where the card grew to", () => {
+    handles.length = 0;
+    void render(AgentStateNode, {
+      props: { id: "input", data: { tone: "tool", title: "run_script", state: "awaiting", ports: { "source-right": "var(--live)" } }, height: 174 }
+    }).body;
+    const style = (id) => handles.find((props) => props.id === id)?.style;
+    assert.equal(style("source-right"), "top: 87px; --port-color: var(--live)");
+    assert.equal(style("target-bottom"), "top: 174px; bottom: auto");
+    assert.equal(style("target-top"), undefined, "the top edge is where the card starts either way");
+  });
 });
 
 describe("a long title", () => {
   it("is offered whole in a tip", () => {
     const title = `fetch_krakow_emea_shared_services_export_${"with_retries_".repeat(8)}`;
     assert.match(card({ tone: "tool", title, state: "awaiting" }), new RegExp(`data-tip="${title}"`));
+  });
+
+  /* Names that share a long prefix differ at the end, so the end is what stays. */
+  it("gives way in the middle, keeping its end", () => {
+    const title = "mcp__github-enterprise-cloud__list_pull_request_review_comments";
+    const html = card({ tone: "tool", title, state: "done" });
+    assert.match(html, /class="title-stem[^"]*">mcp__github-enterprise-cloud__list_pull_request_r<\/span>/);
+    assert.match(html, /class="title-tail[^"]*">eview_comments<\/span>/);
+    assert.doesNotMatch(card({ tone: "tool", title: "read_file", state: "done" }), /title-tail/, "a short title stays whole");
   });
 });
 
@@ -170,5 +204,112 @@ describe("a card's actions", () => {
     assert.doesNotMatch(card(data), /icon-button/);
     const html = card(data, { opener: true });
     assert.match(html, /<button[^>]*aria-label="Open Input details"[^>]*data-tip="Open details"/);
+  });
+});
+
+describe("a folded calls card", () => {
+  const calls = [
+    { id: "j-1", name: "jev-latest", batch: 1, state: "finished", inputTokens: 100, outputTokens: 5 },
+    { id: "j-2", name: "jev-latest", batch: 1, state: "finished", inputTokens: 100, outputTokens: 5 },
+    { id: "c-1", name: "claude-sonnet-5-5", batch: 2, state: "finished", inputTokens: 900, outputTokens: 40 },
+    { id: "g-1", name: "gpt-5.5", batch: 3, state: "finished", inputTokens: 50, outputTokens: 2 },
+    { id: "m-1", name: "gemini-3.5", batch: 4, state: "finished", inputTokens: 70, outputTokens: 3 }
+  ];
+
+  function foldedCard(data, { hidden = new Set(), toggle = () => {}, drill = () => {} } = {}) {
+    const Component = (...args) => {
+      setNameFilterToggler(toggle);
+      setFoldDriller(drill);
+      return AgentStateNode(...args);
+    };
+    return render(Component, {
+      props: {
+        id: "mi-summary",
+        data: {
+          tone: "neutral",
+          variant: "model",
+          title: "Model calls",
+          state: "finished",
+          legend: foldLegend(calls, hidden),
+          runs: foldRuns(calls, hidden),
+          statusCounts: foldStatusCounts(calls),
+          drillPath: ["mi-summary"],
+          rowDrill: "run",
+          ...data
+        }
+      }
+    }).body;
+  }
+
+  /* Two pills and a "+3" hid which models ran; every one is listed, each a filter toggle. */
+  it("lists every model in the legend, each a pressed toggle", () => {
+    const html = foldedCard({});
+    for (const name of ["jev-latest", "claude-sonnet-5-5", "gpt-5.5", "gemini-3.5"]) {
+      assert.match(html, new RegExp(`aria-pressed="true"[^>]*aria-label="Hide ${name}`));
+    }
+    assert.doesNotMatch(html, />\+\d+</, "no +N stands in for names");
+    assert.match(html, /aria-label="Open 5 model calls as the flow"/);
+  });
+
+  /* A list of rows read like the Logs pane and took a click to reach. The strip is a TanStack
+     chart: one keyboard stop, a segment per run in order, hover tooltips and Enter or click
+     opening the run, all owned by the chart. */
+  const segmentKeys = (html, mark) =>
+    [...html.matchAll(new RegExp(`data-ts-key="${mark}:[^"]*:([^":]+)"`, "g"))].map((match) => match[1]);
+
+  it("draws the runs as a strip in the order they ran, one keyboard stop for the chart", () => {
+    const html = foldedCard({});
+    assert.doesNotMatch(html, /aria-expanded/, "nothing to expand: the order is on the card");
+    assert.match(html, /<svg[^>]*role="img"[^>]*aria-label="5 model calls, in the order they ran"[^>]*tabindex="0"/);
+    assert.deepEqual(segmentKeys(html, "runs-done"), ["j-1", "c-1", "g-1", "m-1"], "a segment per run, the parallel pair as one");
+  });
+
+  /* 73 batches drew 73 four-pixel slivers: a barcode nobody could read or press. */
+  it("merges neighbors past 24 segments, in order, so the strip stays readable", () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: `r-${i}`,
+      name: i % 2 ? "claude" : "jev",
+      batch: i,
+      state: i === 41 ? "failed" : "finished"
+    }));
+    const html = foldedCard({ legend: foldLegend(many), runs: foldRuns(many), statusCounts: foldStatusCounts(many) });
+    const segments = [...html.matchAll(/data-ts-key="runs-(\w+):[^"]*"/g)].map((match) => match[1]);
+    assert.ok(segments.length <= 24, `got ${segments.length} segments`);
+    assert.equal(segments.filter((status) => status === "failed").length, 1, "a merged segment still shows its failure");
+  });
+
+  it("marks a hidden model's run in its place in the strip", () => {
+    const html = foldedCard({}, { hidden: new Set(["claude-sonnet-5-5"]) });
+    assert.match(html, /aria-pressed="false"[^>]*aria-label="Show claude-sonnet-5-5/);
+    assert.deepEqual(segmentKeys(html, "runs-hidden"), ["hidden-c-1"], "the hidden run keeps its place as a marker");
+    assert.deepEqual(segmentKeys(html, "runs-done"), ["j-1", "g-1", "m-1"]);
+    assert.match(html, />1 hidden</, "the count line says how many calls are hidden");
+  });
+
+  /* Settled history stays small: status and strip, names on the strip where they fit, in the
+     drill-in and in the filter menu. */
+  it("draws a settled fold as its status and strip, naming segments that fit", () => {
+    const html = foldedCard({ compact: true, nodeWidth: 360 });
+    assert.doesNotMatch(html, /class="fold-legend/);
+    assert.match(html, /<text[^>]*data-ts-key="labels:[^"]*j-1"[^>]*>jev-latest<\/text>/, "a wide segment names its model");
+  });
+
+  /* "4 tool calls" over a "get_pull_request ×4" pill said the count twice and cut the name. */
+  it("titles a one-tool fold by the tool, with its status under it and no legend or strip", () => {
+    const tools = ["t-1", "t-2"].map((id) => ({ id, name: "get_pull_request", batch: 1, state: "running" }));
+    const html = foldedCard({
+      tone: "tool",
+      variant: "tool",
+      title: "get_pull_request",
+      state: "running",
+      legend: foldLegend(tools),
+      runs: foldRuns(tools),
+      statusCounts: foldStatusCounts(tools)
+    });
+    assert.match(html, /class="title\b[^"]*"[^>]*>get_pull_request</);
+    assert.match(html, /class="fold-status[^"]*"[^>]*data-tip="2 get_pull_request calls"/);
+    assert.match(html, />2 running</, "the count says how the calls stand, not only how many");
+    assert.match(html, /class="[^"]*\btool-mark\b/);
+    assert.doesNotMatch(html, /class="fold-legend|class="run-strip/, "one run has nothing to order");
   });
 });

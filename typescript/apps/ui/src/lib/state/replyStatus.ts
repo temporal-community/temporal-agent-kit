@@ -7,6 +7,8 @@
 
 import { formatTokens } from "$lib/cost/pricing";
 import { codeModeHostsByRow, codeModeScript } from "$lib/state/codeModeNesting";
+import type { SubagentUnavailableCode } from "$lib/api/types";
+import type { StatusKind } from "$lib/components/primitives/StatusChip.svelte";
 import type { ReplayLogRow } from "$lib/state/replayLog";
 
 export type ReplyPhase =
@@ -156,7 +158,26 @@ export interface TraceStep {
   startedAt: number;
   durationMs: number | null;
   rows: ReplayLogRow[];
+  /** Steps emitted by a subagent workflow, nested under its parent Subagent step in Chat. */
+  children?: TraceStep[];
+  synthetic?: boolean;
+  /** A glyph read from the step's rows or the steps under it, where that says more than its kind. */
+  glyph?: StatusKind;
+  /** A live parallel group's share of members finished, 0–100. */
+  progress?: number;
+  /** A finished parallel group that ended mixed: how many members succeeded and failed. */
+  rollup?: { done: number; failed: number };
 }
+
+/* Why a subagent's stream could not be read, in a word. "failed" claimed a crash that a closed or
+   unreadable stream does not show. */
+const UNAVAILABLE_WORDS: Record<SubagentUnavailableCode | "unknown", string> = {
+  stalled: "stalled",
+  ended_mid_turn: "interrupted",
+  read_failed: "unreadable",
+  closed_not_replayable: "closed",
+  unknown: "unavailable"
+};
 
 /** "jev_evaluator" → "jev"; a qualified callable name → its last part. */
 function evaluatorName(evaluator: string | undefined): string {
@@ -215,7 +236,10 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
   for (const row of rows) {
     const scope = row.workflowId ?? "";
     if (row.actor === "reasoning") {
-      open("thought", row, "thought", "Thought");
+      const thoughtKey = row.modelInteractionId
+        ? `${scope}:thought:${row.modelInteractionId}`
+        : `${scope}:thought`;
+      open(thoughtKey, row, "thought", "Thought");
       continue;
     }
     if (row.event === "model_interaction_started") {
@@ -226,7 +250,12 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
     }
     if (row.event === "model_interaction_ended") {
       const running = openModels.get(scope) ?? [];
-      const step = running.findLast((item) => item.name === (row.model ?? "Model")) ?? running.at(-1);
+      const step =
+        (row.modelInteractionId
+          ? running.find((item) => item.rows[0]?.modelInteractionId === row.modelInteractionId)
+          : undefined) ??
+        running.findLast((item) => item.name === (row.model ?? "Model")) ??
+        running.at(-1);
       if (step) {
         running.splice(running.indexOf(step), 1);
         step.rows.push(row);
@@ -309,11 +338,15 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
     if (row.actor === "subagent") {
       /* Started and stopped name the subagent in their body; the message rows in their detail. */
       const who = (row.event === "subagent_started" || row.event === "subagent_stopped" ? row.body : row.detail) ?? "";
-      const step = open(`${scope}:subagent:${who}`, row, "subagent", "Subagent");
-      step.note = who.split(" · ")[0]!;
+      const unavailable = row.event === "subagent_stream_unavailable";
+      /* Keyed by its workflow, which every subagent event carries: an unreadable stream names only
+         that, and keyed by name it opened a second row for the same subagent. */
+      const step = open(`${scope}:subagent:${row.childWorkflowId ?? who}`, row, "subagent", "Subagent");
+      if (!unavailable || !step.note) step.note = who.split(" · ")[0]!;
       if (row.tone === "error") step.state = "failed";
       else if (step.state !== "failed") step.state = row.event === "subagent_stopped" ? "done" : "running";
-      step.status = step.state === "failed" ? "failed" : "";
+      const lost = step.rows.findLast((item) => item.event === "subagent_stream_unavailable");
+      step.status = lost ? UNAVAILABLE_WORDS[lost.reasonCode ?? "unknown"] : step.state === "failed" ? "failed" : "";
       continue;
     }
     const step = open(null, row, "event", row.label);
@@ -344,7 +377,7 @@ export function rowHasDetails(row: ReplayLogRow, line?: string): boolean {
 }
 
 export function stepHasDetails(step: TraceStep): boolean {
-  return step.rows.some((row) => rowHasDetails(row, step.note));
+  return (step.children?.length ?? 0) > 0 || step.rows.some((row) => rowHasDetails(row, step.note));
 }
 
 /**

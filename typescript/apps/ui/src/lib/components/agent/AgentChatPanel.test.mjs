@@ -637,7 +637,7 @@ describe("a turn that refused a gated call", () => {
     const body = chat({ items: [user(1), reply(1, "Okay.")], logs: buildReplayLog(frames).rows });
     const heading = body.match(/<span class="activity-heading[\s\S]*?<span class="turn-tokens/)?.[0] ?? "";
     assert.match(heading, /<strong[^>]*>Replied · 17s<\/strong>/);
-    const refusals = [...heading.matchAll(/<span class="turn-refusal[^"]*" data-tip="([^"]+)">\s*<span class="state-glyph[\s\S]*?lucide-circle-x[\s\S]*?<\/span>(\d+)<span class="visually-hidden"> ([a-z]+) <\/span>/g)];
+    const refusals = [...heading.matchAll(/<span class="turn-refusal[^"]*" data-tip="([^"]+)">\s*<span class="state-glyph[^"]*ring-rejected[\s\S]*?<\/span>(\d+)<span class="visually-hidden"> ([a-z]+) <\/span>/g)];
     assert.deepEqual(refusals.map((m) => [m[1], m[2], m[3]]), [["1 rejected", "1", "rejected"], ["1 declined", "1", "declined"]], "a client tool's failure is not a decline");
   });
 });
@@ -684,13 +684,17 @@ describe("a turn's trace", () => {
     const failed = settled("reply-failed");
     assert.match(failed, /<button[^>]*class="activity-summary[^"]*turn-summary[^"]*"[^>]*aria-expanded="true"/);
     const glyphs = [...failed.matchAll(/class="trace-row[^"]*glyph-(\w+)/g)].map((match) => match[1]);
-    assert.ok(glyphs.includes("complete") && glyphs.filter((glyph) => glyph === "error").length === 3, glyphs.join(" "));
+    assert.ok(glyphs.includes("complete") && glyphs.filter((glyph) => glyph === "error").length === 2, glyphs.join(" "));
+    assert.equal(glyphs.filter((glyph) => glyph === "rejected").length, 1, "a refused call is not a crash");
     assert.doesNotMatch(settled("reply-tools50"), /aria-expanded="true"/, "a routine settled turn still folds");
 
     const source = readFileSync(new URL("./AgentChatPanel.svelte", import.meta.url), "utf8");
     const color = (selector) => source.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{\\s*color: var\\((--text-\\d)\\)`))?.[1];
     assert.equal(color(".activity-list :global(.trace-row.glyph-complete > .trace-line strong)"), "--text-3");
-    assert.equal(color(".activity-list :global(.trace-row:is(.glyph-error, .glyph-approval) > .trace-line :is(strong, .trace-note))"), "--text-1");
+    assert.equal(
+      color(".activity-list :global(.trace-row:is(.glyph-error, .glyph-rejected, .glyph-approval, .glyph-callback, .glyph-autoreview) > .trace-line :is(strong, .trace-note))"),
+      "--text-1"
+    );
     assert.match(source, /\.bubble \{[^}]*color: var\(--text-1\);/, "the agent's words stay full contrast");
   });
 
@@ -812,12 +816,9 @@ describe("activity feed disclosures", () => {
     assert.ok(!c.startsWith(" expanded"), "the other turn stays shut");
     assert.match(a, /class="activity-trace/);
     assert.doesNotMatch(c, /class="activity-trace/);
-    for (const name of ["run_travel_code", "State changed", "open_trip"]) {
+    for (const name of ["run_travel_code", "State changed", "open_trip", "Thought"]) {
       assert.match(buttonFor(a, name), /aria-expanded="false"/, name);
     }
-    const thought = a.match(/<details\b[^>]*>/)?.[0] ?? "";
-    assert.match(thought, /thought/);
-    assert.doesNotMatch(thought, /\bopen\b/, "the reasoning row stays shut");
     assert.doesNotMatch(a, /Full details|activity-script-detail/);
   });
 
@@ -839,8 +840,7 @@ describe("activity feed disclosures", () => {
     assert.match(a, /aria-label="Full details"/);
     assert.doesNotMatch(c, /Full details/);
     assert.doesNotMatch(a + c, /activity-script-detail/);
-    const thought = a.match(/<details\b[^>]*>/)?.[0] ?? "";
-    assert.doesNotMatch(thought, /\bopen\b/);
+    assert.match(buttonFor(a, "Thought"), /aria-expanded="false"/);
   });
 });
 
@@ -952,10 +952,37 @@ describe("a steering message", () => {
   });
 
   it("keeps the steering events out of the running turn's trace, which the message already speaks for", () => {
-    const upTo = frames.slice(0, frames.findIndex((f) => f.event === "steering_claimed") + 1);
+    const upTo = frames.slice(0, frames.findIndex((f) => f.event === "steering_claimed") + 2);
     const body = chat({ items: buildTranscript(upTo), logs: buildReplayLog(upTo).rows, agentInterface });
-    const trace = body.match(/<div class="activity-trace[\s\S]*?<div class="message-row/)?.[0] ?? "";
-    assert.match(trace, /search_flights/, "the trace is open while the turn works");
-    assert.doesNotMatch(trace, /Steering (queued|sent to the model)/);
+    const traces = body.match(/<div class="activity-trace[\s\S]*?(?=<div class="message-row|$)/g) ?? [];
+    assert.match(traces.at(-1) ?? "", /gemini-3\.8-flash/, "the work after the steer is open while the turn works");
+    for (const trace of traces) assert.doesNotMatch(trace, /Steering (queued|sent to the model)/);
+  });
+
+  /* The turn's work was one block above the steer, though most of it ran after the steer and with
+     it in hand, and the answer sat below the steer, cut off from the work that produced it. */
+  it("splits the turn's work at the steer, so each part sits where it ran and the answer follows its work", () => {
+    const body = chat({ items: buildTranscript(frames), logs: buildReplayLog(frames).rows, agentInterface });
+    const at = (needle) => {
+      const index = body.indexOf(needle);
+      assert.ok(index >= 0, needle);
+      return index;
+    };
+    const feeds = [...body.matchAll(/class="activity-feed/g)].map((match) => match.index);
+    assert.equal(feeds.length, 2, "one part before the steer, one after; nothing drawn twice");
+    const order = [
+      at("Find me flights from SFO to Paris in May"),
+      feeds[0],
+      at("Morning departures only"),
+      at("Noted, passing that on."),
+      feeds[1],
+      at("Found a nonstop on May 12")
+    ];
+    assert.deepEqual([...order].sort((a, b) => a - b), order, "opener, its work, the steer and its reply, the work after, the answer");
+    const parts = body.split(/class="activity-feed/).slice(1).map((part) => part.split(/<div class="message-row/)[0]);
+    assert.match(parts[0], /<strong[^>]*>Ran 1 tool · /, "search_flights stays where it started, before the steer");
+    assert.match(parts[1], /<strong[^>]*>Continued · /, "the work under the steer says it is the same turn carrying on");
+    assert.doesNotMatch(parts[0], /<time/, "one time per turn, on its last part, so none runs backwards");
+    assert.match(parts[1], /<time/);
   });
 });

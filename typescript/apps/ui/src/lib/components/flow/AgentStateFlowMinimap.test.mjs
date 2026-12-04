@@ -2,6 +2,7 @@
 // choice survives a reload.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { render } from "svelte/server";
 import { describe, it, vi } from "vitest";
 
@@ -25,10 +26,24 @@ function flow(prefs) {
   storedPrefs = prefs;
   return stripComments(
     render(AgentStateFlow, {
-      props: { graph: { nodes: [root], edges: [] }, ready: true, focus: false, onFocusChange: () => {} }
+      props: { graph: { nodes: [root], edges: [], callNames: [] }, ready: true, focus: false, onFocusChange: () => {} }
     }).body
   );
 }
+
+/* Sized by the window, the trail ran past a narrower pane and clipped the level the reader was on;
+   a checklist of 38 names ran off the top of a short window with no way to scroll to it. */
+describe("the State Flow's overlays fit the pane", () => {
+  const own = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  it("sizes the breadcrumbs by the pane and lets ancestors give way first", () => {
+    const source = own("./AgentStateFlow.svelte");
+    assert.doesNotMatch(source, /\.flow-breadcrumbs \{[^}]*100vw/);
+    assert.match(source, /\.crumb-current \{\s*flex-shrink: 0\.25;/);
+  });
+  it("caps a checklist menu at the window and scrolls it", () => {
+    assert.match(own("../../../app.css"), /\.table-menu \{[^}]*max-height: calc\(100dvh - 16px\);[^}]*overflow-y: auto;/);
+  });
+});
 
 describe("the State Flow minimap toggle", () => {
   it("starts hidden, leaving a show button in the corner", () => {

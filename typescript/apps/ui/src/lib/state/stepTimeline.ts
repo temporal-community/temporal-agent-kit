@@ -1,6 +1,7 @@
 import type { AgentSseFrame } from "$lib/api/types";
 import { renderUserMessage } from "$lib/state/inboundMessageText";
 import { rootLogOffset } from "$lib/state/historyGap";
+import { modelInteractionIdOf } from "$lib/state/replayLog";
 import type {
   CollapsedGap,
   WorkflowTimelineBounds
@@ -309,8 +310,8 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
     };
   }
 
-  function modelKey(scope: TimelineScope): string {
-    return `${scope.key}:model`;
+  function modelKey(scope: TimelineScope, interactionId?: string | null): string {
+    return interactionId ? `${scope.key}:model:${interactionId}` : `${scope.key}:model`;
   }
 
   function parentScopeKey(turnNumber: number): string {
@@ -371,7 +372,11 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
     tone: SpanTone,
     detail?: string
   ): void {
-    closeOpenSpan(openModel, modelKey(scope), endTs, endIndex, tone, detail);
+    for (const [key, open] of openModel) {
+      if (open.scope.key === scope.key) {
+        closeOpenSpan(openModel, key, endTs, endIndex, tone, detail);
+      }
+    }
     for (const [toolId, open] of openTool) {
       if (open.scope.key === scope.key) {
         closeOpenSpan(openTool, toolId, endTs, endIndex, tone, detail);
@@ -430,17 +435,18 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
         if (scope.role === "parent") turnFor(scope, timestamp).preview = preview;
         break;
       }
-      case "model_interaction_started":
+      case "model_interaction_started": {
+        const key = modelKey(scope, modelInteractionIdOf(frame.data));
         closeOpenSpan(
           openModel,
-          modelKey(scope),
+          key,
           timestamp,
           index,
           "error",
           "Model span restarted before completion."
         );
         idleGaps.open(timestamp);
-        openModel.set(modelKey(scope), {
+        openModel.set(key, {
           scope,
           turnNumber,
           kind: "model",
@@ -449,8 +455,10 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
           startIndex: index
         });
         break;
+      }
       case "model_interaction_ended": {
-        closeOpenSpan(openModel, modelKey(scope), timestamp, index, "done");
+        const key = modelKey(scope, modelInteractionIdOf(frame.data));
+        closeOpenSpan(openModel, key, timestamp, index, "done");
         break;
       }
       case "tool_start": {

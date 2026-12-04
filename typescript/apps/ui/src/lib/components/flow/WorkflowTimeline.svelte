@@ -1431,6 +1431,7 @@
   .row-name {
     flex: 1;
     min-width: 0;
+    text-align: -webkit-match-parent;
     text-align: match-parent;
   }
 

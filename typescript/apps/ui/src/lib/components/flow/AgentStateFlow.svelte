@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { Funnel, Map as MapIcon, Minus, X } from "@lucide/svelte";
+  import { Funnel, ListFilter, Map as MapIcon, Minus, X } from "@lucide/svelte";
   import {
     Background,
     BackgroundVariant,
@@ -29,9 +29,17 @@
   import { readOperatorPrefs, writeOperatorPrefs } from "$lib/state/agentRunStorage";
   import { keepUnchanged, lerpNodes, nodesMovedInPlace } from "$lib/state/nodeTween";
   import AgentLaneNode from "./AgentLaneNode.svelte";
-  import AgentStateNode, { kindFromState, setNodeLogViewer, setNodeOpener } from "./AgentStateNode.svelte";
-  import AgentWorkflowNode from "./AgentWorkflowNode.svelte";
+  import AgentStateNode, {
+    kindFromState,
+    setFoldDriller,
+    setNameFilterToggler,
+    setNodeLogViewer,
+    setNodeOpener
+  } from "./AgentStateNode.svelte";
+  import { placeMenu } from "$lib/components/primitives/placeMenu";
+  import AgentWorkflowNode, { setWorkflowDriller } from "./AgentWorkflowNode.svelte";
   import AutoFitView from "./AutoFitView.svelte";
+  import FitGraphButton from "./FitGraphButton.svelte";
   import StateFlowEmpty from "./StateFlowEmpty.svelte";
 
   /* Asked per rearrangement rather than cached, so the setting takes effect
@@ -65,6 +73,18 @@
     agentLabel?: string;
     /** Names of the handlers the agent declares, which the empty state lists. */
     accepts?: string[];
+    /** Ancestor chain when drilled into a subagent; empty at root. */
+    breadcrumbs?: Array<{ workflowId: string; label: string }>;
+    /** Switch the flow canvas scope to a subagent workflow, or null for root. */
+    onScopeChange?: (workflowId: string | null) => void;
+    /** Toggle a child subagent's inline expanded/collapsed state. */
+    onToggleSubagentExpanded?: (workflowId: string, expanded: boolean) => void;
+    /** Model and tool names hidden from the canvas; the filter menu and card legends toggle them. */
+    hiddenNames?: readonly string[];
+    onToggleHiddenName?: (name: string) => void;
+    onShowAllNames?: () => void;
+    /** Open a folded card's calls as the canvas (a fold path), or [] to go back to the agent. */
+    onFoldPathChange?: (path: readonly string[]) => void;
   }
 
   let {
@@ -76,8 +96,48 @@
     onViewInLogs,
     runHasTurns = true,
     agentLabel = "",
-    accepts = []
+    accepts = [],
+    breadcrumbs = [],
+    onScopeChange,
+    onToggleSubagentExpanded,
+    hiddenNames = [],
+    onToggleHiddenName,
+    onShowAllNames,
+    onFoldPathChange
   }: Props = $props();
+  const uid = $props.id();
+  /* One trail from the root agent to where the canvas stands: subagents, then any folded card
+     drilled into (its calls, a run, a batch). A fold opened on the root agent starts at its name. */
+  const crumbs = $derived.by(() => {
+    const foldTrail = graph.foldTrail ?? [];
+    const agentCrumbs = breadcrumbs.length
+      ? breadcrumbs.map((crumb, index) => ({
+          key: crumb.workflowId,
+          label: crumb.label,
+          select: () => onScopeChange?.(index === 0 ? null : crumb.workflowId)
+        }))
+      : foldTrail.length
+        ? [{ key: "agent", label: agentLabel || "Agent", select: () => onFoldPathChange?.([]) }]
+        : [];
+    return [
+      ...agentCrumbs,
+      ...foldTrail.map((crumb) => ({ key: crumb.path.join("/"), label: crumb.label, select: () => onFoldPathChange?.(crumb.path) }))
+    ];
+  });
+
+  /* Escape climbs one level of a drilled-in fold, as the breadcrumb before the last would. */
+  function climbFold(event: KeyboardEvent): void {
+    const foldTrail = graph.foldTrail ?? [];
+    if (event.key !== "Escape" || foldTrail.length === 0 || event.defaultPrevented) return;
+    if ((event.target as Element | null)?.closest("dialog, [popover], input, textarea")) return;
+    event.preventDefault();
+    onFoldPathChange?.(foldTrail.at(-2)?.path ?? []);
+  }
+  const nameGroups = $derived(
+    (["model", "tool"] as const)
+      .map((kind) => ({ kind, names: graph.callNames.filter((entry) => entry.kind === kind) }))
+      .filter((group) => group.names.length > 0)
+  );
   let nodes = $state.raw<Node<AgentNodeData>[]>([]);
   let edges = $state.raw<Edge[]>([]);
   let settled = $state(false);
@@ -93,6 +153,7 @@
   /* Long enough to be followed across the pane, short enough that a reader
      toggling the view twice is not waiting on the first one. */
   const tweenMs = 260;
+  /* Manual zoom can still pull out for an overview of a huge filter-off graph. */
   const minZoom = 0.04;
   const maxZoom = 2.5;
   /* Auto-fit frames the graph but never magnifies it. A fit that runs while the
@@ -100,8 +161,13 @@
      the pane with it lands at maxZoom — so every page load opened at 2.5x and then
      swept back out to the real framing. Capping the fit at 1:1 means that early
      framing is somewhere the graph can sit, not a place to escape from. Manual
-     zoom is unaffected and still reaches maxZoom. */
-  const fitViewOptions = { padding: 0.16, minZoom, maxZoom: 1 };
+     zoom is unaffected and still reaches maxZoom.
+     The fit floor stays above the canvas minZoom: wrapping hundreds of settled tools
+     into a tall grid and then fitting to 0.04× made every card a hairline again.
+     Padding is a share of the pane's shorter side, on every edge: 0.16 left a graph a third
+     of a wide pane short, one zoom step (1.2×) shy of filling it. */
+  const fitMinZoom = 0.28;
+  const fitViewOptions = { padding: 0.06, minZoom: fitMinZoom, maxZoom: 1 };
   const nodeTypes: NodeTypes = {
     agentState: AgentStateNode,
     agentWorkflow: AgentWorkflowNode,
@@ -225,10 +291,47 @@
       : [{ label: "Node", text: JSON.stringify(data, null, 2), kind: "json" }];
   }
 
+  const currentScopeWorkflowId = $derived(
+    breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 1]!.workflowId : null
+  );
+
   function handleNodeClick(node: Node<AgentNodeData>): void {
+    const workflowId = typeof node.data.workflowId === "string" ? node.data.workflowId : null;
+    const isCompactSubagent =
+      node.type === "agentWorkflow" &&
+      node.data.runtimeRole === "subagent" &&
+      workflowId != null &&
+      workflowId.length > 0 &&
+      workflowId !== currentScopeWorkflowId &&
+      typeof node.data.boundaryHeight === "number" &&
+      typeof node.data.headerHeight === "number" &&
+      node.data.boundaryHeight <= node.data.headerHeight + 2;
+    if (isCompactSubagent && workflowId && onScopeChange) {
+      inspectedNode = null;
+      onScopeChange(workflowId);
+      return;
+    }
     inspectedNode = node;
     onNodeSelect?.(node.id);
   }
+
+  setWorkflowDriller({
+    drill: (workflowId) => {
+      inspectedNode = null;
+      onScopeChange?.(workflowId);
+    },
+    toggleExpand: (workflowId, expanded) => {
+      onToggleSubagentExpanded?.(workflowId, expanded);
+    },
+    currentScope: () => currentScopeWorkflowId
+  });
+
+  setNameFilterToggler((name) => onToggleHiddenName?.(name));
+
+  setFoldDriller((path) => {
+    inspectedNode = null;
+    onFoldPathChange?.(path);
+  });
 
   setNodeOpener((nodeId) => {
     const node = nodes.find((item) => item.id === nodeId);
@@ -275,7 +378,8 @@
 {#if !runHasTurns}
   <StateFlowEmpty {agentLabel} {accepts} />
 {:else}
-<div class="flow-wrap" class:settled bind:this={flowWrapElement}>
+<!-- svelte-ignore a11y_no_static_element_interactions: Escape is a shortcut for the breadcrumb, which stays the control -->
+<div class="flow-wrap" class:settled bind:this={flowWrapElement} onkeydown={climbFold}>
   <!-- A plain wheel belongs to the rail, so a sideways scroll over the graph still
        moves between panes. Pinch (ctrl+wheel), the corner buttons and dragging
        still zoom and pan the canvas, as on the timeline. -->
@@ -305,12 +409,33 @@
       hold={tweening}
       onSettled={() => (settled = true)}
     />
+    {#if crumbs.length > 1}
+      <Panel position="top-left" class="breadcrumb-panel">
+        <nav class="flow-breadcrumbs" aria-label="Agent flow scope">
+          {#each crumbs as crumb, index (crumb.key)}
+            {#if index > 0}
+              <span class="crumb-sep" aria-hidden="true">/</span>
+            {/if}
+            {#if index === crumbs.length - 1}
+              <span class="crumb-current" aria-current="location" data-tip={crumb.label} data-tip-below>{crumb.label}</span>
+            {:else}
+              <button type="button" class="crumb-button" data-tip={crumb.label} data-tip-below onclick={crumb.select}>
+                {crumb.label}
+              </button>
+            {/if}
+          {/each}
+        </nav>
+      </Panel>
+    {/if}
     <!-- No lock button: nothing on this canvas is draggable, so it only ever
          toggled selection on a pane whose single click opens an inspector.
          The tool switch takes its place rather than sitting in a bar of its own,
          because "show me less of this graph" and "show me this graph smaller"
          are the same question and belong in the same corner. -->
-    <Controls {fitViewOptions} showLock={false}>
+    <!-- showFitView off: xyflow's fit centers a tall filter-off stack into a hairline.
+         FitGraphButton uses the same width-fit / top-pin framing as AutoFitView. -->
+    <Controls {fitViewOptions} showLock={false} showFitView={false}>
+      <FitGraphButton graphNodes={graph.nodes} {fitViewOptions} />
       <ControlButton
         class="graph-focus-toggle"
         aria-label="Hide finished tool calls"
@@ -321,7 +446,41 @@
              size/layout glyph (it sits under zoom and fit). -->
         <Funnel size={14} />
       </ControlButton>
+      {#if graph.callNames.length > 1}
+        <ControlButton
+          id={`${uid}-names-button`}
+          class="graph-names-toggle"
+          aria-label={hiddenNames.length ? `Filter models and tools: ${hiddenNames.length} hidden` : "Filter models and tools"}
+          aria-pressed={hiddenNames.length > 0}
+          popovertarget={`${uid}-names`}
+        >
+          <ListFilter size={14} />
+        </ControlButton>
+      {/if}
     </Controls>
+    <!-- The app's checklist filter (DataTable, SessionControls): one group per kind, counted. -->
+    <div
+      id={`${uid}-names`}
+      class="table-menu"
+      popover="auto"
+      ontoggle={(event) => placeMenu(event, document.getElementById(`${uid}-names-button`))}
+    >
+      {#each nameGroups as group (group.kind)}
+        <div class="menu-group" role="group" aria-labelledby={`${uid}-names-${group.kind}`}>
+          <span class="kicker menu-heading" id={`${uid}-names-${group.kind}`}>{group.kind === "model" ? "Models" : "Tools"}</span>
+          {#each group.names as entry (entry.name)}
+            <label class="menu-check">
+              <input type="checkbox" checked={!hiddenNames.includes(entry.name)} onchange={() => onToggleHiddenName?.(entry.name)} />
+              <span dir="auto">{entry.name}</span>
+              <span class="kicker menu-count">{entry.count.toLocaleString()}</span>
+            </label>
+          {/each}
+        </div>
+      {/each}
+      {#if hiddenNames.length}
+        <button type="button" class="menu-clear" onclick={() => onShowAllNames?.()}>Show all</button>
+      {/if}
+    </div>
     {#if showMinimap}
       <MiniMap
         pannable
@@ -595,6 +754,10 @@
     outline-offset: 2px;
   }
 
+  .flow-wrap :global(.svelte-flow__node) {
+    transition: filter var(--duration-fast) var(--ease-out);
+  }
+
   /* One color per kind of flow, read by both the stroke and its arrowhead
      (flowProjection passes the variable as xyflow's marker color) so the two
      cannot drift: control into the agent in the accent, the reply out in
@@ -621,17 +784,24 @@
   :global(.edge-approval .svelte-flow__edge-path) { stroke: var(--edge-approval); }
   :global(.edge-output .svelte-flow__edge-path) { stroke: var(--edge-output); }
   :global(.edge-steer .svelte-flow__edge-path) { stroke: var(--edge-steer); stroke-dasharray: 5 4; }
+  :global(.edge-steer.edge-settled .svelte-flow__edge-path) { opacity: 0.55; }
 
-  /* The turn's own path, and its last leg into Output: full weight with round caps,
-     and, while it keeps its kind's color, a soft glow of that hue. An edge recolored
-     for its state (waiting, failed, unreached) carries the color inline and no glow,
-     so a red line never wears a blue halo. */
-  .flow-wrap :global(:is(.edge-main, .edge-output) .svelte-flow__edge-path) {
+  /* Live turn paths and the final leg into Output keep full weight and a soft glow.
+     Settled internal edges slim down and drop the glow so the cards read as foreground
+     and completed wires recede into structure. */
+  .flow-wrap :global(.edge-main .svelte-flow__edge-path) {
+    stroke: color-mix(in srgb, var(--edge-main) 58%, var(--border-strong));
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+
+  .flow-wrap :global(:is(.edge-main.animated, .edge-output) .svelte-flow__edge-path) {
     stroke-width: 3;
     stroke-linecap: round;
   }
 
-  .flow-wrap :global(.edge-main .svelte-flow__edge-path:not([style*="stroke:"])) {
+  .flow-wrap :global(.edge-main.animated .svelte-flow__edge-path:not([style*="stroke:"])) {
+    stroke: var(--edge-main);
     filter: drop-shadow(0 0 3px color-mix(in srgb, var(--edge-main) 55%, transparent));
   }
 
@@ -642,6 +812,7 @@
   /* xyflow's selected rule would grey the path; selection brightens it in its own hue. */
   .flow-wrap :global(.svelte-flow__edge.edge-main:is(.selected, :focus-visible) .svelte-flow__edge-path) {
     stroke: color-mix(in srgb, var(--edge-main) 62%, var(--text-1));
+    stroke-width: 2.4;
   }
 
   .flow-wrap :global(.svelte-flow__edge.edge-output:is(.selected, :focus-visible) .svelte-flow__edge-path) {
@@ -691,7 +862,8 @@
   }
 
   /* IconButton's pressed recipe; out-specifies xyflow's :hover. */
-  :global(.svelte-flow__controls-button.graph-focus-toggle[aria-pressed="true"]) {
+  :global(.svelte-flow__controls-button.graph-focus-toggle[aria-pressed="true"]),
+  :global(.svelte-flow__controls-button.graph-names-toggle[aria-pressed="true"]) {
     color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: color-mix(in srgb, var(--accent) 13%, var(--surface-2));
@@ -754,5 +926,72 @@
 
   :global(.svelte-flow__minimap-node.mm-done) {
     clip-path: inset(12% round 1px);
+  }
+
+  /* Spans the pane so the trail is sized by the canvas, not the window; only the trail takes clicks. */
+  :global(.breadcrumb-panel) {
+    right: 0;
+    margin: 12px 12px 0 12px;
+    pointer-events: none;
+  }
+
+  .flow-breadcrumbs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface-1);
+    font-size: var(--font-sm);
+    line-height: 1.3;
+    pointer-events: auto;
+  }
+
+  /* Ancestors give way before the current level, which is where the reader is. */
+  .crumb-button,
+  .crumb-current {
+    min-width: 4ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .crumb-current {
+    flex-shrink: 0.25;
+  }
+
+  .crumb-button {
+    padding: 2px 6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .crumb-button:hover {
+    background: var(--surface-2);
+    color: var(--text-1);
+  }
+
+  .crumb-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .crumb-sep {
+    color: var(--text-3);
+    user-select: none;
+  }
+
+  .crumb-current {
+    padding: 2px 6px;
+    color: var(--text-1);
+    font-weight: 600;
+    white-space: nowrap;
   }
 </style>

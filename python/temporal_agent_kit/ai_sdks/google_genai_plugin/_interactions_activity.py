@@ -20,27 +20,35 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, TypeAlias
 
 from google.genai import Client as GeminiClient
 from google.genai._interactions import AsyncStream
 from google.genai._interactions.resources import AsyncInteractionsResource
 from google.genai._interactions.types import (
+    CodeExecutionCallStep,
+    CodeExecutionResultStep,
     FileSearchCallStep,
     FileSearchResultStep,
     FunctionCallStep,
+    GoogleMapsCallStep,
+    GoogleMapsResultStep,
+    GoogleSearchCallStep,
+    GoogleSearchResultStep,
     InteractionCompletedEvent,
     InteractionSSEEvent,
+    MCPServerToolCallStep,
+    MCPServerToolResultStep,
     StepDelta,
     StepStart,
     StepStop,
+    URLContextCallStep,
+    URLContextResultStep,
 )
 from google.genai._interactions.types.usage import Usage
 from google.genai._interactions.types.step_delta import (
     DeltaArgumentsDelta,
-    DeltaFileSearchCall,
-    DeltaFileSearchResult,
     DeltaText,
     DeltaTextAnnotationDelta,
     DeltaThoughtSummary,
@@ -184,6 +192,25 @@ def _to_token_usage(usage: Usage | None) -> TokenUsage | None:
     )
 
 
+_BuiltInToolCallStep: TypeAlias = (
+    CodeExecutionCallStep
+    | URLContextCallStep
+    | GoogleSearchCallStep
+    | FileSearchCallStep
+    | GoogleMapsCallStep
+    | MCPServerToolCallStep
+)
+
+_BuiltInToolResultStep: TypeAlias = (
+    CodeExecutionResultStep
+    | URLContextResultStep
+    | GoogleSearchResultStep
+    | FileSearchResultStep
+    | GoogleMapsResultStep
+    | MCPServerToolResultStep
+)
+
+
 @dataclass(frozen=True)
 class _PendingToolStart:
     """A built-in tool's call step, recorded at its step.start and awaiting that
@@ -204,6 +231,7 @@ class _PendingToolEnd:
 
     tool_id: str
     tool_name: str
+    tool_output: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -243,13 +271,14 @@ class _StreamEventPublisher:
         executing. The workflow's ``run_tool`` still owns the EXECUTION lifecycle
         (``tool_start`` / ``tool_end`` / ``tool_error``) for these calls; we do NOT
         publish those here.
-      * ``tool_start`` — published ONCE for each BUILT-IN (server-side) tool, when
-        its ``*CallStep`` *stops*. Built-in tools run inside Gemini's backend with no
-        request/dispatch gap the harness controls, so there is no separate
-        ``tool_requested`` for them — the call IS the execution. Deferring to the
-        stop lets a call whose arguments stream over ``DeltaArgumentsDelta`` be
-        consolidated. (file_search takes no args, so its tool_start carries an empty
-        input.)
+      * ``tool_requested`` then ``tool_start`` — published ONCE each for every
+        BUILT-IN (server-side) tool, when its ``*CallStep`` *stops*. Built-in tools
+        run inside Gemini's backend with no request/dispatch gap the harness
+        controls, so there is no approval between the two — the call IS the
+        execution. ``tool_requested`` still ties the call to the model interaction
+        that asked for it, as it does for custom tools. Deferring to the stop lets
+        a call whose arguments stream over ``DeltaArgumentsDelta`` be consolidated.
+        (file_search takes no args, so its events carry an empty input.)
       * ``tool_end`` — published ONCE for each BUILT-IN tool, when its ``*ResultStep``
         *stops*, carrying the final payload. A built-in tool whose result Google
         happens to transmit as deltas (e.g. code_execution) is still a SINGLE logical
@@ -315,9 +344,9 @@ class _StreamEventPublisher:
     def _on_step_start(self, event: StepStart) -> None:
         """A step is opening (``event.step`` is the ``Step`` sub-union).
 
-        Built-in tool call/result steps are recorded here and published on their
-        respective ``step.stop`` (see ``_on_step_stop``); to add another built-in
-        tool, record its call step and result step alongside file_search's.
+        Built-in tool call/result steps (any ``*_call`` / ``*_result`` step other than a
+        function's) are recorded here and published on their respective ``step.stop``
+        (see ``_on_step_stop``).
 
         Custom function calls (``FunctionCallStep``) are recorded here too, but only
         to publish a ``tool_requested`` on their ``step.stop`` — the model's request,
@@ -328,22 +357,27 @@ class _StreamEventPublisher:
         run_tool, not the model stream).
         """
         match event.step:
-            case FileSearchCallStep() as call:
-                # file_search exposes no arguments; another built-in tool would
-                # capture them here (and/or accumulate DeltaArgumentsDelta) so the
-                # deferred tool_start carries the full args.
-                self._pending_tool_starts[event.index] = _PendingToolStart(
-                    tool_id=call.id, tool_name="file_search", tool_input={}
-                )
-            case FileSearchResultStep() as result:
-                self._pending_tool_ends[event.index] = _PendingToolEnd(
-                    tool_id=result.call_id, tool_name="file_search"
-                )
             case FunctionCallStep() as call:
                 # The model is streaming out a custom function-call request. Record
                 # it; its full args may still arrive as DeltaArgumentsDelta, so we
                 # publish the consolidated tool_requested on this step's stop.
                 self._pending_tool_requests[event.index] = call
+            case step if isinstance(step, _BuiltInToolCallStep):
+                arguments = getattr(step, "arguments", None)
+                self._pending_tool_starts[event.index] = _PendingToolStart(
+                    tool_id=getattr(step, "id"),
+                    tool_name=step.type.removesuffix("_call"),
+                    tool_input=(
+                        arguments.model_dump(mode="json", exclude_none=True)
+                        if arguments is not None
+                        else {}
+                    ),
+                )
+            case step if isinstance(step, _BuiltInToolResultStep):
+                self._pending_tool_ends[event.index] = _PendingToolEnd(
+                    tool_id=getattr(step, "call_id"),
+                    tool_name=step.type.removesuffix("_result"),
+                )
 
             # Other step kinds — FunctionResultStep (see docstring) and content
             # steps like ModelOutputStep/ThoughtStep (content arrives on
@@ -385,21 +419,24 @@ class _StreamEventPublisher:
                 self._tool_request_arg_buffers[event.index] = (
                     self._tool_request_arg_buffers.get(event.index, "") + args
                 )
-            # file_search's call/result deltas are empty {type, signature}
-            # markers (confirmed via live logs). For future built-in tools:
-            #   * call-arg deltas (DeltaArgumentsDelta) would be accumulated and
-            #     folded into the single tool_start published on the call stop;
-            #   * content-bearing result deltas (e.g. DeltaCodeExecutionResult)
-            #     would be accumulated and folded into the single tool_end payload
-            #     — NOT streamed as tool_progress_delta. Google chunking one logical
-            #     output into deltas is a transport detail, not the genuine
-            #     multi-step progress that tool_progress_delta is for.
-            # Nothing to collect for file_search, so skip.
-            case DeltaFileSearchCall() | DeltaFileSearchResult():
-                pass
+            case delta if event.index in self._pending_tool_starts:
+                arguments = getattr(delta, "arguments", None)
+                if arguments is not None:
+                    self._pending_tool_starts[event.index] = replace(
+                        self._pending_tool_starts[event.index],
+                        tool_input=arguments.model_dump(mode="json", exclude_none=True),
+                    )
+            case delta if event.index in self._pending_tool_ends:
+                output = {
+                    key: value
+                    for key, value in delta.model_dump(mode="json", exclude_none=True).items()
+                    if key not in ("type", "signature")
+                }
+                if output:
+                    self._pending_tool_ends[event.index] = replace(
+                        self._pending_tool_ends[event.index], tool_output=output
+                    )
 
-            # Other delta kinds (DeltaImage, DeltaCodeExecutionCall, …) belong to
-            # tools/modalities this agent doesn't use. Skip.
             case _:
                 pass
 
@@ -407,13 +444,22 @@ class _StreamEventPublisher:
         """A step is complete. ``StepStop`` carries only ``index``.
 
         Publish the consolidated ``tool_requested`` (if a custom function-call step
-        closed), ``tool_start`` (if a built-in call step closed) or ``tool_end`` (if
-        a built-in result step closed). An index belongs to exactly one step, so it
-        matches at most one pending map. Any other stop closes a step we don't
-        bracket (text/thought/function-result steps) and is ignored.
+        closed), ``tool_requested`` then ``tool_start`` (if a built-in call step
+        closed) or ``tool_end`` (if a built-in result step closed). An index belongs
+        to exactly one step, so it matches at most one pending map. Any other stop
+        closes a step we don't bracket (text/thought/function-result steps) and is
+        ignored.
         """
         start = self._pending_tool_starts.pop(event.index, None)
         if start is not None:
+            self._publisher.publish(
+                ToolRequested(
+                    model_interaction_id=self._model_interaction_id,
+                    tool_id=start.tool_id,
+                    tool_name=start.tool_name,
+                    tool_input=start.tool_input,
+                )
+            )
             self._publisher.publish(
                 ToolStartEvent(
                     tool_id=start.tool_id,
@@ -425,7 +471,9 @@ class _StreamEventPublisher:
         end = self._pending_tool_ends.pop(event.index, None)
         if end is not None:
             self._publisher.publish(
-                ToolEndEvent(tool_id=end.tool_id, tool_name=end.tool_name)
+                ToolEndEvent(
+                    tool_id=end.tool_id, tool_name=end.tool_name, tool_output=end.tool_output
+                )
             )
             return
         call = self._pending_tool_requests.pop(event.index, None)

@@ -9,7 +9,21 @@ js_library(
     deps = [
         ":jsonReplyScenarios",
         ":scaleScenarios",
+        ":skillSyncScenario",
     ],
+)
+
+js_library(
+    name = "parseSseTranscript",
+    srcs = ["parseSseTranscript.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "skillSyncScenario",
+    srcs = ["skillSyncScenario.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [":scenarios"],
 )
 
 js_library(
@@ -43,4 +57,10 @@ vitest_test(
         ":catalog",
         ":scaleScenarios",
     ],
+)
+
+vitest_test(
+    name = "parseSseTranscript_test",
+    src = "parseSseTranscript.test.mjs",
+    deps = [":parseSseTranscript"],
 )

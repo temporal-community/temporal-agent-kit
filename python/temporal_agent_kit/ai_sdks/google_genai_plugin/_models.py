@@ -50,10 +50,10 @@ class _GeminiApiRequest(BaseModel):
 
     ``stream_context`` is populated by the workflow only for streamed
     requests where the caller wired an ``AgentWorkflowRunner`` into
-    ``google_genai_client``. When set, the streaming activity
-    republishes each chunk's text content as a ``reply_delta`` event on
-    the workflow's ``WorkflowStream`` so the UI sees fine-grained text
-    deltas as Gemini emits them. ``None`` (the default) leaves the
+    ``google_genai_client``. When set, the streaming activity publishes
+    the call as a model interaction on the workflow's ``WorkflowStream``,
+    with a ``reply_delta`` event for each chunk's text, so the UI sees
+    fine-grained text deltas as Gemini emits them. ``None`` (the default) leaves the
     legacy non-streamed-to-stream behavior intact. The carrier is
     opaque from this module's perspective — it just rides along to the
     activity, which hands it back to the harness's publisher helper.

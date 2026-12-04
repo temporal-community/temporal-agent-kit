@@ -58,10 +58,63 @@ describe("first paint motion", () => {
     assert.deepEqual(viewport, { x: 0, y: 50, zoom: 1 });
   });
 
+  /* Fit used to leave a third of a wide pane empty, one zoom step short of the graph. */
+  it("fills the pane with the graph, short of one zoom step", () => {
+    const padding = Number(flow.match(/const fitViewOptions = \{ padding: ([\d.]+)/)?.[1]);
+    const nodes = [{ id: "runtime", position: { x: 0, y: 0 }, width: 1400, height: 600, data: {} }];
+    const { zoom } = knownFitViewport(nodes, 1200, 1100, { padding, minZoom: 0.28, maxZoom: 1 });
+    assert.ok((1400 * zoom * 1.2) / 1200 > 1, `one more zoom step would overflow the pane (zoom ${zoom})`);
+  });
+
   it("caps the fit at 1:1 and waits for a pane with a size", () => {
     const nodes = [{ id: "a", position: { x: 0, y: 0 }, width: 230, height: 130, data: {} }];
     assert.equal(knownFitViewport(nodes, 1000, 500, { padding: 0.16, minZoom: 0.04, maxZoom: 1 })?.zoom, 1);
     assert.equal(knownFitViewport(nodes, 0, 500, { padding: 0.16 }), null);
     assert.equal(knownFitViewport([], 1000, 500, { padding: 0.16 }), null);
+  });
+
+  /* A tall filter-off tool grid used to shrink to a hairline so the whole stack fit on screen. */
+  it("frames a tall stack to width and pins to the top, not to a height-fit hairline", () => {
+    const nodes = Array.from({ length: 120 }, (_, i) => ({
+      id: `n${i}`,
+      position: { x: (i % 3) * 280, y: Math.floor(i / 3) * 180 },
+      width: 230,
+      height: 130,
+      data: {}
+    }));
+    const viewport = knownFitViewport(nodes, 800, 600, { padding: 0.1, minZoom: 0.28, maxZoom: 1 });
+    assert.ok(viewport);
+    const pad = Math.min(800, 600) * 0.1;
+    const boundsW = 2 * 280 + 230;
+    const zoomForWidth = (800 - 2 * pad) / boundsW;
+    assert.ok(
+      Math.abs(viewport.zoom - Math.min(1, zoomForWidth)) < 1e-6,
+      `expected width fit (~${zoomForWidth}), got zoom=${viewport.zoom}`
+    );
+    assert.ok(viewport.zoom > 0.28, "must stay above the hairline floor when width allows");
+    const top = Math.min(...nodes.map((node) => node.position.y));
+    assert.ok(
+      Math.abs(viewport.y - (-top * viewport.zoom + pad)) < 1,
+      `expected top pin, got y=${viewport.y}`
+    );
+  });
+
+  it("still uses the fit floor when even the width fit would go below it", () => {
+    const nodes = Array.from({ length: 40 }, (_, i) => ({
+      id: `n${i}`,
+      position: { x: (i % 3) * 280, y: Math.floor(i / 3) * 180 },
+      width: 230,
+      height: 130,
+      data: {}
+    }));
+    const viewport = knownFitViewport(nodes, 200, 600, { padding: 0.1, minZoom: 0.28, maxZoom: 1 });
+    assert.ok(viewport);
+    assert.equal(viewport.zoom, 0.28);
+    const top = Math.min(...nodes.map((node) => node.position.y));
+    const pad = Math.min(200, 600) * 0.1;
+    assert.ok(
+      Math.abs(viewport.y - (-top * viewport.zoom + pad)) < 1,
+      `expected top pin at the floor, got y=${viewport.y}`
+    );
   });
 });

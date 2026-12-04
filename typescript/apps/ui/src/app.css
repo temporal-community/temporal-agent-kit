@@ -860,6 +860,8 @@ pre[data-language]::before,
   inset: auto;
   margin: 0;
   min-width: 180px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: var(--gap-xs);
   border: 0;
   background: var(--surface-3);
@@ -921,6 +923,10 @@ pre[data-language]::before,
 }
 
 .menu-clear {
+  position: sticky;
+  bottom: calc(-1 * var(--gap-xs));
+  flex-shrink: 0;
+  background: var(--surface-3) !important;
   border-top: 1px solid var(--border) !important;
   color: var(--accent-soft) !important;
 }

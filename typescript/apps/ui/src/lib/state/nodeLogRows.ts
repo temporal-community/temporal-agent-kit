@@ -50,6 +50,14 @@ function matcherFor(localId: string): ((row: ReplayLogRow) => boolean) | null {
   if (localId === "tool-container" || localId === "subagent") {
     return (row) => SUBAGENT_EVENTS.has(row.event);
   }
+  if (localId.startsWith("mi:")) {
+    const interactionId = localId.slice("mi:".length);
+    return (row) => row.modelInteractionId === interactionId && MODEL_EVENTS.has(row.event);
+  }
+  if (localId.startsWith("mi-reasoning:")) {
+    const interactionId = localId.slice("mi-reasoning:".length);
+    return (row) => row.modelInteractionId === interactionId && REASONING_EVENTS.has(row.event);
+  }
   if (localId.startsWith("tool:")) {
     const toolId = localId.slice("tool:".length);
     return (row) => row.toolId === toolId;

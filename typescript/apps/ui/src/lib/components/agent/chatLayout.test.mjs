@@ -58,6 +58,11 @@ describe("the chat pane stays inside its pane", () => {
     assert.match(strip, /z-index: 2;/);
     assert.match(rule(chat, ".agent-chat"), /background: var\(--surface-0\);/);
     assert.match(rule(chat, ".message-list"), /isolation: isolate;/);
+    /* It lay over the first message: the list's top padding now clears its known height. */
+    assert.match(strip, /height: var\(--replay-strip-height\);/);
+    assert.match(rule(chat, ".chat-shell"), /--replay-strip-height: calc\(var\(--control-height-xs\) \+ 2 \* var\(--gap-xs\) \+ 1px\);/);
+    assert.match(rule(chat, ".chat-shell.replaying"), /--strip-clear: var\(--replay-strip-height\);/);
+    assert.match(chat, /class=\{\["chat-shell", !live && "replaying"\]\}/);
   });
 
   /* One line at every width, so a collapsed step keeps one height: the note gives way first,
@@ -113,8 +118,8 @@ describe("the chat pane stays inside its pane", () => {
     assert.match(rule(chat, ".agent-chat"), /--chat-inset: clamp\(18px, 5vw, 72px\);/);
     assert.match(rule(chat, ".agent-chat.embedded"), /--chat-inset: var\(--pane-inset\);/, "a pane's chat is inset like every other pane");
     assert.match(rule(chat, ".agent-chat.embedded .composer-wrap"), /margin: 0 var\(--chat-inset\) 12px;/);
-    assert.match(rule(chat, ".message-list"), /padding: 22px var\(--chat-inset\);/);
-    assert.match(rule(chat, ".agent-chat.embedded .message-list"), /padding-top: 14px;/);
+    assert.match(rule(chat, ".message-list"), /padding: calc\(22px \+ var\(--strip-clear, 0px\)\) var\(--chat-inset\);/);
+    assert.match(rule(chat, ".agent-chat.embedded .message-list"), /padding-top: calc\(14px \+ var\(--strip-clear, 0px\)\);/);
     assert.doesNotMatch(rule(chat, ".agent-chat.embedded .message-list"), /padding: /, "a shorthand here puts the track back inside the end inset");
     assert.match(rule(chat, ".pending-stack"), /inset: auto var\(--chat-inset\) 0;/, "edge to edge with the messages above");
     assert.doesNotMatch(chat, /padding-inline: 16px;/, "no second inset for the list alone");
@@ -200,7 +205,7 @@ describe("the chat pane stays inside its pane", () => {
     assert.match(rule(chat, ".activity-summary.disclosure:hover"), /color: var\(--text-2\);/, "hovered: normal");
 
     assert.match(rule(chat, ".reply-error"), /color: var\(--error\);/, "an error keeps its tone");
-    assert.match(chat, /\.trace-row:is\(\.glyph-error, \.glyph-approval\) > \.trace-line :is\(strong, \.trace-note\)\) \{\s*color: var\(--text-1\);/);
+    assert.match(chat, /\.trace-row:is\(\.glyph-error, \.glyph-rejected, \.glyph-approval, \.glyph-callback, \.glyph-autoreview\) > \.trace-line :is\(strong, \.trace-note\)\) \{\s*color: var\(--text-1\);/);
   });
 
   /* A 434px pane spent a fifth of a long reply's height on 11px block gaps, 7px list gaps, a

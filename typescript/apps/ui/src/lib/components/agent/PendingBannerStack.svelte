@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, MessageCircleQuestion } from "@lucide/svelte";
+  import { ChevronDown } from "@lucide/svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import { quintOut } from "svelte/easing";
   import { prefersReducedMotion } from "svelte/motion";
@@ -208,7 +208,7 @@
           onclick={() => (open = !open)}
         >
           {#snippet lead()}
-            {#if deciding}<StateGlyph kind="approval" size={12} />{:else}<MessageCircleQuestion size={12} />{/if}
+            <StateGlyph kind={deciding ? "approval" : "callback"} size={12} />
           {/snippet}
           <span dir="auto">{count}</span>
           <span class={["caret", { "is-open": open }]} aria-hidden="true"><ChevronDown size={12} /></span>

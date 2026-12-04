@@ -260,9 +260,7 @@ class AgentKitPlugin(SimplePlugin):
         )
         if AgentExperiment in (config.get("workflows") or ()):
             experiment = _ExperimentActivities(client)
-            activities = _merge_activities(
-                activities, [experiment.submit_input, experiment.observe_turn]
-            )
+            activities = _merge_activities(activities, [experiment.observe_turn])
         if self._has_evaluators:
             registered = {_activity_name(fn): fn for fn in activities}
             for fn in (

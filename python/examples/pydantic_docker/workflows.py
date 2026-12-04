@@ -9,8 +9,8 @@ from temporalio.common import RetryPolicy
 from temporalio.contrib.workflow_streams import WorkflowStream
 
 with workflow.unsafe.imports_passed_through():
-    from examples.agent_experiment.conversion import CSV_AGENT
-    from examples.agent_experiment.sandbox import (
+    from examples.pydantic_docker.conversion import CSV_AGENT
+    from examples.pydantic_docker.sandbox import (
         prepare_csv_workspace,
         retain_csv_workspace,
         workspace_ref,
@@ -27,7 +27,7 @@ with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, Injected
     from temporal_agent_kit.ai_sdks.pydantic_ai import KitDeps
 
-TASK_QUEUE = "agent-experiment"
+TASK_QUEUE = "pydantic-docker"
 TASK = (
     "Read /workspace/sales.csv. Write /workspace/sales.json as a JSON array "
     "with one object per data row, in input order. Each object must have exactly "

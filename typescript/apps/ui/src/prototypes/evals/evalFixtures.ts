@@ -47,8 +47,8 @@ function suiteVerdict(results: Record<string, EvaluatorResult>): string {
 
 const run = (id: string, suite: Suite, session: AgentSession, turn: number, outcome: SuiteOutcome, startedAt: number, tookMs: number): EvalRun =>
   isFailure(outcome)
-    ? { id, suite: suite.name, session, turn, status: "failed", startedAt, tookMs, result: null, failure: outcome.failure }
-    : { id, suite: suite.name, session, turn, status: "completed", startedAt, tookMs, result: suiteResult(session, turn, outcome.results, outcome.verdict) };
+    ? { id, suite: suite.key, session, turn, status: "failed", startedAt, tookMs, result: null, failure: outcome.failure }
+    : { id, suite: suite.key, session, turn, status: "completed", startedAt, tookMs, result: suiteResult(session, turn, outcome.results, outcome.verdict) };
 
 /* ---- Worst case: #334's shape, so verdicts and details are stressed too. ---- */
 
@@ -56,6 +56,7 @@ const LONG_SUITE = "TravelBookingRegressionSuiteWithSubagentHandoffAndApprovalPo
 
 const WORST_SUITES: Suite[] = [
   {
+    key: LONG_SUITE,
     name: LONG_SUITE,
     evaluators: [
       { name: "reply_mentions_every_confirmed_booking_reference_and_seat_number", pass_fail: true },
@@ -74,8 +75,8 @@ const WORST_SUITES: Suite[] = [
       { name: "latency_budget" }
     ]
   },
-  { name: "SmokeEvals", evaluators: [{ name: "replied", pass_fail: true }] },
-  { name: "TravelPlannerEvals", evaluators: [{ name: "itinerary_handoff", pass_fail: true }, { name: "count_failed_tools" }] }
+  { key: "SmokeEvals", name: "SmokeEvals", evaluators: [{ name: "replied", pass_fail: true }] },
+  { key: "TravelPlannerEvals", name: "TravelPlannerEvals", evaluators: [{ name: "itinerary_handoff", pass_fail: true }, { name: "count_failed_tools" }] }
 ];
 
 const seattle = ["What's the weather in Seattle this weekend?", "and the day after?", "Should I pack a raincoat?", "What about shoes?", "ok and if I go to Portland instead"];
@@ -192,6 +193,7 @@ const ONE_SESSION: AgentSession = { workflowId: "agent-session-one", runId: "01a
 /* One real run of the merged example on the "hey what can you do?" session: every value and
    reason below was copied from it. The agent's reply isn't, so it's left blank. */
 const PR_SUITE: Suite = {
+  key: "OpenAIHelloEvals",
   name: "OpenAIHelloEvals",
   evaluators: [{ name: "count_failed_tools" }, { name: "full_context_understanding" }, { name: "reply_is_brief" }, { name: "total_input_tokens" }, { name: "request_type" }]
 };
@@ -215,6 +217,7 @@ const PR_RESULTS: Record<string, EvaluatorResult> = {
 /* #334's version of the same suite: the context judge and the brevity check become pass/fail.
    The brevity check reports the word count as its value and the limit as the verdict. */
 const PR334_SUITE: Suite = {
+  key: "OpenAIHelloEvals",
   name: "OpenAIHelloEvals",
   evaluators: [
     { name: "count_failed_tools" },

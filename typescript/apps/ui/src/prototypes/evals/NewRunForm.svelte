@@ -4,12 +4,12 @@
      `evals.newRun()`, maybe with the suite chosen, and the first field still empty takes focus. */
   import Chip from "$lib/components/primitives/Chip.svelte";
   import Select from "$lib/components/primitives/Select.svelte";
-  import { SESSIONS, SUITES, evals } from "./evalRuns.svelte";
+  import { evals } from "./evalRuns.svelte";
 
   let sessionId = $state("");
   let turn = $state("");
   const suite = $derived(evals.draft.suite);
-  const session = $derived(SESSIONS.find((s) => s.workflowId === sessionId));
+  const session = $derived(evals.sessions.find((s) => s.workflowId === sessionId));
 
   const hint = $derived(
     !suite ? "Pick the suite to run." : !session ? "Pick the session to evaluate." : !turn ? "Pick a completed turn." : `Evaluates turn ${turn}, with the session's events up to it.`
@@ -20,7 +20,10 @@
     queueMicrotask(() => [...form.querySelectorAll("select")].find((field) => !field.value && !field.disabled)?.focus());
   }
 
-  function pickSession(): void {
+  /** A live session's turns load from its status when it is picked; a fixture's are already here. */
+  async function pickSession(): Promise<void> {
+    turn = "";
+    if (session && session.turns.length === 0) await evals.loadTurns(session.workflowId);
     turn = session && session.turns.length === 1 ? "1" : "";
   }
 
@@ -36,13 +39,13 @@
 <div class="new">
   <form onsubmit={run} aria-label="New eval run" {@attach focusFirstEmpty}>
       <span class="kicker">New eval run</span>
-      <Select bind:value={evals.draft.suite} placeholder="Suite" options={SUITES.map((s) => ({ value: s.name, label: s.name }))} aria-label="Suite" />
-      <Select bind:value={sessionId} onchange={pickSession} placeholder="Session" options={SESSIONS.map((s) => ({ value: s.workflowId, label: `${s.title} · ${s.agent}` }))} aria-label="Session" />
+      <Select bind:value={evals.draft.suite} placeholder="Suite" options={evals.suites.map((s) => ({ value: s.key, label: s.name }))} aria-label="Suite" />
+      <Select bind:value={sessionId} onchange={pickSession} placeholder="Session" options={evals.sessions.map((s) => ({ value: s.workflowId, label: s.agent ? `${s.title} · ${s.agent}` : s.title }))} aria-label="Session" />
       <Select
         bind:value={turn}
         placeholder={session ? "Turn" : "Pick a session first"}
         disabled={!session}
-        options={(session?.turns ?? []).map((t) => ({ value: String(t.number), label: `Turn ${t.number} · ${t.request}` }))}
+        options={(session?.turns ?? []).map((t) => ({ value: String(t.number), label: t.request ? `Turn ${t.number} · ${t.request}` : `Turn ${t.number}` }))}
         aria-label="Turn"
       />
       <div class="go">

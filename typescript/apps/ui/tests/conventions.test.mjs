@@ -302,17 +302,18 @@ describe("console conventions", () => {
     );
     const app = source("App.svelte");
     const imports = Object.fromEntries(
-      [...app.matchAll(/import (\w+)(?:,\s*\{[^}]*\})? from "\$lib\/([^"]+)"/g)].map(([, name, path]) => [name, `lib/${path}`])
+      [...app.matchAll(/import (\w+)(?:,\s*\{[^}]*\})? from "(\$lib\/|\.\/)([^"]+)"/g)].map(([, name, root, path]) => [
+        name,
+        root === "./" ? path : `lib/${path}`
+      ])
     );
     const bodies = [...app.matchAll(/pane\.kind === "(\w+)"\}([\s\S]*?)(?=\{:else|\{\/if\})/g)].map(([, kind, body]) => {
       const component = stripComments(body).match(/<([A-Z]\w*)/)?.[1];
       return { kind, file: imports[component] };
     });
-    /* The dev-only `?proto=evals` desk renders these, not App. */
-    const prototypeKinds = new Set(["evalSuites", "evalRuns", "evalScores"]);
     assert.deepEqual(
       bodies.filter(({ file }) => source(file)).map(({ kind }) => kind).sort(),
-      Object.keys(labels).filter((kind) => !prototypeKinds.has(kind)).sort(),
+      Object.keys(labels).sort(),
       "every pane kind should map to a component file"
     );
     const offenders = [];

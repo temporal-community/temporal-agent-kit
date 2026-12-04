@@ -28,6 +28,13 @@
   import OutcomeGlyph from "./OutcomeGlyph.svelte";
   import VerdictChip from "./VerdictChip.svelte";
   import { countsOf, evals, GLYPH_HUE, GLYPHS, glyphFor, rollup, scoreWord } from "./evalRuns.svelte";
+  import type { AgentApi } from "$lib/api/client";
+  import { onMount } from "svelte";
+
+  let { api }: { api?: AgentApi } = $props();
+  onMount(() => {
+    if (api) void evals.connect(api);
+  });
 
   const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
   const took = (ms: number) => (ms < 10_000 ? formatElapsedDuration(ms) : formatDuration(ms / 1000));
@@ -110,12 +117,14 @@
         {:else}
           <StatusChip plain label={run.status === "completed" ? "Completed" : "Failed"} kind={run.status === "completed" ? "complete" : "error"} />
         {/if}
-        <h2><Breakable text={run.suite} /></h2>
+        <h2><Breakable text={evals.suiteName(run.suite)} /></h2>
         <p class="sub">Turn {run.turn} · <span title={age.long}>{age.short === "now" ? "just now" : `${age.short} ago`}</span></p>
       </header>
 
       <!-- What the scores judge, before them: the request on one line, the reply clamped. -->
-      {#if turn}
+      <!-- Only a turn whose text is known: a live session's turns are numbers until its
+           transcript is read. -->
+      {#if turn?.request}
         {@const whole = turnOpen === run.id}
         <!-- Short by default, so the scores stay near the top; a disclosure, as an evaluator row is,
              so the whole turn is a click or Enter away at any zoom, not only a pointer's tip. -->
@@ -177,7 +186,7 @@
     <dl class="pad ids">
       <div><dt class="kicker">Eval run</dt><dd>{run.id}</dd></div>
       <div><dt class="kicker">Session</dt><dd>{run.session.workflowId}</dd></div>
-      <div><dt class="kicker">Session run</dt><dd>{run.session.runId}</dd></div>
+      {#if run.session.runId || run.result}<div><dt class="kicker">Session run</dt><dd>{run.session.runId || run.result?.source.run_id}</dd></div>{/if}
     </dl>
   </div>
 {:else}

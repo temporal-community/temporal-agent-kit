@@ -15,10 +15,18 @@
   import { plural } from "$lib/state/replayLog";
   import { FlaskConical, Plus } from "@lucide/svelte";
   import Breakable from "./Breakable.svelte";
-  import { SUITES, evals, type Suite } from "./evalRuns.svelte";
+  import { evals, type Suite } from "./evalRuns.svelte";
+  import type { AgentApi } from "$lib/api/client";
+  import { onMount } from "svelte";
 
-  let picked = $state(SUITES[0]?.name ?? "");
-  const suite = $derived(SUITES.find((s) => s.name === picked));
+  let { api }: { api?: AgentApi } = $props();
+  onMount(() => {
+    if (api) void evals.connect(api);
+  });
+
+  let chosen = $state<string | null>(null);
+  const picked = $derived(chosen ?? evals.suites[0]?.key ?? "");
+  const suite = $derived(evals.suites.find((s) => s.key === picked));
 
   const COLUMNS: DataColumn<Suite>[] = [
     { id: "suite", header: "Suite", value: (s) => s.name, cell: suiteCell, rowHeader: true },
@@ -27,25 +35,25 @@
 </script>
 
 <div class="suites">
-  {#if SUITES.length}
+  {#if evals.suites.length}
     <DataTable
       label="Eval suites"
-      rows={SUITES}
+      rows={evals.suites}
       columns={COLUMNS}
-      rowKey={(s) => s.name}
+      rowKey={(s) => s.key}
       fit
       rowProps={(s) => ({ title: s.name })}
       selected={picked}
-      onRowClick={(s) => (picked = s.name)}
+      onRowClick={(s) => (chosen = s.key)}
       columnOrder={SUITE_COLUMNS.order}
       columnSizing={SUITE_COLUMNS.sizing}
-      rowActions={(s) => [{ label: "New eval run", icon: Plus, run: () => evals.newRun(s.name) }]}
+      rowActions={(s) => [{ label: "New eval run", icon: Plus, run: () => evals.newRun(s.key) }]}
     />
     {#if suite}
       <section class="evaluators" aria-label={`${suite.name} evaluators`}>
         <div class="evaluators-head">
           <h3 class="kicker">{plural(suite.evaluators.length, "evaluator")}</h3>
-          <Chip size="xs" fill="quiet" tone="accent" onclick={() => evals.newRun(suite.name)}>
+          <Chip size="xs" fill="quiet" tone="accent" onclick={() => evals.newRun(suite.key)}>
             {#snippet lead()}<Plus size={12} aria-hidden="true" />{/snippet}
             New eval run
           </Chip>
@@ -60,10 +68,10 @@
         </ul>
       </section>
     {/if}
-  {:else}
+  {:else if evals.loaded}
     <EmptyState title="No eval suites registered" icon={FlaskConical}>
       <!-- Every SDK's suites land here, so the hint names none of their APIs. -->
-      <p>A suite appears here once a worker registers it.</p>
+      <p>A suite appears here once the server's registry lists it.</p>
     </EmptyState>
   {/if}
 </div>

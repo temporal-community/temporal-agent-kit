@@ -46,6 +46,7 @@ js_library(
         ":VerdictChip",
         ":evalRuns.svelte",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
         "//typescript/apps/ui/src/lib/components/primitives:DataTable",
         "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
@@ -86,6 +87,7 @@ js_library(
         ":Breakable",
         ":evalRuns.svelte",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/components/primitives:Chip",
         "//typescript/apps/ui/src/lib/components/primitives:DataTable",
         "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
@@ -106,6 +108,8 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":evalFixtures",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
     ],
 )
 

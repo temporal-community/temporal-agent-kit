@@ -1,0 +1,22 @@
+load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+
+agent_kit_pytest_test(
+    name = "test_csv_experiment",
+    srcs = ["test_csv_experiment.py"],
+    imports = ["../../.."],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    deps = [
+        "//python/examples/agent_experiment:conversion",
+        "//python/examples/agent_experiment:evaluators",
+        "//python/examples/agent_experiment:run",
+        "//python/examples/agent_experiment:sandbox",
+        "//python/temporal_agent_kit/evals:trajectory_activities",
+        "//python/tests:conftest",
+        "@pypi//pydantic_ai_slim",
+        "@pypi//pytest",
+        "@pypi//temporalio",
+    ],
+)

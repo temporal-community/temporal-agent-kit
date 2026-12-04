@@ -1,17 +1,62 @@
-# Agent experiment
+# CSV-to-JSON agent experiment
 
-Run a two-case, two-variant experiment with two repetitions. A deterministic calculator agent
-takes an optional startup offset. The baseline reports the exact sum and the offset variant
-adds one. Both use the same evaluator, which scores whether the reported sum is correct.
+One case asks a Pydantic AI agent to convert `/workspace/sales.csv` to
+`/workspace/sales.json` in Docker. The agent must write one object per data row
+in input order, with amounts as JSON numbers. The experiment runs that case once
+for each system prompt.
 
-Start a local Temporal server with `just temporal`. Then run this from the repository root:
+| Variant | Prompt behavior |
+| --- | --- |
+| `baseline` | Follows the task with minimal guidance. |
+| `validate_before_writing` | Checks the rows, order, and field types before writing. |
+| `string_amount_control` | Keeps numeric-looking fields as strings. This should fail the check. |
 
-```bash
+Pydantic AI Harness supplies the Docker workspace and its built-in filesystem
+tools. Each trial gets its own container, retained for two hours after the turn
+finishes. The Activity evaluator uses the turn ID to reopen the same container
+and compares `sales.json` with the expected rows.
+
+A missing, malformed, or incorrect JSON file fails the check. An expired
+or removed container produces an evaluator error and an `incomplete` verdict.
+
+## Run the experiment
+
+Start Docker and run `just temporal` in one terminal. Set `OPENAI_API_KEY` in
+the terminal where you run the example. From the repo root:
+
+```sh
+docker pull python:3.13-slim
 bazel run //python/examples/agent_experiment:run
 ```
 
-The command starts a Worker, runs the experiment, and prints all eight results as JSON. The
-baseline passes with a score of `1` and the offset variant fails with a score of `0`. The example needs no model credentials.
+The command starts a Worker, runs the experiment, and prints the result as
+JSON. Each invocation uses its own task queue. The evaluator expects these rows:
 
-See [Run an agent experiment](../../../docs/guides/evals.md#run-an-agent-experiment)
-for worker setup and the result contract.
+```json
+[
+  {"item": "notebook", "amount": 12},
+  {"item": "pen", "amount": 5},
+  {"item": "folder", "amount": 25}
+]
+```
+
+The result contains one row per variant. Each row contains its suite verdict in
+`eval_result.verdict`, the score and reason in `eval_result.results.check_json_rows`,
+and the exact source in `agent_turn`.
+
+Set `CSV_EXPERIMENT_MODEL` to override the default OpenAI model. Set
+`CSV_EXPERIMENT_RETENTION_SECONDS` to change the retention period from 7200
+seconds. The agent and evaluator need access to the same Docker daemon. Docker
+removes the container when the retention period ends, even if the Worker has
+already exited.
+
+## Run the end-to-end test
+
+The test uses Docker and local Temporal with a scripted model. It exercises
+the three variants, built-in filesystem tool calls, rescoring after each agent closes,
+and container expiry without model credentials.
+
+```sh
+bazel test //python/tests/examples/agent_experiment:test_csv_experiment \
+  --test_env=PATH --test_env=HOME
+```

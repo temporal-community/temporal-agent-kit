@@ -7,10 +7,15 @@ agent_kit_module_binary(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
+        ":conversion",
+        ":evaluators",
+        ":sandbox",
         ":workflows",
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/utils:task_queue",
+        "@pypi//openai",  # keep
+        "@pypi//pydantic_ai_slim",
         "@pypi//temporalio",
     ],
 )
@@ -21,11 +26,48 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
-        "//python/temporal_agent_kit:__init__",
+        ":conversion",
+        ":sandbox",
         "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
-        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
         "@pypi//pydantic",
         "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "evaluators",
+    srcs = ["evaluators.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":sandbox",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/evals:__init__",
+    ],
+)
+
+py_library(
+    name = "sandbox",
+    srcs = ["sandbox.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "@pypi//pydantic_ai_slim",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "conversion",
+    srcs = ["conversion.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
+        "@pypi//pydantic_ai_harness",
+        "@pypi//pydantic_ai_slim",
     ],
 )

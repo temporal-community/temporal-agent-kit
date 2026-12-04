@@ -260,6 +260,26 @@ describe("parallel model calls", () => {
     );
   });
 
+  it("give the open calls' fold no links by order, since it sits beside the live model", () => {
+    const run = (id) => frame("tool_start", { tool_id: id, tool_name: "get_file_contents", tool_input: { id } });
+    const list = [frame("turn_started", { user_message: "go", turn_number: 1 })];
+    for (const id of ["x", "y"]) {
+      list.push(frame("model_interaction_started", { model_interaction_id: id, model: "jev" }));
+      list.push(frame("model_interaction_ended", { model_interaction_id: id, model: "jev" }));
+    }
+    list.push(run("f"), frame("tool_error", { tool_id: "f", tool_name: "get_file_contents", message: "missing" }));
+    list.push(run("o1"), run("o2"));
+    for (const focus of [true, false]) {
+      const { nodes, edges } = buildAgentGraph(list, { focus });
+      assert.ok(nodes.some((node) => node.id === "tool-parallel"), "the open calls fold");
+      assert.ok(nodes.some((node) => node.id === "tool:f"), "the failure keeps its card");
+      assert.ok(
+        !edges.some((edge) => edge.source === "tool-parallel" || edge.target === "tool-parallel"),
+        "and nothing links the fold to the failure by order"
+      );
+    }
+  });
+
   /* A model call ends before its tools start (see the model_tool_loop golden), so from the second
      loop on the call that asked is inside the finished calls' card. */
   it("lead from the finished calls' card to a tool one of its calls asked for, and only that", () => {
@@ -281,7 +301,7 @@ describe("parallel model calls", () => {
     assert.ok(!code.edges.some((edge) => edge.source === "mi-summary" && edge.target === "tool:code"), "never to one the code ran");
   });
 
-  it("leave the finished folds unlinked while a call runs beside them", () => {
+  it("leave the finished calls unlinked while a call runs beside them", () => {
     const requested = (id, by) => frame("tool_requested", { tool_id: id, tool_name: "get_pull_request", tool_input: { id }, model_interaction_id: by });
     const list = [
       frame("turn_started", { user_message: "go", turn_number: 1 }),
@@ -295,11 +315,11 @@ describe("parallel model calls", () => {
       list.push(frame("tool_end", { tool_id: id, tool_name: "get_pull_request", tool_output: "ok" }));
     }
     list.push(requested("r1", "live"), frame("tool_start", { tool_id: "r1", tool_name: "get_pull_request", tool_input: { id: "r1" } }));
-    const { nodes, edges } = buildAgentGraph(list, { focus: true });
-    for (const fold of ["mi-summary", "tool-finished"]) {
-      assert.ok(nodes.some((node) => node.id === fold), `${fold} is drawn`);
-      assert.ok(!edges.some((edge) => edge.source === fold || edge.target === fold), `and ${fold} links to nothing`);
+    for (const focus of [true, false]) {
+      const { nodes, edges } = buildAgentGraph(list, { focus });
+      assert.ok(nodes.some((node) => node.id === "mi-summary"), "the finished model calls fold");
+      assert.ok(!edges.some((edge) => edge.source === "mi-summary" || edge.target === "mi-summary"), "and link to nothing");
+      assert.ok(edges.some((edge) => edge.source === "mi:live" && edge.target === "tool:r1"), "the live call still leads to its tool");
     }
-    assert.ok(edges.some((edge) => edge.source === "mi:live" && edge.target === "tool:r1"), "the live call still leads to its tool");
   });
 });

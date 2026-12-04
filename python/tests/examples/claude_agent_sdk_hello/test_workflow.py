@@ -78,6 +78,8 @@ asyncio.run(main())
 
 _AUTO_APPROVE_ALL = AgentConfig(approval_policy=ToolApprovalPolicy.dangerously_skip_all())
 
+_WAIT_TIMEOUT = 15
+
 
 # ---------------------------------------------------------------------------
 # Local mock Anthropic /v1/messages SSE server
@@ -578,7 +580,7 @@ async def _run_real_claude_signal_disaster(
                     client = AgentClient(env.client, handle.id)
                     try:
                         turn_task = asyncio.create_task(_send_turn(client, "Crash claude.", timeout=20))
-                        await first_request.wait()
+                        await asyncio.wait_for(first_request.wait(), timeout=_WAIT_TIMEOUT)
                         assert _signal_claude_children(sig) >= 1
                         release_first.set()
 
@@ -628,13 +630,15 @@ async def _run_real_worker_crash_disaster(
                 client = AgentClient(env.client, handle.id)
                 try:
                     turn_task = asyncio.create_task(_send_turn(client, "Crash worker.", timeout=30))
-                    await first_request.wait()
+                    await asyncio.wait_for(first_request.wait(), timeout=_WAIT_TIMEOUT)
                     if soft_signal_claude:
                         _signal_claude_children(signal.SIGTERM)
                     release_first.set()
 
-                    await worker_1.shutdown()
-                    await w1_task
+                    _, pending = await asyncio.wait(
+                        [asyncio.create_task(worker_1.shutdown()), w1_task], timeout=_WAIT_TIMEOUT
+                    )
+                    assert not pending, f"Worker 1 did not shut down within {_WAIT_TIMEOUT}s."
 
                     worker_2 = Worker(
                         env.client,
@@ -646,16 +650,20 @@ async def _run_real_worker_crash_disaster(
                     try:
                         collected = await turn_task
                     finally:
-                        await worker_2.shutdown()
-                        await w2_task
+                        _, pending = await asyncio.wait(
+                            [asyncio.create_task(worker_2.shutdown()), w2_task], timeout=_WAIT_TIMEOUT
+                        )
+                        assert not pending, f"Worker 2 did not shut down within {_WAIT_TIMEOUT}s."
 
                     assert _reply_text(collected) == "Recovered on worker 2."
                     return collected
                 finally:
                     release_first.set()
+                    _signal_claude_children(signal.SIGKILL)
                     if not w1_task.done():
-                        await worker_1.shutdown()
-                        await w1_task
+                        await asyncio.wait(
+                            [asyncio.create_task(worker_1.shutdown()), w1_task], timeout=_WAIT_TIMEOUT
+                        )
                     with suppress(Exception):
                         await handle.terminate()
 

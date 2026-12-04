@@ -149,7 +149,7 @@ class _ClaudeCodeConnection:
         transport = self._running_transport()
 
         async for message in transport.read_messages():
-            await self._connection_hooks.on_message(message, self._query_context)
+            await asyncio.shield(self._connection_hooks.on_message(message, self._query_context))
             await handle.signal(request.signal_name, [message])
 
         raise ApplicationError("Claude Code's output ended.")

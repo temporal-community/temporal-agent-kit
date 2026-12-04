@@ -114,11 +114,14 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     async def query(
         self, prompt: str | AsyncIterable[dict[str, Any]], session_id: str = "default", *, query_context: Any = None
     ) -> None:
+        if query_context is not None:
+            raise ApplicationError("AgentKitClaudeSDKClient doesn't support a custom query_context. It uses the runner's stream context.")
+
         if self._prompt is not None:
             raise ApplicationError("A query is already running on this client. Use runner.steer(...) to send input mid-turn.")
 
         self._context = self._runner.current_stream_context
-        await super().query(prompt, session_id, query_context=query_context if query_context is not None else self._context)
+        await super().query(prompt, session_id, query_context=self._context)
 
     async def receive_messages(self) -> AsyncIterator[Message]:
         async for message in super().receive_messages():

@@ -129,6 +129,19 @@ describe("the card's ports", () => {
       assert.equal(props.style, lit ? "--port-color: var(--live)" : undefined, props.id);
     }
   });
+
+  /* Edges end at the layout's height; a thought opened or still streaming grows the card past it,
+     and a port at 50% of the grown card slid off its edge. */
+  it("sit where the layout's height puts the edge's end, not where the card grew to", () => {
+    handles.length = 0;
+    void render(AgentStateNode, {
+      props: { id: "input", data: { tone: "tool", title: "run_script", state: "awaiting", ports: { "source-right": "var(--live)" } }, height: 174 }
+    }).body;
+    const style = (id) => handles.find((props) => props.id === id)?.style;
+    assert.equal(style("source-right"), "top: 87px; --port-color: var(--live)");
+    assert.equal(style("target-bottom"), "top: 174px; bottom: auto");
+    assert.equal(style("target-top"), undefined, "the top edge is where the card starts either way");
+  });
 });
 
 describe("a long title", () => {

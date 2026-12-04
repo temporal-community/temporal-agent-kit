@@ -123,9 +123,11 @@
     id: string;
     data: AgentNodeData;
     selected?: boolean;
+    /** The size the layout gave the card, which flowProjection's handlesFor ends its edges by. */
+    height?: number;
   }
 
-  let { id, data, selected = false }: Props = $props();
+  let { id, data, selected = false, height }: Props = $props();
 
   const openNode = hasNodeOpener() ? getNodeOpener() : null;
   const viewInLogs = hasNodeLogViewer() ? getNodeLogViewer() : null;
@@ -374,13 +376,21 @@
     return titleTip && chars.length > 28 ? [chars.slice(0, -14).join(""), chars.slice(-14).join("")] : [data.title, ""];
   });
 
-  /* A hidden handle, drawn as a port in its edge's color only when an edge uses it. */
+  /* A hidden handle, drawn as a port in its edge's color only when an edge uses it. Placed by the
+     layout's height, as the edge's end is, not the rendered one: a thought opened or still
+     streaming grows the card, and a port at 50% of it slid off its edge. */
   function port(handle: string) {
     const color = data.ports?.[handle];
+    const at =
+      height == null || handle.endsWith("-top")
+        ? undefined
+        : handle.endsWith("-bottom")
+          ? `top: ${height}px; bottom: auto`
+          : `top: ${height / 2}px`;
     return {
       id: handle,
       class: color ? "node-handle port" : "node-handle",
-      style: color ? `--port-color: ${color}` : undefined,
+      style: [at, color && `--port-color: ${color}`].filter(Boolean).join("; ") || undefined,
       isConnectable: false,
       "aria-hidden": true
     } as const;

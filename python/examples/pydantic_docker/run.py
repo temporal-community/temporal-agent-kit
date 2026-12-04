@@ -6,13 +6,13 @@ import asyncio
 import os
 from uuid import uuid4
 
-from examples.agent_experiment import conversion
-from examples.agent_experiment.evaluators import CsvToJsonEvals
-from examples.agent_experiment.sandbox import (
+from examples.pydantic_docker import conversion
+from examples.pydantic_docker.evaluators import CsvToJsonEvals
+from examples.pydantic_docker.sandbox import (
     prepare_csv_workspace,
     retain_csv_workspace,
 )
-from examples.agent_experiment.workflows import TASK, TASK_QUEUE, CsvToJsonAgent
+from examples.pydantic_docker.workflows import TASK, TASK_QUEUE, CsvToJsonAgent
 from pydantic_ai.durable_exec.temporal import AgentPlugin, PydanticAIPlugin
 from temporal_agent_kit.evals import (
     AgentExperiment,

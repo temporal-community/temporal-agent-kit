@@ -12,10 +12,10 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from examples.agent_experiment import conversion, evaluators
-from examples.agent_experiment.evaluators import CsvToJsonEvals
-from examples.agent_experiment.run import PROMPTS, make_worker, plugins, run_experiment
-from examples.agent_experiment.sandbox import (
+from examples.pydantic_docker import conversion, evaluators
+from examples.pydantic_docker.evaluators import CsvToJsonEvals
+from examples.pydantic_docker.run import PROMPTS, make_worker, plugins, run_experiment
+from examples.pydantic_docker.sandbox import (
     WorkspaceUnavailable,
     prepare_csv_workspace,
     read_csv_output,

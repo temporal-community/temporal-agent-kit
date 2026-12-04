@@ -7,18 +7,11 @@ from itertools import product
 
 import pytest
 from pydantic import BaseModel, ValidationError
-from temporalio import activity, workflow
+from temporalio import workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.contrib.workflow_streams import WorkflowStream
-from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import (
-    ActivityInboundInterceptor,
-    ExecuteActivityInput,
-    Interceptor,
-    Replayer,
-    Worker,
-)
+from temporalio.worker import Replayer, Worker
 
 with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import AgentWorkflowRunner, agent
@@ -107,28 +100,6 @@ def _input(**overrides) -> AgentExperimentInput:
     )
 
 
-class _LoseSubmissionResponse(ActivityInboundInterceptor):
-    async def execute_activity(self, input: ExecuteActivityInput):
-        reply = await super().execute_activity(input)
-        info = activity.info()
-        if (
-            info.activity_type == "agentkit.experiment.submit_input"
-            and info.attempt == 1
-            and input.args[1].id == "alpha"
-        ):
-            raise ApplicationError(
-                "Test lost the Activity result after submitting the message"
-            )
-        return reply
-
-
-class _RetrySubmission(Interceptor):
-    def intercept_activity(
-        self, next: ActivityInboundInterceptor
-    ) -> ActivityInboundInterceptor:
-        return _LoseSubmissionResponse(next)
-
-
 @pytest.fixture
 async def experiment_env():
     async with await WorkflowEnvironment.start_local(
@@ -143,7 +114,6 @@ async def experiment_env():
                 client,
                 task_queue="experiments",
                 workflows=[AgentExperiment, ExperimentTestEvals],
-                interceptors=[_RetrySubmission()],
             ),
         ):
             yield client
@@ -223,8 +193,12 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     assert "missing" in rejected.agent_error
     assert rejected.agent_execution is not None
     assert rejected.agent_turn is None
+    agent = client.get_workflow_handle(
+        rejected.agent_execution.workflow_id, run_id=rejected.agent_execution.run_id
+    )
+    assert (await agent.describe()).status == WorkflowExecutionStatus.FAILED
     assert "timeout" in stalled.agent_error
-    assert stalled.agent_turn.turn_number == 1
+    assert stalled.agent_turn is None
     for result in (rejected, stalled):
         assert result.eval_execution is None
         assert result.eval_result is None
@@ -272,27 +246,13 @@ def test_input_validates_matrix(fields, reason):
         _input(**fields)
 
 
-async def test_experiment_accepts_maximum_trial_timeout(experiment_env):
-    async with asyncio.timeout(10):
-        (run,) = (
-            await experiment_env.execute_workflow(
-                AgentExperiment.run,
-                _input(trial_timeout_seconds=3_153_599_995),
-                id="maximum-trial-timeout",
-                task_queue="experiments",
-            )
-        ).runs
-    assert run.eval_result.verdict == "pass"
-
-
 @pytest.mark.parametrize(
     ("invalid_fields", "field_name"),
     [
         ({"cases": []}, "cases"),
-        ({"trial_timeout_seconds": 3_153_599_996}, "trial_timeout_seconds"),
-        ({"trial_timeout_seconds": 86_400_000_000_000}, "trial_timeout_seconds"),
+        ({"trial_timeout_seconds": 0}, "trial_timeout_seconds"),
     ],
-    ids=["empty-cases", "timeout-over-cap", "timeout-overflow"],
+    ids=["empty-cases", "zero-timeout"],
 )
 async def test_invalid_wire_input_fails_experiment(
     experiment_env, invalid_fields, field_name

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from examples.agent_experiment.sandbox import WorkspaceUnavailable, read_csv_output
+from examples.pydantic_docker.sandbox import WorkspaceUnavailable, read_csv_output
 from temporal_agent_kit import agent
 from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult, PassFail
 

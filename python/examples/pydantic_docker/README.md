@@ -26,7 +26,7 @@ the terminal where you run the example. From the repo root:
 
 ```sh
 docker pull python:3.13-slim
-bazel run //python/examples/agent_experiment:run
+bazel run //python/examples/pydantic_docker:run
 ```
 
 The command starts a Worker, runs the experiment, and prints the result as
@@ -57,7 +57,7 @@ the three variants, built-in filesystem tool calls, rescoring after each agent c
 and container expiry without model credentials.
 
 ```sh
-bazel test //python/tests/examples/agent_experiment:test_csv_experiment \
+bazel test //python/tests/examples/pydantic_docker:test_csv_experiment \
   --test_env=PATH --test_env=HOME
 ```
 

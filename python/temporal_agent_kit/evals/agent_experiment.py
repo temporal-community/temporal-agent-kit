@@ -9,16 +9,16 @@ from typing import Any, Self
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
 from temporalio import activity, workflow
-from temporalio.common import RawValue, RetryPolicy, WorkflowIDReusePolicy
+from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, FailureError
 
 from temporal_agent_kit.agent_protocol import (
-    SEND_AGENT_MESSAGE_UPDATE,
     TURN_EVENTS_TOPIC,
     AgentConfig,
     AgentEvent,
     AgentMessage,
-    AgentMessageReply,
+    MessageAccepted,
+    MessageDisposition,
     MessageHandlerEnd,
     MessageHandlerError,
     TurnEnded,
@@ -27,7 +27,7 @@ from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
 with workflow.unsafe.imports_passed_through():
-    from temporalio.client import Client, WorkflowUpdateFailedError
+    from temporalio.client import Client
     from temporalio.contrib.workflow_streams import WorkflowStreamClient
 
 __all__ = [
@@ -42,8 +42,6 @@ __all__ = [
 
 _MAX_RUNS = 100
 _CLOSE_GRACE_SECONDS = 5
-# Reserve the agent's close grace within Temporal's 100-year duration cap.
-_MAX_TRIAL_TIMEOUT_SECONDS = 100 * 365 * 24 * 60 * 60 - _CLOSE_GRACE_SECONDS
 _ACTIVITY_RETRY = RetryPolicy(maximum_attempts=3)
 
 
@@ -72,7 +70,7 @@ class AgentExperimentInput(BaseModel):
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1, le=20)
-    trial_timeout_seconds: int = Field(default=300, ge=1, le=_MAX_TRIAL_TIMEOUT_SECONDS)
+    trial_timeout_seconds: int = Field(default=300, ge=1)
 
     @model_validator(mode="after")
     def validate_matrix(self) -> Self:
@@ -125,55 +123,37 @@ class _ExperimentActivities:
     def __init__(self, client: Client) -> None:
         self._client = client
 
-    @activity.defn(name="agentkit.experiment.submit_input")
-    async def submit_input(
-        self, execution: WorkflowExecution, case: ExperimentCase
-    ) -> AgentMessageReply:
-        handle = self._client.get_workflow_handle(
-            execution.workflow_id, run_id=execution.run_id
-        )
-        try:
-            return await handle.execute_update(
-                SEND_AGENT_MESSAGE_UPDATE,
-                AgentMessage(type=case.handler, payload=case.payload),
-                # Each trial has its own execution. Reissuing this update returns its
-                # original acceptance, even if the Activity lost the first response.
-                id="agent-experiment-input",
-                result_type=AgentMessageReply,
-            )
-        except WorkflowUpdateFailedError as exc:
-            cause = exc.cause
-            raise ApplicationError(
-                _failure_message(cause or exc), non_retryable=True
-            ) from exc
-
     @activity.defn(name="agentkit.experiment.observe_turn")
-    async def observe_turn(
-        self, source: AgentTurn, reply: AgentMessageReply
-    ) -> _TurnOutcome:
+    async def observe_turn(self, source: AgentTurn) -> _TurnOutcome:
         handle = self._client.get_workflow_handle(
             source.workflow_id, run_id=source.run_id
         )
         stream = WorkflowStreamClient(handle)
-        converter = self._client.data_converter.payload_converter
+        message_id: str | None = None
         outcome = _TurnOutcome(error="Agent turn completed without a handler outcome")
         # The suite captures the whole agent tree separately. Here only the root
         # message's output and the root turn's completion are needed.
         async with aclosing(
-            stream.subscribe(
-                topics=TURN_EVENTS_TOPIC,
-                from_offset=reply.accepted_offset,
-                result_type=RawValue,
-            )
+            stream.subscribe(topics=TURN_EVENTS_TOPIC, result_type=AgentEvent)
         ) as items:
             async for item in items:
-                envelope = converter.from_payload(item.data.payload, AgentEvent)
-                if envelope.turn_id != reply.turn_id:
+                envelope = item.data
+                if envelope.turn_number != source.turn_number:
                     continue
                 event = envelope.event
                 if isinstance(event, TurnEnded):
+                    if message_id is None:
+                        raise ApplicationError(
+                            "The turn stream is missing the initial message",
+                            non_retryable=True,
+                        )
                     return outcome
-                if envelope.message_id != reply.message_id:
+                if (
+                    isinstance(event, MessageAccepted)
+                    and event.disposition == MessageDisposition.OPENED
+                ):
+                    message_id = envelope.message_id
+                if message_id is None or envelope.message_id != message_id:
                     continue
                 if isinstance(event, MessageHandlerEnd):
                     outcome = _TurnOutcome(output=event.output)
@@ -235,12 +215,18 @@ async def _run_trial(
     )
     timeout = timedelta(seconds=request.trial_timeout_seconds)
     agent: workflow.ChildWorkflowHandle[Any, Any] | None = None
-    completed_turn = False
     deadline = asyncio.timeout(request.trial_timeout_seconds)
     try:
         async with deadline:
             # The coordinator owns the session lifetime. Preserve the agent's other defaults.
-            args: list[Any] = [AgentConfig(close_after_idle=timedelta(0))]
+            args: list[Any] = [
+                AgentConfig(
+                    close_after_idle=timedelta(0),
+                    initial_message=AgentMessage(
+                        type=case.handler, payload=case.payload
+                    ),
+                )
+            ]
             if variant.start_data is not None:
                 args.append(variant.start_data)
             agent = await workflow.start_child_workflow(
@@ -253,29 +239,34 @@ async def _run_trial(
                 cancellation_type=workflow.ChildWorkflowCancellationType.TRY_CANCEL,
             )
             result.agent_execution = _execution(agent)
-            reply = await workflow.execute_activity_method(
-                _ExperimentActivities.submit_input,
-                args=[result.agent_execution, case],
-                start_to_close_timeout=timeout,
-                retry_policy=_ACTIVITY_RETRY,
-            )
-            result.agent_turn = AgentTurn(
+            source = AgentTurn(
                 workflow_id=result.agent_execution.workflow_id,
                 run_id=result.agent_execution.run_id,
-                turn_number=reply.turn_number,
+                turn_number=1,
             )
-            outcome = await workflow.execute_activity_method(
+            observation = workflow.start_activity_method(
                 _ExperimentActivities.observe_turn,
-                args=[result.agent_turn, reply],
+                source,
                 start_to_close_timeout=timeout,
                 retry_policy=_ACTIVITY_RETRY,
             )
-            completed_turn = True
+            try:
+                # Startup can fail before the agent has a readable event stream.
+                await workflow.wait(
+                    [agent, observation], return_when=asyncio.FIRST_COMPLETED
+                )
+                if not observation.done():
+                    await agent
+                outcome = await observation
+            finally:
+                if not observation.done():
+                    observation.cancel()
+            result.agent_turn = source
             result.agent_output = outcome.output
             result.agent_error = outcome.error
             evaluation = await workflow.start_child_workflow(
                 request.eval_suite,
-                result.agent_turn,
+                source,
                 id=f"{trial_id}/eval",
                 result_type=EvalSuiteResult,
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
@@ -288,18 +279,17 @@ async def _run_trial(
         if deadline.expired() or isinstance(exc, TimeoutError):
             message = f"Trial exceeded its {request.trial_timeout_seconds}s timeout"
         else:
-            # A failed init can close the child before the submit Activity reaches it.
-            # Preserve the actual agent failure when the Activity only saw a closed run.
+            # Startup can reject the initial message before the stream can be read.
             failure: BaseException = exc
             if (
-                not completed_turn
+                result.agent_turn is None
                 and agent is not None
                 and agent.done()
                 and not agent.cancelled()
             ):
                 failure = agent.exception() or failure
             message = _failure_message(failure)
-        if completed_turn:
+        if result.agent_turn is not None:
             result.eval_error = message
         else:
             result.agent_error = message

@@ -230,15 +230,15 @@ Start an experiment with
   full initialization data. Omit `start_data` to use the agent's normal startup behavior.
 - `repetitions` defaults to one. The matrix can contain up to 100 trials.
   `max_concurrency` defaults to four and accepts values from 1 to 20.
-  `trial_timeout_seconds` defaults to 300 and covers the agent turn and its evaluation.
+  `trial_timeout_seconds` defaults to 300 and covers the agent execution and its evaluation.
   It must be at least one second.
 
 Each case, variant, and repetition starts a fresh agent execution with the case as its
-initial message. The same eval suite scores all completed turns, including turns with a handler
-error. The workflow returns one row per trial in case, variant, and one-based repetition order.
-Each row includes the available execution references, agent output, suite verdict,
-evaluator results, and errors. The row includes a turn reference once the observer confirms
-the turn completed. The workflow result is available subject to Temporal retention.
+initial message. Once the agent closes after going idle, the eval suite scores turn 1,
+including turns with a handler error. The workflow returns one row per trial in case,
+variant, and one-based repetition order. Each row includes the available execution and
+turn references, the suite verdict, evaluator results, and workflow errors. The workflow
+result is available subject to Temporal retention.
 
 Run the [CSV-to-JSON experiment](../../python/examples/pydantic_docker/README.md) to see
 three prompt variants run against one case in Docker. An Activity evaluator reopens each turn’s

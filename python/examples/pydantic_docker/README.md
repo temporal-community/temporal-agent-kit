@@ -13,8 +13,8 @@ for each system prompt.
 
 Pydantic AI Harness supplies the Docker workspace and its built-in filesystem
 tools. Each trial gets its own container, retained for two hours after the turn
-finishes. The Activity evaluator uses the turn ID to reopen the same container
-and compares `sales.json` with the expected rows.
+finishes. After the agent workflow closes, the Activity evaluator uses the turn ID
+to reopen the same container and compares `sales.json` with the expected rows.
 
 A missing, malformed, or incorrect JSON file fails the check. An expired
 or removed container produces an evaluator error and an `incomplete` verdict.

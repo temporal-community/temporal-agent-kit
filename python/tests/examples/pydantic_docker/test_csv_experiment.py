@@ -147,7 +147,6 @@ async def test_experiment_runs_all_prompts_and_reopens_each_closed_trials_worksp
                 assert (row.case_id, row.repetition) == ("sales-csv", 1)
                 assert row.agent_error is None
                 assert row.eval_error is None
-                assert row.agent_output == {"text": "The conversion is done."}
                 assert row.eval_result.source == row.agent_turn
                 assert row.eval_result.verdict == verdict
                 assert row.eval_result.results["check_json_rows"].value == (

@@ -53,11 +53,8 @@ class ConnectionHooks:
     The plugin creates one for each Claude Code connection, and calls it in that connection's Activities.
     """
 
-    query_context: Any = None
-    """The context of the query in progress."""
-
-    async def on_message(self, message: Output) -> None:
-        """Run for each message from Claude Code, in the read Activity, before it signals the message to the Workflow."""
+    async def on_message(self, message: Output, query_context: Any) -> None:
+        """Run for each message from Claude Code, with the context of the query in progress, before the read Activity signals it to the Workflow."""
 
 
 @dataclass

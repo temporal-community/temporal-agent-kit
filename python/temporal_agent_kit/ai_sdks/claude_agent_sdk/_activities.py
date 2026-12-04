@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from claude_agent_sdk import Transport
 from temporalio import activity
@@ -120,6 +121,7 @@ class _ClaudeCodeConnection:
         self._connection_hooks = connection_hooks
         self._close_lock = asyncio.Lock()
         self._transport: Transport | None = None
+        self._query_context: Any = None
 
     async def connect(self, request: ConnectActivityInput) -> None:
         """Start Claude Code for the reservation."""
@@ -129,7 +131,7 @@ class _ClaudeCodeConnection:
     async def write(self, request: WriteActivityInput) -> None:
         """Write to Claude Code's stdin."""
         transport = self._running_transport()
-        self._connection_hooks.query_context = request.query_context
+        self._query_context = request.query_context
         await transport.write(request.text)
 
     async def end_input(self) -> None:
@@ -147,7 +149,7 @@ class _ClaudeCodeConnection:
         transport = self._running_transport()
 
         async for message in transport.read_messages():
-            await self._connection_hooks.on_message(message)
+            await self._connection_hooks.on_message(message, self._query_context)
             await handle.signal(request.signal_name, [message])
 
         raise ApplicationError("Claude Code's output ended.")

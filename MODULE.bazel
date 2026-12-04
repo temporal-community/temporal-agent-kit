@@ -70,6 +70,11 @@ uv.override_package(
     lock = "//python:uv.lock",
     target = "//bazel/excluded:pywin32",
 )
+uv.override_package(
+    name = "temporalio-claude-agent-sdk",
+    lock = "//python:uv.lock",
+    target = "@temporalio_claude_agent_sdk",
+)
 use_repo(uv, "pypi")
 
 # ---------------------------------------------------------------------------------------------
@@ -187,3 +192,25 @@ TEMPORAL_TEST_SERVER_SHA256 = {
     )
     for platform, sha256 in TEMPORAL_TEST_SERVER_SHA256.items()
 ]
+
+http_archive(
+    name = "temporalio_claude_agent_sdk",
+    build_file_content = """
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+
+py_library(
+    name = "temporalio_claude_agent_sdk",
+    srcs = glob(["temporalio/claude_agent_sdk/**/*.py"]),
+    data = ["temporalio/claude_agent_sdk/py.typed"],
+    imports = ["."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@pypi//claude_agent_sdk",
+        "@pypi//temporalio",
+    ],
+)
+""",
+    sha256 = "e69d222695e07d34a8a4090cb85c3925f26c1ae9d0d06b350cbf83cd84e7a608",
+    strip_prefix = "ai-integrations-bb7c37d7f294fffff7bb4ccec86abcc29a1903cb/python/claude_agent_sdk/src",
+    url = "https://github.com/temporalio/ai-integrations/archive/bb7c37d7f294fffff7bb4ccec86abcc29a1903cb.tar.gz",
+)

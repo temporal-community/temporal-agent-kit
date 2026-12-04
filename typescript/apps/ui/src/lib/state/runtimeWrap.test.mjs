@@ -142,6 +142,50 @@ describe("identical failures stack instead of filling the grid", () => {
     assert.equal(stacked[0].data.detail, err);
   });
 
+  /* Calls that ran together did not retry each other: the card says how many failed, and the
+     focus fold counts every one of them, not the card standing in for them. */
+  it("stacks a failed parallel batch as a count, and the fold counts each call", () => {
+    const err = "UpstreamTimeout";
+    const frames = [
+      frame("turn_started", { user_message: "go", turn_number: 1 }),
+      frame("model_interaction_started", { model: "gpt" }),
+      ...Array.from({ length: 15 }, (_, i) => frame("tool_requested", { tool_id: `p${i}`, tool_name: "fetch", tool_input: { i } })),
+      ...Array.from({ length: 15 }, (_, i) => frame("tool_error", { tool_id: `p${i}`, tool_name: "fetch", message: err })),
+      frame("model_interaction_ended", { model: "gpt" }),
+      frame("tool_requested", { tool_id: "ok", tool_name: "done_tool", tool_input: {} }),
+      frame("tool_end", { tool_id: "ok", tool_name: "done_tool", tool_output: {} })
+    ];
+    const stacked = toolsOf(buildAgentGraph(frames)).filter((node) => node.data.title === "fetch");
+    assert.equal(stacked.length, 1);
+    assert.equal(stacked[0].data.state, "15 failed", "a batch is not fifteen retries");
+    const fold = buildAgentGraph(frames, { focus: true }).nodes.find((node) => node.id === "tool-finished");
+    assert.deepEqual(fold.data.statusCounts, [
+      { status: "failed", count: 15 },
+      { status: "done", count: 1 }
+    ]);
+  });
+
+  it("keeps a failed batch and a later retry of it apart", () => {
+    const err = "UpstreamTimeout";
+    const graph = buildAgentGraph([
+      frame("turn_started", { user_message: "go", turn_number: 1 }),
+      frame("model_interaction_started", { model: "gpt" }),
+      frame("tool_requested", { tool_id: "a", tool_name: "fetch", tool_input: {} }),
+      frame("tool_requested", { tool_id: "b", tool_name: "fetch", tool_input: {} }),
+      frame("tool_error", { tool_id: "a", tool_name: "fetch", message: err }),
+      frame("tool_error", { tool_id: "b", tool_name: "fetch", message: err }),
+      frame("tool_requested", { tool_id: "c", tool_name: "fetch", tool_input: {} }),
+      frame("tool_error", { tool_id: "c", tool_name: "fetch", message: err }),
+      frame("tool_requested", { tool_id: "d", tool_name: "fetch", tool_input: {} }),
+      frame("tool_error", { tool_id: "d", tool_name: "fetch", message: err }),
+      frame("model_interaction_ended", { model: "gpt" })
+    ]);
+    assert.deepEqual(
+      toolsOf(graph).map((node) => node.data.state),
+      ["2 failed", "failed ×2"]
+    );
+  });
+
   it("leaves successful distinct tools alone", () => {
     const graph = run({ tools: 3 });
     assert.equal(toolsOf(graph).length, 3, "successful distinct tools must not collapse");

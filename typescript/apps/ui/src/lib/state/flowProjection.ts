@@ -267,8 +267,10 @@ interface ToolRuntime {
   wasRequested?: boolean;
   /** The `model_interaction_id` on `tool_requested`, when the model requested this tool. */
   requestedByModelId?: string;
-  /** Consecutive identical failures stacked onto this node. Absent / 1 = not stacked. */
-  retryCount?: number;
+  /** Consecutive identical failures stacked onto this node, itself first. Absent = not stacked. */
+  stackedIds?: ToolId[];
+  /** The stacked failures share one flow group: a parallel batch that failed, not retries. */
+  stackedTogether?: boolean;
 }
 
 /** One model interaction tracked by `model_interaction_id`. Scalar fields only for checkpoint copies. */
@@ -930,6 +932,8 @@ function sameFailedRetry(a: ToolRuntime | undefined, b: ToolRuntime | undefined)
 /**
  * Consecutive identical failures (same tool name + same error) become one card
  * with a count. Successful / distinct tools stay in order — not a focus-view fold.
+ * Calls of one flow group ran together, so they stack as a failed batch and never
+ * mix with retries, which ran one after another.
  *
  * Restacked runtimes are written back to `tools` as copies: the ones in it may belong to a
  * fold that draws the same turn again.
@@ -942,21 +946,18 @@ function collapseConsecutiveFailedRetries(
   const kept: RuntimeNodeId[] = [];
   for (const id of order) {
     const prev = kept.at(-1);
-    if (
-      prev &&
-      isToolRuntimeNodeId(id) &&
-      isToolRuntimeNodeId(prev) &&
-      sameFailedRetry(tools.get(toolIdFromRuntimeNodeId(prev)), tools.get(toolIdFromRuntimeNodeId(id)))
-    ) {
-      const head = tools.get(toolIdFromRuntimeNodeId(prev))!;
-      const next = tools.get(toolIdFromRuntimeNodeId(id))!;
-      tools.set(toolIdFromRuntimeNodeId(prev), {
+    const head = prev && isToolRuntimeNodeId(prev) ? tools.get(toolIdFromRuntimeNodeId(prev)) : undefined;
+    const next = isToolRuntimeNodeId(id) ? tools.get(toolIdFromRuntimeNodeId(id)) : undefined;
+    const together = head?.flowGroup != null && head.flowGroup === next?.flowGroup;
+    if (head && next && sameFailedRetry(head, next) && (!head.stackedIds || head.stackedTogether === together)) {
+      tools.set(head.id, {
         ...head,
-        retryCount: (head.retryCount ?? 1) + 1,
+        stackedIds: [...(head.stackedIds ?? [head.id]), next.id],
+        stackedTogether: together,
         detail: next.detail,
         output: next.output
       });
-      redirect.set(id, prev);
+      redirect.set(id, prev!);
       continue;
     }
     kept.push(id);
@@ -3208,7 +3209,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       }
       const tools =
         id === "tool-finished"
-          ? finishedToolIds.flatMap((toolId) => shownTools.get(toolId) ?? [])
+          ? finishedToolIds.flatMap((toolId) =>
+              (shownTools.get(toolId)?.stackedIds ?? [toolId]).flatMap((stackedId) => shownTools.get(stackedId) ?? [])
+            )
           : [...shownTools.values()].filter(
               (tool) => !tool.parentToolId && (tool.status === "requested" || tool.status === "running")
             );
@@ -3726,12 +3729,12 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
             ? codeModeContainerDimensions(childCount)
             : null;
         const toolStatus = runtime?.status ?? "idle";
-        const retryCount = runtime?.retryCount ?? 1;
+        const stacked = runtime?.stackedIds?.length ?? 1;
         return {
           tone: runtime?.tone ?? "neutral",
           variant: "tool",
           title: runtime?.name ?? "Tool",
-          state: retryCount > 1 ? `${toolStatus} ×${retryCount}` : toolStatus,
+          state: stacked === 1 ? toolStatus : runtime?.stackedTogether ? `${stacked} ${toolStatus}` : `${toolStatus} ×${stacked}`,
           statusTone: runtime?.statusTone,
           /* What the call is to a script, the one fact here the status word cannot say. A
              lifecycle phrase ("execution completed") only repeated it. */

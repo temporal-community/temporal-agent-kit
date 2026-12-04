@@ -21,7 +21,6 @@ py_library(
         ":subagent_activities",
         "//python/temporal_agent_kit/code_mode:__init__",
         "//python/temporal_agent_kit/code_mode:activity_fs",
-        "//python/temporal_agent_kit/evals:agent_experiment",
         "//python/temporal_agent_kit/evals:evaluators",
         "//python/temporal_agent_kit/evals:trajectory_activities",
         "//python/temporal_agent_kit/utils:large_payload",

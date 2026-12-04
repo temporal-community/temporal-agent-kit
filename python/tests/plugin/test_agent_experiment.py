@@ -41,10 +41,9 @@ class Request(BaseModel):
 
 
 class Reply(BaseModel):
-    """The transformed text and the session message count."""
+    """The transformed text."""
 
     text: str
-    count: int
 
 
 @agent.defn
@@ -52,7 +51,6 @@ class ExperimentTestAgent:
     @agent.init
     def __init__(self, config: AgentConfig, data: Settings | None = None) -> None:
         self._settings = data or Settings(suffix="!")
-        self._count = 0
         self._runner = AgentWorkflowRunner(
             config,
             stream=WorkflowStream(),
@@ -66,17 +64,18 @@ class ExperimentTestAgent:
             await workflow.sleep(60)
         if request.text == self._settings.reject:
             raise ValueError("test handler failure")
-        self._count += 1
-        return Reply(text=request.text + self._settings.suffix, count=self._count)
+        return Reply(text=request.text + self._settings.suffix)
 
 
 @agent.evaluator_defn(pass_fail=True)
 async def has_reply(evaluation: EvaluatorInput) -> EvaluatorResult:
-    reply_count = len(evaluation.turn_events.source_events.replies)
+    events = evaluation.turn_events.source_events
+    reply_count = len(events.replies)
     return EvaluatorResult(
         status="completed",
         value=reply_count,
         verdict=PassFail.PASS if reply_count else PassFail.FAIL,
+        details={"reply_text": events.reply_text} if reply_count == 1 else None,
     )
 
 
@@ -146,32 +145,42 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     ] == list(product(("alpha", "beta"), ("default", "variant"), (1, 2)))
     assert len({row.agent_execution.workflow_id for row in result.runs}) == 8
     assert len({row.eval_execution.workflow_id for row in result.runs}) == 8
+    history = await handle.fetch_history()
+    child_completed = {
+        event.child_workflow_execution_completed_event_attributes.workflow_execution.workflow_id: event.event_id
+        for event in history.events
+        if event.HasField("child_workflow_execution_completed_event_attributes")
+    }
+    child_start_requested = {
+        event.start_child_workflow_execution_initiated_event_attributes.workflow_id: event.event_id
+        for event in history.events
+        if event.HasField("start_child_workflow_execution_initiated_event_attributes")
+    }
     for row in result.runs:
         assert row.agent_turn.workflow_id == row.agent_execution.workflow_id
         assert row.agent_turn.run_id == row.agent_execution.run_id
         assert row.agent_turn.turn_number == 1
         assert row.eval_result.source == row.agent_turn
+        assert row.agent_error is None
         assert row.eval_error is None
         if (row.case_id, row.variant_id) == ("beta", "variant"):
-            assert row.agent_output is None
-            assert "test handler failure" in row.agent_error
             assert row.eval_result.results["has_reply"].value == 0
             assert row.eval_result.verdict == "fail"
         else:
             suffix = "?" if row.variant_id == "variant" else "!"
-            assert row.agent_output == {"text": row.case_id + suffix, "count": 1}
-            assert row.agent_error is None
             assert row.eval_result.results["has_reply"].value == 1
+            assert row.eval_result.results["has_reply"].details == {
+                "reply_text": row.case_id + suffix
+            }
             assert row.eval_result.verdict == "pass"
-
-        session = client.get_workflow_handle(
-            row.agent_execution.workflow_id, run_id=row.agent_execution.run_id
+        assert (
+            child_completed[row.agent_execution.workflow_id]
+            < child_start_requested[row.eval_execution.workflow_id]
         )
-        assert (await session.describe()).status == WorkflowExecutionStatus.COMPLETED
 
     await Replayer(
         workflows=[AgentExperiment], data_converter=client.data_converter
-    ).replay_workflow(await handle.fetch_history())
+    ).replay_workflow(history)
 
 
 async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
@@ -221,7 +230,6 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
             AgentExperiment.run, request, id="start-data", task_queue="experiments"
         )
     ).runs
-    assert baseline.agent_output == {"text": "hello!", "count": 1}
     assert baseline.eval_result.results["has_reply"].value == 1
     assert invalid.agent_execution is not None
     assert "invalid Settings" in invalid.agent_error

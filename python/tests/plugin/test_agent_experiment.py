@@ -242,7 +242,7 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     ("fields", "reason"),
     [
         ({"repetitions": 0}, "greater than or equal to 1"),
-        ({"repetitions": 101}, "cannot exceed 100"),
+        ({"max_concurrency": 0}, "greater than or equal to 1"),
         ({"variants": [AgentVariant(id="same")] * 2}, "variant IDs must be unique"),
         (
             {"cases": [ExperimentCase(id="same", handler="reply", payload={})] * 2},

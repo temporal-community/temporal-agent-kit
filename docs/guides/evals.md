@@ -287,32 +287,34 @@ The suite determines its verdict from the checks, in this order.
 
 ## Run an agent experiment
 
-Register `AgentExperiment` and the selected eval suite on the same worker task queue.
-Use `AgentKitPlugin(evaluators=YourSuite.evaluators)` on that worker's client to register the
-trajectory capture and evaluator Activities. Import `AgentExperiment` and `AgentExperimentInput`
-from `temporal_agent_kit.evals`. The agent can run on the same queue or on a separate queue.
-Start an experiment with `AgentExperimentInput`:
+Use `AgentExperiment` to compare agent configurations on the same inputs. A **case** is a
+handler name and the input to send as the agent's initial message. A **variant** supplies the
+agent's initialization data, such as a system prompt. An experiment can send the same message
+to agents initialized with different prompts and score each run with the same suite.
 
-- `agent` and `agent_task_queue` select the agent workflow type and task queue.
-- `eval_suite` names the suite workflow type used for all trials.
-- `cases` contains inline inputs with unique IDs, handler names, and structured payloads.
-- `variants` contains unique IDs and optional `start_data`. Each entry supplies the agent's
-  full initialization data. Omit `start_data` to use the agent's normal startup behavior.
-- `repetitions` defaults to one. The matrix can contain up to 100 trials.
-  `max_concurrency` defaults to four and accepts values from 1 to 20.
-  `trial_timeout_seconds` defaults to 300 and covers the agent execution and its evaluation.
-  It must be at least one second.
+Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
+[Set up the eval suite](#run-an-eval-suite), then register `AgentExperiment` on the task queue
+that runs the suite. In `AgentExperimentInput`, use `eval_suite` for the suite's Workflow Type,
+`agent` for the agent's Workflow Type, and `agent_task_queue` for the queue the agent's worker
+polls. The agent's queue can be the experiment and suite's task queue or a different one.
 
-Each case, variant, and repetition starts a fresh agent execution with the case as its
-initial message. Once the agent closes after going idle, the eval suite scores turn 1,
-including turns with a handler error. The workflow returns its Workflow ID (`experiment_id`),
-Run ID (`experiment_run_id`), and one row per trial in case, variant, and one-based repetition
-order. Each row includes the available execution and turn references, the suite verdict,
-evaluator results, and workflow errors. The result is available subject to Temporal retention.
+Give each case and variant a unique ID within its list. A variant's `start_data` supplies the
+agent's full initialization data. Omit it to use the agent's normal startup behavior.
+A **trial** is one run of one case with one variant. `repetitions` controls how many trials to
+run for each pair and defaults to one.
 
-Run the [CSV-to-JSON experiment](../../python/examples/pydantic_docker/README.md) to see
-three prompt variants run against one case in Docker. An Activity evaluator reopens each turn’s
-retained container and scores the JSON file it finds there.
+- `max_concurrency` limits the number of trials in flight. It defaults to four and must be
+  positive.
+- `trial_timeout_seconds` gives each trial a shared time budget for running the agent and its
+  eval suite. It defaults to 300 seconds and must be at least one second.
+
+Each trial starts a fresh agent with the case as its initial message. After the agent closes,
+the suite evaluates the trial's final turn. Trials currently send one message, so that is
+turn 1. A completed turn can be scored even if its handler reported an error.
+The result includes `experiment_id` and `experiment_run_id`, plus one row per trial grouped
+by case and then variant in input order. Within each pair, repetitions are numbered starting
+at 1. Each row includes the available execution and turn references, suite verdict, evaluator
+results, and workflow errors. The result is available subject to Temporal retention.
 
 ## Choose the events to inspect
 

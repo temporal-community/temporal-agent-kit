@@ -33,6 +33,9 @@ pyrightconfig.json
 # Local LLM configs
 .claude/
 
+# Private efficacy checkouts, local tools, and trial artifacts.
+/.aif-local/
+
 # Bazel
 /bazel-*
 user.bazelrc

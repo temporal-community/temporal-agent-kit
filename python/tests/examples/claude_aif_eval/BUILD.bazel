@@ -1,0 +1,17 @@
+load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+
+agent_kit_pytest_test(
+    name = "test_efficacy",
+    srcs = ["test_efficacy.py"],
+    imports = ["../../.."],
+    deps = [
+        "//python/examples/claude_aif_eval:container",
+        "//python/examples/claude_aif_eval:model",
+        "//python/examples/claude_aif_eval:run",
+        "//python/examples/claude_aif_eval:workflow",
+        "//python/tests:conftest",
+        "@pypi//aiohttp",
+        "@pypi//pytest",
+        "@pypi//temporalio",
+    ],
+)

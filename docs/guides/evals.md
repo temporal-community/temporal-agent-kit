@@ -7,7 +7,8 @@ native `AgentEvent` envelopes.
 ## Run an eval suite
 
 Import `EvaluatorInput` and `EvaluatorResult` from `temporal_agent_kit.evals`. Declare an async
-evaluator with the signature `(EvaluatorInput) -> EvaluatorResult`.
+evaluator with the signature `(EvaluatorInput) -> EvaluatorResult[T]`, where `T` is the
+type of its completed value. Use a scalar, an enum, or a Pydantic model.
 
 - `@agent.evaluator_defn` runs the evaluator inline as Workflow code inside the eval suite.
   It follows Workflow rules: it must be deterministic, and it does any I/O, such as model
@@ -20,11 +21,10 @@ Both decorators accept `name=` to override the function name used as the suite r
 An Activity evaluator uses the same name as its Activity type and exposes its Activity body
 as `.activity`. Calling the decorated evaluator from Workflow code schedules that Activity.
 
-Set `pass_fail=True` on either decorator to include the evaluator in the suite verdict.
-When the evaluator completes, return its own `verdict` as `PassFail.PASS` or
-`PassFail.FAIL`. Import `PassFail` from `temporal_agent_kit.evals`. Include the
-measured `value` when there is one, and use `details` for supporting data such as a threshold that `value` was measured against to determine the `verdict`.
-The Kit records `pass_fail=True` on the result even when the evaluator skips or errors.
+A suite declares `checks` and `observations`. A check pairs an evaluator with a
+deterministic rule that decides whether its value passes. An observation reports the
+evaluator's result without affecting the suite verdict. A suite needs at least one
+check or observation.
 
 The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
 `model_call_count` to count the calls the source agent started.
@@ -36,14 +36,14 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 
 
 @agent.evaluator_defn
-async def count_model_calls(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def count_model_calls(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     events = evaluation.turn_events.source_events
     return EvaluatorResult(status="completed", value=events.model_call_count)
 
 
 @agent.eval_suite_defn
 class ModelCallEvals:
-    evaluators = (count_model_calls,)
+    observations = (count_model_calls,)
 
 
 plugin = AgentKitPlugin(evaluators=ModelCallEvals.evaluators)
@@ -52,11 +52,12 @@ plugin = AgentKitPlugin(evaluators=ModelCallEvals.evaluators)
 Add `ModelCallEvals` to the worker's `workflows` list and use the plugin when connecting
 its client. The plugin registers the capture Activity and any Activity-backed evaluators.
 Their names must be unique among the Activities on that worker. To host several suites on
-one worker, pass their combined evaluator lists to the plugin.
+one worker, pass their combined evaluator lists to the plugin. The plugin registers a
+shared evaluator once.
 
 After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
 returned when the agent accepted the message. Run the suite with a Kit-configured client
-on the task queue where you registered it. A turn with one model call prints `1.0`.
+on the task queue where you registered it. A turn with one model call prints `1`.
 Try an ordinary greeting, then a request that uses a tool, and compare the counts.
 
 ```python
@@ -70,17 +71,79 @@ result = await client.execute_workflow(
     id=f"model-calls-{uuid4()}",
     task_queue=task_queue,
 )
-print(result.results["count_model_calls"].value)
+print(result.observations["count_model_calls"].value)
 ```
 
 A suite can evaluate turns from several agent types. The Kit captures retained events
-once, runs the evaluators, and returns an `EvalSuiteResult` keyed by evaluator name.
+once per suite run and returns an `EvalSuiteResult`. The `checks` and `observations`
+mappings are keyed by evaluator name.
 When External Storage is configured, the Temporal SDK applies its size threshold and
 driver selection to the trajectory and scores. Payloads below the threshold stay inline
 in Workflow history. For offloaded payloads, history contains a native claim check and
 the SDK retrieves the data.
 
-### Add a pass/fail evaluator
+### Reuse an evaluator with different pass criteria
+
+A short-answer suite and a support suite can use the same word count with different
+limits. Define both suites after the evaluator, add both to the worker's `workflows`
+list, and configure its client with the plugin below.
+
+```python
+from temporal_agent_kit.evals import AtMost, Check
+
+
+@agent.evaluator_defn
+async def reply_word_count(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
+    lengths = [
+        len(text.split())
+        for message in evaluation.turn_events.source_events.handler_messages
+        if message.direction == "output"
+        and isinstance(text := message.payload.get("text"), str)
+        and text.strip()
+    ]
+    if not lengths:
+        return EvaluatorResult(status="skipped", reasoning="No nonblank reply to measure.")
+    return EvaluatorResult(status="completed", value=max(lengths))
+
+
+@agent.eval_suite_defn
+class ShortAnswerEvals:
+    checks = (Check(reply_word_count, passes=AtMost(40)),)
+
+
+@agent.eval_suite_defn
+class SupportAnswerEvals:
+    checks = (Check(reply_word_count, passes=AtMost(200)),)
+
+
+plugin = AgentKitPlugin(
+    evaluators=(*ShortAnswerEvals.evaluators, *SupportAnswerEvals.evaluators)
+)
+```
+
+To compare the policies, run both suites for the same completed turn. For a longest
+reply of 52 words, this prints `52 40 fail` and `52 200 pass`.
+
+```python
+source = AgentTurn(workflow_id=workflow_id, run_id=run_id, turn_number=turn_number)
+for suite in (ShortAnswerEvals, SupportAnswerEvals):
+    result = await client.execute_workflow(
+        suite.run,
+        source,
+        id=f"{suite.__name__}-{uuid4()}",
+        task_queue=task_queue,
+    )
+    check = result.checks["reply_word_count"]
+    assert check.threshold is not None
+    print(check.result.value, check.threshold.value, check.outcome.value)
+```
+
+`AtMost` includes its operator and threshold in the returned check result. A custom
+`passes` callable receives the typed evaluator value and returns a boolean. Treat
+that value as read-only. The callable runs as Workflow code and must be synchronous
+and deterministic.
+
+### Check reply relevance in context
 
 This evaluator judges the source agent's latest completed reply in the selected turn.
 It gives the judge the retained conversation through that reply, including earlier turns,
@@ -91,10 +154,11 @@ choose a model that supports structured outputs with `OPENAI_MODEL`.
 ```python
 import json
 import os
+from typing import Literal
 
 from temporalio import workflow
 from temporal_agent_kit import agent
-from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult, PassFail
+from temporal_agent_kit.evals import Check, EvaluatorInput, EvaluatorResult
 
 with workflow.unsafe.imports_passed_through():
     from openai import AsyncOpenAI
@@ -103,11 +167,11 @@ with workflow.unsafe.imports_passed_through():
 
 class RelevanceJudgment(BaseModel):
     reason: str
-    verdict: PassFail
+    verdict: Literal["pass", "fail"]
 
 
-@agent.activity_evaluator_defn(pass_fail=True)
-async def reply_relevance(evaluation: EvaluatorInput) -> EvaluatorResult:
+@agent.activity_evaluator_defn
+async def reply_relevance(evaluation: EvaluatorInput) -> EvaluatorResult[RelevanceJudgment]:
     messages = evaluation.events.source_events.handler_messages
     reply_indices = [
         index
@@ -151,25 +215,26 @@ Give a short reason grounded in the conversation.
     judgment = response.output_parsed
     if judgment is None:
         raise ValueError("The judge did not return a relevance verdict.")
-    return EvaluatorResult(
-        status="completed", verdict=judgment.verdict, reasoning=judgment.reason
-    )
+    return EvaluatorResult(status="completed", value=judgment, reasoning=judgment.reason)
 ```
 
-In the module from the previous example, define `reply_relevance` and `count_model_calls`
-before the suite class. Replace the original suite and plugin definitions with the following code.
+Define this suite after `reply_relevance` and `count_model_calls`. Register
+`ReplyQualityEvals` in the worker's `workflows` list and restart it with this plugin.
 
 ```python
 @agent.eval_suite_defn
-class ModelCallEvals:
-    evaluators = (count_model_calls, reply_relevance)
+class ReplyQualityEvals:
+    checks = (Check(reply_relevance, passes=lambda judgment: judgment.verdict == "pass"),)
+    observations = (count_model_calls,)
 
 
-plugin = AgentKitPlugin(evaluators=ModelCallEvals.evaluators)
+plugin = AgentKitPlugin(evaluators=ReplyQualityEvals.evaluators)
 ```
 
-Restart the worker with the updated suite and plugin, then run the suite as before. Read the
-judge's result in `result.results["reply_relevance"]` and the suite's verdict in `result.verdict`.
+Run `ReplyQualityEvals.run` for a completed turn. Read the judge's structured result
+in `result.checks["reply_relevance"].result.value` and the suite verdict in
+`result.verdict`. The check rule receives a `RelevanceJudgment`. The returned suite
+result represents its fields as JSON.
 
 ### Evaluator contract
 
@@ -209,10 +274,16 @@ retry policy before becoming results. The runner still returns the other evaluat
 An execution error is final for that eval run. After deploying a fix, start the suite
 again for the same `AgentTurn` while the source stream still retains it.
 
-The suite Workflow returns an overall `verdict` alongside the individual results. Among
-evaluators with `pass_fail=True`, a failure gives `fail`. If none fail and at least one
-errors, the verdict is `incomplete`. Otherwise, if there are no failures or errors and at least one `pass`, the result is `pass`.
-If all of those evaluators skip or there are none, the verdict is `unscored`.
+Checks apply their rule only to completed evaluator results. If a rule raises, the
+check records the exception and preserves the evaluator's result. Skipped and errored
+evaluator results produce the corresponding check outcomes.
+
+The suite determines its verdict from the checks, in this order.
+
+- `fail` if any check fails.
+- `incomplete` if any check errors and none fail.
+- `pass` if at least one check passes and none fail or error.
+- `unscored` if every check skipped or the suite has no checks.
 
 ## Choose the events to inspect
 

@@ -31,16 +31,16 @@ streaming activity, to the live turn stream the web UI consumes.
 The `OpenAIHelloEvals` suite lists the evaluators, and the worker registers the suite
 alongside the agent Workflow.
 The two judge Activities call the OpenAI Responses API directly for structured results.
-Only the context and brevity evaluators contribute to the suite verdict. The suite also
-reports token usage, request type, and tool-error count.
-The brevity evaluator also records the longest reply's word count and the configured limit
-alongside its own verdict.
+The suite checks context use and applies a 40-word limit to the longest reply. Those
+checks determine the suite verdict. The word-count check records both the measured
+count and the threshold. The suite also reports token usage, request type, and tool-error
+count as observations.
 
 | Evaluator | Execution | Result |
 | --- | --- | --- |
 | `count_failed_tools` | Activity | Number of failed tool calls on the selected turn, including subagents. Reports an error if child turn evidence is missing. |
 | `full_context_understanding` | Activity with an OpenAI judge | Pass or fail on the use of relevant earlier context, or skipped when the turn is self-contained |
-| `reply_is_brief` | Activity | Pass or fail against a 40-word limit per reply from the source agent on the selected turn |
+| `reply_word_count` | Activity | Word count of the longest source agent reply in the selected turn, or skipped when there is no reply |
 | `total_input_tokens` | Activity | Cumulative model input tokens through the selected turn, or skipped when usage is incomplete |
 | `request_type` | Activity with an OpenAI judge | `greeting`, `weather_request`, `general_question`, or `other` for the selected request |
 
@@ -61,8 +61,9 @@ result = await client.execute_workflow(
     id=eval_workflow_id,
     task_queue="openai-hello",
 )
-print(result.results["count_failed_tools"])
-print(result.results["request_type"])
+print(result.observations["count_failed_tools"])
+print(result.observations["request_type"])
+print(result.checks["reply_word_count"])
 print(result.verdict)
 ```
 

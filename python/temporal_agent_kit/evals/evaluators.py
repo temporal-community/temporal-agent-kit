@@ -6,11 +6,19 @@ import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import StrEnum
 from functools import wraps
-from typing import Literal, NamedTuple, get_type_hints, overload
+from typing import (
+    Any,
+    Generic,
+    Literal,
+    Protocol,
+    Self,
+    TypeVar,
+    get_type_hints,
+    overload,
+)
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
@@ -18,7 +26,12 @@ from temporalio.exceptions import ApplicationError
 from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 
-__all__ = ["EvaluatorInput", "EvaluatorResult", "PassFail", "activity_evaluator_defn", "evaluator_defn"]
+__all__ = [
+    "EvaluatorInput",
+    "EvaluatorResult",
+    "activity_evaluator_defn",
+    "evaluator_defn",
+]
 
 
 @dataclass(frozen=True)
@@ -34,146 +47,103 @@ class EvaluatorInput:
         return self.events._for_turn_tree(self.turn_id)
 
 
-class PassFail(StrEnum):
-    """A binary verdict from an evaluator."""
-
-    PASS = "pass"
-    FAIL = "fail"
+_Value = TypeVar("_Value")
 
 
-class EvaluatorResult(BaseModel):
-    """The outcome of one evaluator. A numeric value can have an inclusive range.
-
-    The Kit populates `pass_fail` from the evaluator's decorator when running a suite.
-    """
+class EvaluatorResult(BaseModel, Generic[_Value]):
+    """The status and typed value returned by an evaluator."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     status: Literal["completed", "skipped", "error"]
-    value: float | str | None = None
-    value_range: tuple[float, float] | None = None
-    verdict: PassFail | None = None
-    details: dict[str, JsonValue] | None = None
-    pass_fail: bool = False
+    value: _Value | None = None
     reasoning: str | None = None
     error_kind: Literal["reported", "execution"] | None = None
 
+    @classmethod
+    def __class_getitem__(cls, typevar_values: type[Any] | tuple[type[Any], ...]):
+        # Pydantic registers module-level specializations for pickling. Specialize
+        # from a function so this also works when the sandbox only imported the package.
+        return super().__class_getitem__(typevar_values)
+
     @model_validator(mode="after")
-    def _validate_outcome(self) -> EvaluatorResult:
-        if self.verdict is not None:
-            self.pass_fail = True
-        if self.status == "completed" and self.pass_fail and self.verdict is None:
-            raise ValueError("completed pass/fail outcomes require a verdict")
-        if self.status == "completed" and self.value is None and self.verdict is None:
-            raise ValueError("completed outcomes require a value or verdict")
+    def _validate_outcome(self) -> Self:
+        if self.status == "completed" and self.value is None:
+            raise ValueError("completed outcomes require a value")
         if self.status != "completed" and (
-            self.value is not None or self.verdict is not None or not (self.reasoning or "").strip()
+            self.value is not None or not (self.reasoning or "").strip()
         ):
             raise ValueError(
-                "skipped and error outcomes require reasoning and cannot include a value or verdict"
+                "skipped and error outcomes require reasoning and cannot include a value"
             )
         if self.status != "error" and self.error_kind is not None:
             raise ValueError("error_kind is only allowed for error outcomes")
-        if self.value_range is None:
-            return self
-        if self.value is None or isinstance(self.value, str):
-            raise ValueError("value_range requires a numeric value")
-        lower, upper = self.value_range
-        if lower > upper:
-            raise ValueError(
-                "value_range lower bound must be less than or equal to its upper bound"
-            )
-        if not lower <= self.value <= upper:
-            raise ValueError("value must be within value_range")
         return self
 
 
-Evaluator = Callable[[EvaluatorInput], Awaitable[EvaluatorResult]]
+class Evaluator(Protocol[_Value]):
+    @property
+    def __name__(self) -> str: ...
+
+    def __call__(self, evaluation: EvaluatorInput, /) -> Awaitable[EvaluatorResult[_Value]]: ...
+
+
 _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
 _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
 
 
-class _EvaluatorMetadata(NamedTuple):
-    name: str
-    pass_fail: bool
+def _get_evaluator_name(evaluator: object) -> str | None:
+    name = getattr(evaluator, _EVALUATOR_ATTR, None)
+    return name if callable(evaluator) and isinstance(name, str) else None
 
 
-def _get_evaluator_metadata(evaluator: object) -> _EvaluatorMetadata | None:
-    metadata = getattr(evaluator, _EVALUATOR_ATTR, None)
-    # A passed-through evaluator can carry a metadata type from outside the Workflow sandbox.
-    if not callable(evaluator) or not isinstance(metadata, tuple) or len(metadata) != 2:
-        return None
-    name, pass_fail = metadata
-    if not isinstance(name, str) or not isinstance(pass_fail, bool):
-        return None
-    return _EvaluatorMetadata(name=name, pass_fail=pass_fail)
-
-
-def _validate_evaluator_result(outcome: EvaluatorResult, *, pass_fail: bool) -> EvaluatorResult:
-    if outcome.status == "completed":
-        if pass_fail and outcome.verdict is None:
-            raise ApplicationError(
-                "pass_fail=True requires a verdict", type="InvalidEvaluatorResult", non_retryable=True
-            )
-        if not pass_fail and outcome.verdict is not None:
-            raise ApplicationError(
-                "a verdict requires pass_fail=True", type="InvalidEvaluatorResult", non_retryable=True
-            )
-    outcome.pass_fail = pass_fail
-    return outcome
+@overload
+def evaluator_defn(fn: Evaluator[_Value], /, *, name: str | None = None) -> Evaluator[_Value]: ...
 
 
 @overload
 def evaluator_defn(
-    fn: Evaluator, /, *, name: str | None = None, pass_fail: bool = False
-) -> Evaluator: ...
-
-
-@overload
-def evaluator_defn(
-    *, name: str | None = None, pass_fail: bool = False
-) -> Callable[[Evaluator], Evaluator]: ...
+    *, name: str | None = None
+) -> Callable[[Evaluator[_Value]], Evaluator[_Value]]: ...
 
 
 def evaluator_defn(
-    fn: Evaluator | None = None, /, *, name: str | None = None, pass_fail: bool = False
-) -> Evaluator | Callable[[Evaluator], Evaluator]:
+    fn: Evaluator[_Value] | None = None, /, *, name: str | None = None
+) -> Evaluator[_Value] | Callable[[Evaluator[_Value]], Evaluator[_Value]]:
     """Define an async evaluator that runs inline as deterministic eval suite Workflow code."""
-    return _define_evaluator(fn, kind="inline", name=name, pass_fail=pass_fail)
+    return _define_evaluator(fn, kind="inline", name=name)
 
 
 @overload
 def activity_evaluator_defn(
-    fn: Evaluator, /, *, name: str | None = None, pass_fail: bool = False
-) -> Evaluator: ...
+    fn: Evaluator[_Value], /, *, name: str | None = None
+) -> Evaluator[_Value]: ...
 
 
 @overload
 def activity_evaluator_defn(
-    *, name: str | None = None, pass_fail: bool = False
-) -> Callable[[Evaluator], Evaluator]: ...
+    *, name: str | None = None
+) -> Callable[[Evaluator[_Value]], Evaluator[_Value]]: ...
 
 
 def activity_evaluator_defn(
-    fn: Evaluator | None = None, /, *, name: str | None = None, pass_fail: bool = False
-) -> Evaluator | Callable[[Evaluator], Evaluator]:
+    fn: Evaluator[_Value] | None = None, /, *, name: str | None = None
+) -> Evaluator[_Value] | Callable[[Evaluator[_Value]], Evaluator[_Value]]:
     """Return a Workflow dispatcher with the registered Activity body on `.activity`.
 
     The evaluator name defaults to the function name. Pass `name` to override the
     result key and the Activity type.
     """
-    return _define_evaluator(fn, kind="activity", name=name, pass_fail=pass_fail)
+    return _define_evaluator(fn, kind="activity", name=name)
 
 
 def _define_evaluator(
-    fn: Evaluator | None, *, kind: _EvaluatorKind, name: str | None, pass_fail: bool
-) -> Evaluator | Callable[[Evaluator], Evaluator]:
+    fn: Evaluator[_Value] | None, *, kind: _EvaluatorKind, name: str | None
+) -> Evaluator[_Value] | Callable[[Evaluator[_Value]], Evaluator[_Value]]:
     decorator = "@agent.evaluator_defn" if kind == "inline" else "@agent.activity_evaluator_defn"
-    if not isinstance(pass_fail, bool):
-        raise TypeError(f"{decorator} requires pass_fail to be a bool")
 
-    def decorate(evaluator: Evaluator) -> Evaluator:
+    def decorate(evaluator: Evaluator[_Value]) -> Evaluator[_Value]:
         if hasattr(evaluator, _EVALUATOR_ATTR):
             raise TypeError(f"{decorator} requires a function with only one evaluator decorator")
         parameters = tuple(inspect.signature(evaluator).parameters.values())
@@ -181,29 +151,53 @@ def _define_evaluator(
             not inspect.iscoroutinefunction(evaluator)
             or len(parameters) != 1
             or parameters[0].kind
-            not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            not in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
         ):
             raise TypeError(
-                f"{decorator} requires an async function taking one EvaluatorInput"
+                f"{decorator} on {evaluator.__name__} requires an async function taking one EvaluatorInput"
             )
-        hints = get_type_hints(evaluator)
+        try:
+            hints = get_type_hints(evaluator)
+        except NameError as exc:
+            raise TypeError(
+                f"{decorator} on {evaluator.__name__} cannot resolve its annotations: {exc}"
+            ) from exc
+        result_type = hints.get("return")
         if (
             hints.get(parameters[0].name) is not EvaluatorInput
-            or hints.get("return") is not EvaluatorResult
+            or not isinstance(result_type, type)
+            or not issubclass(result_type, EvaluatorResult)
         ):
-            raise TypeError(f"{decorator} requires (EvaluatorInput) -> EvaluatorResult")
+            raise TypeError(
+                f"{decorator} on {evaluator.__name__} requires "
+                "(EvaluatorInput) -> EvaluatorResult[T]"
+            )
 
         evaluator_name = evaluator.__name__ if name is None else name
-        if not evaluator_name.strip():
-            raise ValueError(f"{decorator} requires a non-blank name")
+        if not isinstance(evaluator_name, str) or not evaluator_name.strip():
+            raise ValueError(f"{decorator} on {evaluator.__name__} requires a non-blank name")
 
         @wraps(evaluator, updated=())
-        async def evaluate(evaluation: EvaluatorInput) -> EvaluatorResult:
+        async def evaluate(evaluation: EvaluatorInput) -> EvaluatorResult[_Value]:
             result = await evaluator(evaluation)
+            if not isinstance(result, EvaluatorResult):
+                raise ApplicationError(
+                    f"{evaluator_name} returned {type(result).__name__}; expected EvaluatorResult",
+                    type="InvalidEvaluatorResult",
+                    non_retryable=True,
+                )
             try:
                 # Validate a fresh snapshot because the author may have mutated the result.
-                outcome = EvaluatorResult.model_validate(
-                    result.model_dump() if isinstance(result, EvaluatorResult) else result
+                outcome = result_type.model_validate(
+                    {
+                        "status": result.status,
+                        "value": result.value,
+                        "reasoning": result.reasoning,
+                        "error_kind": result.error_kind,
+                    }
                 )
             except ValidationError as exc:
                 reason = exc.errors(include_input=False, include_url=False)[0]["msg"]
@@ -212,29 +206,31 @@ def _define_evaluator(
                 ) from None
             if outcome.status == "error":
                 outcome.error_kind = "reported"
-            return _validate_evaluator_result(outcome, pass_fail=pass_fail)
+            return outcome
 
         decorated = evaluate
         if kind == "activity":
-            @activity.defn(name=evaluator_name)
-            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult:
+
+            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult[_Value]:
                 return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
 
+            # The SDK uses the Activity annotation to decode the result in the Workflow.
+            run.__annotations__["return"] = result_type
+            activity_body = activity.defn(name=evaluator_name)(run)
+
             @wraps(evaluator, updated=())
-            async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult:
+            async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult[_Value]:
                 return await workflow.execute_activity(
-                    run,
+                    activity_body,
                     args=[evaluation.events.all, evaluation.turn_id],
                     start_to_close_timeout=timedelta(minutes=5),
                     retry_policy=_EVALUATOR_RETRY,
                 )
 
-            vars(dispatch)["activity"] = run
+            vars(dispatch)["activity"] = activity_body
             decorated = dispatch
 
-        vars(decorated)[_EVALUATOR_ATTR] = _EvaluatorMetadata(
-            name=evaluator_name, pass_fail=pass_fail
-        )
+        vars(decorated)[_EVALUATOR_ATTR] = evaluator_name
         return decorated
 
     return decorate(fn) if fn is not None else decorate

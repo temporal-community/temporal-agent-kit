@@ -33,14 +33,6 @@ py_library(
 )
 
 py_library(
-    name = "_constants",
-    srcs = ["_constants.py"],
-    imports = ["../../.."],
-    visibility = ["//python:__subpackages__"],
-    deps = ["@pypi//temporalio_claude_agent_sdk"],
-)
-
-py_library(
     name = "_agent_kit_client",
     srcs = ["_agent_kit_client.py"],
     imports = ["../../.."],

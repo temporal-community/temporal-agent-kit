@@ -45,7 +45,6 @@ py_library(
         "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
         "//python/temporal_agent_kit/ai_sdks:typesafe",
         "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
-        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:_constants",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
         "//python/temporal_agent_kit/ai_sdks/jev:__init__",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",

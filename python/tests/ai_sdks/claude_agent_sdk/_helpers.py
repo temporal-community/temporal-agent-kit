@@ -27,6 +27,12 @@ from claude_agent_sdk import (
 )
 from temporalio import workflow
 from temporalio.client import WorkflowHandle
+from temporalio.claude_agent_sdk._constants import (
+    CLOSE_OPTIONS,
+    CONNECT_OPTIONS,
+    READ_OPTIONS,
+    WRITE_OPTIONS,
+)
 from temporalio.contrib.workflow_streams import WorkflowStream
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
@@ -58,12 +64,6 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
     AgentKitClaudeSDKClient,
     AgentKitConnectionHooks,
     ClaudeAgentSDKPlugin,
-)
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import (
-    CLOSE_OPTIONS,
-    CONNECT_OPTIONS,
-    READ_OPTIONS,
-    WRITE_OPTIONS,
 )
 from temporal_agent_kit.plugin import AgentKitPlugin
 

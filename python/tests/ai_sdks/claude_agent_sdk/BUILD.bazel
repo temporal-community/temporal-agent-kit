@@ -14,10 +14,10 @@ py_library(
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
-        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:_constants",
         "@pypi//claude_agent_sdk",
         "@pypi//pytest",
         "@pypi//temporalio",
+        "@pypi//temporalio_claude_agent_sdk",
     ],
 )
 

@@ -21,10 +21,11 @@ with workflow.unsafe.imports_passed_through():
         AgentExperiment,
         AgentExperimentInput,
         AgentVariant,
+        Check,
+        CheckOutcome,
         EvaluatorInput,
         EvaluatorResult,
         ExperimentTask,
-        PassFail,
     )
     from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -68,21 +69,25 @@ class ExperimentTestAgent:
         return Reply(text=request.text + self._settings.suffix)
 
 
-@agent.evaluator_defn(pass_fail=True)
-async def has_reply(evaluation: EvaluatorInput) -> EvaluatorResult:
-    events = evaluation.turn_events.source_events
-    reply_count = len(events.replies)
+@agent.evaluator_defn
+async def count_replies(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     return EvaluatorResult(
-        status="completed",
-        value=reply_count,
-        verdict=PassFail.PASS if reply_count else PassFail.FAIL,
-        details={"reply_text": events.reply_text} if reply_count == 1 else None,
+        status="completed", value=len(evaluation.turn_events.source_events.replies)
     )
+
+
+@agent.evaluator_defn
+async def reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
+    text = evaluation.turn_events.source_events.reply_text
+    if text is None:
+        return EvaluatorResult(status="skipped", reasoning="No reply.")
+    return EvaluatorResult(status="completed", value=text)
 
 
 @agent.eval_suite_defn
 class ExperimentTestEvals:
-    evaluators = (has_reply,)
+    checks = (Check(count_replies, passes=lambda count: count > 0),)
+    observations = (reply_text,)
 
 
 def _input(**overrides) -> AgentExperimentInput:
@@ -165,15 +170,18 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         assert row.eval_result.source == row.agent_turn
         assert row.agent_error is None
         assert row.eval_error is None
+        reply_check = row.eval_result.checks["count_replies"]
         if (row.task_id, row.variant_id) == ("beta", "variant"):
-            assert row.eval_result.results["has_reply"].value == 0
+            assert reply_check.result.value == 0
+            assert reply_check.outcome is CheckOutcome.FAIL
             assert row.eval_result.verdict == "fail"
         else:
             suffix = "?" if row.variant_id == "variant" else "!"
-            assert row.eval_result.results["has_reply"].value == 1
-            assert row.eval_result.results["has_reply"].details == {
-                "reply_text": row.task_id + suffix
-            }
+            assert reply_check.result.value == 1
+            assert reply_check.outcome is CheckOutcome.PASS
+            assert (
+                row.eval_result.observations["reply_text"].value == row.task_id + suffix
+            )
             assert row.eval_result.verdict == "pass"
         assert (
             child_completed[row.agent_execution.workflow_id]
@@ -232,7 +240,7 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
             AgentExperiment.run, request, id="start-data", task_queue="experiments"
         )
     ).trials
-    assert baseline.eval_result.results["has_reply"].value == 1
+    assert baseline.eval_result.checks["count_replies"].result.value == 1
     assert invalid.agent_execution is not None
     assert invalid.agent_error == "Child Workflow execution failed"
     assert invalid.agent_turn is None

@@ -77,7 +77,6 @@ from temporal_agent_kit.agent_workflow import (
     AgentInitData,
     agent_init_data,
 )
-from temporal_agent_kit.stream_context import TurnStreamContext
 
 
 def _ctx(tool_name: str, **kwargs) -> AutoApprovalContext:
@@ -108,7 +107,6 @@ async def _run_evaluator(runner, tool_name: str, **kwargs):
     return await runner._run_auto_mode_evaluator(
         _ctx(tool_name, **kwargs),
         tool_id=f"call-{tool_name}",
-        stream=TurnStreamContext(turn_id="turn-1", turn_number=1, agent_id="a1b2c3"),
     )
 
 # ---------------------------------------------------------------------------

@@ -114,10 +114,10 @@ To add the SDK to an existing project:
 
 ```bash
 # Python
-uv add 'temporal-agent-kit[ui]==0.14.0'
+uv add 'temporal-agent-kit[ui]==0.15.0'
 
 # TypeScript
-npm install --save-exact @temporalio/agent-kit@0.7.0 @temporalio/agent-kit-worker@0.7.0
+npm install --save-exact @temporalio/agent-kit@0.8.0 @temporalio/agent-kit-worker@0.8.0
 ```
 
 The [Python manual setup](python/README.md#build-with-it--install-from-pypi) covers model

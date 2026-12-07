@@ -162,6 +162,7 @@ manifest:
     temporalio.activity: temporalio
     temporalio.api: temporalio
     temporalio.bridge: temporalio
+    temporalio.claude_agent_sdk: temporalio_claude_agent_sdk
     temporalio.client: temporalio
     temporalio.common: temporalio
     temporalio.contrib: temporalio

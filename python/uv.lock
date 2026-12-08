@@ -3291,6 +3291,7 @@ claude-agent-sdk = [
     { name = "claude-agent-sdk" },
     { name = "mcp" },
     { name = "temporalio" },
+    { name = "temporalio-claude-agent-sdk" },
 ]
 code-mode = [
     { name = "pydantic-monty" },
@@ -3354,6 +3355,7 @@ dev = [
     { name = "strands-agents" },
     { name = "temporal-nexus-mcp" },
     { name = "temporalio", extra = ["aioboto3", "opentelemetry"] },
+    { name = "temporalio-claude-agent-sdk" },
     { name = "temporalio-mcp" },
     { name = "temporalio-typesafe" },
     { name = "typesafe-sdk" },
@@ -3400,6 +3402,7 @@ requires-dist = [
     { name = "temporalio", extras = ["aioboto3"], marker = "extra == 's3'", specifier = ">=1.35.0" },
     { name = "temporalio", extras = ["opentelemetry"], marker = "extra == 'nexus-mcp'", specifier = ">=1.35.0" },
     { name = "temporalio", extras = ["opentelemetry"], marker = "extra == 'openai-agents'", specifier = ">=1.35.0" },
+    { name = "temporalio-claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.0.4,<0.0.5" },
     { name = "temporalio-mcp", marker = "extra == 'strands-agents'", specifier = ">=0.2.0,<0.3" },
     { name = "temporalio-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.0.1,<0.1" },
 ]
@@ -3431,6 +3434,7 @@ dev = [
     { name = "temporalio", specifier = ">=1.36.0,<2" },
     { name = "temporalio", extras = ["aioboto3"], specifier = ">=1.35.0" },
     { name = "temporalio", extras = ["opentelemetry"], specifier = ">=1.35.0" },
+    { name = "temporalio-claude-agent-sdk", specifier = ">=0.0.4,<0.0.5" },
     { name = "temporalio-mcp", specifier = ">=0.2.0,<0.3" },
     { name = "temporalio-typesafe", specifier = ">=0.0.1,<0.1" },
     { name = "typesafe-sdk", specifier = ">=0.6.0" },
@@ -3515,6 +3519,19 @@ aioboto3 = [
 opentelemetry = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
+]
+
+[[package]]
+name = "temporalio-claude-agent-sdk"
+version = "0.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "claude-agent-sdk" },
+    { name = "temporalio" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/03/b8/cdfc8fdc2f3bac7f74637db9d8bd9daa3ef4759f111dc1c18480dd5b4503/temporalio_claude_agent_sdk-0.0.4.tar.gz", hash = "sha256:609d9f8bc37e275f8654494a8dd227743113f02fa0ac6e1737e1c40745038fb6", size = 16080, upload-time = "2026-12-07T22:47:52.334Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bf/da/57b6bcdc42cbe5d831d8f13950091b0a5bf1fdb613d9efd372193eec7cd1/temporalio_claude_agent_sdk-0.0.4-py3-none-any.whl", hash = "sha256:ec470b8331d1a7cfc65f9e838d56a082500b063a1915dffb292e695270ab3556", size = 19430, upload-time = "2026-12-07T22:47:51.294Z" },
 ]
 
 [[package]]

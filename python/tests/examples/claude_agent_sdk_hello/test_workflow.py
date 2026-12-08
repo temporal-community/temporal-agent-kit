@@ -35,6 +35,12 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from temporalio.claude_agent_sdk._constants import (
+    CLOSE_OPTIONS,
+    CONNECT_OPTIONS,
+    READ_OPTIONS,
+    WRITE_OPTIONS,
+)
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -57,12 +63,6 @@ from temporal_agent_kit.agent_protocol import (
     ToolStartEvent,
 )
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitConnectionHooks, ClaudeAgentSDKPlugin
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._constants import (
-    CLOSE_OPTIONS,
-    CONNECT_OPTIONS,
-    READ_OPTIONS,
-    WRITE_OPTIONS,
-)
 from temporal_agent_kit.plugin import AgentKitPlugin
 
 _CODE_SCRIPT = """\

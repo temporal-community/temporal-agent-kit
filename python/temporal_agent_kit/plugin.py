@@ -62,7 +62,7 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
-from temporal_agent_kit.evals.evaluators import _EVALUATOR_ATTR
+from temporal_agent_kit.evals.evaluators import _get_evaluator_name
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
@@ -131,10 +131,12 @@ def _tool_activities(
     return bodies
 
 
-def _evaluator_activities(evaluators: Sequence[Evaluator]) -> list[Callable[..., Any]]:
+def _evaluator_activities(
+    evaluators: Sequence[Evaluator[Any]],
+) -> list[Callable[..., Any]]:
     bindings: dict[str, Callable[..., Any]] = {}
     for evaluator in evaluators:
-        if not callable(evaluator) or not isinstance(getattr(evaluator, _EVALUATOR_ATTR, None), str):
+        if _get_evaluator_name(evaluator) is None:
             raise TypeError(
                 f"AgentKitPlugin(evaluators=...) got {evaluator!r}, which is not an Agent Kit "
                 "evaluator. Pass evaluators declared with @agent.evaluator_defn or "
@@ -211,7 +213,7 @@ class AgentKitPlugin(SimplePlugin):
         *,
         tools: Sequence[Callable[..., Any]] = (),
         filesystems: Sequence[type[AnyFileSystem]] = (),
-        evaluators: Sequence[Evaluator] = (),
+        evaluators: Sequence[Evaluator[Any]] = (),
         # Defaulting to the shared local storage rather than to ``None`` keeps ``None`` free
         # to mean the one other thing a caller might want: no offloading at all.
         large_payload_offload: ExternalStorage | None = DEFAULT_PAYLOAD_STORAGE,
@@ -312,9 +314,7 @@ def _data_converter(
     if converter is None:
         converter = DataConverter(payload_converter_class=PydanticPayloadConverter)
     elif converter.payload_converter_class is DefaultPayloadConverter:
-        converter = dataclasses.replace(
-            converter, payload_converter_class=PydanticPayloadConverter
-        )
+        converter = dataclasses.replace(converter, payload_converter_class=PydanticPayloadConverter)
     if offload is not None and converter.external_storage is None:
         converter = dataclasses.replace(converter, external_storage=offload)
     return converter

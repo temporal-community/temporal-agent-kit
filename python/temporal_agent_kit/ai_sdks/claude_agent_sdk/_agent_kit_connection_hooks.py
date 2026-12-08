@@ -7,6 +7,7 @@ from typing import Any
 
 from claude_agent_sdk import AssistantMessage, StreamEvent, ToolUseBlock
 from claude_agent_sdk._internal.message_parser import parse_message
+from temporalio.claude_agent_sdk import ConnectionHooks, Output
 
 from temporal_agent_kit.agent_protocol import (
     AgentStreamItem,
@@ -20,7 +21,6 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import agent_kit_tool_name
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._types import ConnectionHooks, Output
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 

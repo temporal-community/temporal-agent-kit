@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 from typing import Literal, TypeVar
 
 from temporalio import workflow
@@ -13,9 +14,7 @@ with workflow.unsafe.imports_passed_through():
     from pydantic import BaseModel, Field
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import ToolErrorEvent, ToolStartEvent
-    from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
-
-_REPLY_WORD_LIMIT = 40
+    from temporal_agent_kit.evals import AtMost, Check, EvaluatorInput, EvaluatorResult
 
 _CONTEXT_INSTRUCTIONS = """
 Evaluate whether the assistant used relevant earlier context to handle the selected turn.
@@ -37,6 +36,11 @@ Use general_question for requests for other information or explanations.
 Use other for acknowledgments, corrections, or requests outside the other categories.
 If there are multiple intents, classify the main request. Give a short reason.
 """
+
+
+class ContextJudgment(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
 
 
 class _ContextJudgment(BaseModel):
@@ -89,7 +93,7 @@ def _judge_messages(
 
 
 @agent.activity_evaluator_defn
-async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     """Count tool errors in the selected turn across the agent tree."""
     turn = evaluation.turn_events
     if missing := turn.missing_subagent_turns:
@@ -102,7 +106,9 @@ async def count_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
 
 
 @agent.activity_evaluator_defn
-async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def full_context_understanding(
+    evaluation: EvaluatorInput,
+) -> EvaluatorResult[ContextJudgment]:
     """Judge whether the selected turn used the earlier context it depended on."""
     earlier, requests, replies = _judge_messages(evaluation)
     if not any(message["role"] == "user" for message in earlier):
@@ -117,22 +123,26 @@ async def full_context_understanding(evaluation: EvaluatorInput) -> EvaluatorRes
     ]
     judgment = await _judge(
         _CONTEXT_INSTRUCTIONS,
-        {"earlier": earlier, "requests": requests, "replies": replies, "tool_calls": tool_calls},
+        {
+            "earlier": earlier,
+            "requests": requests,
+            "replies": replies,
+            "tool_calls": tool_calls,
+        },
         _ContextJudgment,
     )
     if judgment.verdict == "skip":
         return EvaluatorResult(status="skipped", reasoning=judgment.reason)
     return EvaluatorResult(
         status="completed",
-        value=int(judgment.verdict == "pass"),
-        value_range=(0, 1),
+        value=ContextJudgment(judgment.verdict),
         reasoning=judgment.reason,
     )
 
 
 @agent.activity_evaluator_defn
-async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
-    """Check that every nonblank source agent reply in the selected turn stays within 40 words."""
+async def reply_word_count(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
+    """Measure the longest nonblank source agent reply in the selected turn."""
     lengths = [
         len(text.split())
         for message in evaluation.turn_events.source_events.handler_messages
@@ -142,17 +152,11 @@ async def reply_is_brief(evaluation: EvaluatorInput) -> EvaluatorResult:
     ]
     if not lengths:
         return EvaluatorResult(status="skipped", reasoning="No nonblank reply to measure.")
-    longest = max(lengths)
-    return EvaluatorResult(
-        status="completed",
-        value=int(longest <= _REPLY_WORD_LIMIT),
-        value_range=(0, 1),
-        reasoning=f"Longest reply: {longest} words. Limit: {_REPLY_WORD_LIMIT}.",
-    )
+    return EvaluatorResult(status="completed", value=max(lengths))
 
 
 @agent.activity_evaluator_defn
-async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     """Report cumulative model input tokens through the selected turn."""
     tokens = evaluation.events.source_events.total_usage.input_tokens
     if tokens is None:
@@ -161,7 +165,7 @@ async def total_input_tokens(evaluation: EvaluatorInput) -> EvaluatorResult:
 
 
 @agent.activity_evaluator_defn
-async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
     """Classify the selected request in the context of the conversation so far."""
     earlier, requests, _ = _judge_messages(evaluation)
     if not requests:
@@ -172,16 +176,19 @@ async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult:
         _RequestClassification,
     )
     return EvaluatorResult(
-        status="completed", value=classification.request_type, reasoning=classification.reason
+        status="completed",
+        value=classification.request_type,
+        reasoning=classification.reason,
     )
 
 
 @agent.eval_suite_defn
 class OpenAIHelloEvals:
-    evaluators = (
-        count_failed_tools,
-        full_context_understanding,
-        reply_is_brief,
-        total_input_tokens,
-        request_type,
+    checks = (
+        Check(
+            full_context_understanding,
+            passes=lambda value: value is ContextJudgment.PASS,
+        ),
+        Check(reply_word_count, passes=AtMost(40)),
     )
+    observations = (count_failed_tools, total_input_tokens, request_type)

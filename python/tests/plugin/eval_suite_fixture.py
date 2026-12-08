@@ -1,21 +1,36 @@
 """An eval suite imported by the Workflow sandbox during integration tests."""
 
-from temporal_agent_kit import agent
-from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
-from temporal_agent_kit.agent_protocol import MessageHandlerEnd, ToolErrorEvent
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from examples.openai_hello.evaluators import (
+        ContextJudgment,
         count_failed_tools,
-        reply_is_brief,
+        full_context_understanding,
+        reply_word_count,
         total_input_tokens,
     )
+    from pydantic import BaseModel
+    from temporal_agent_kit import agent
+    from temporal_agent_kit.agent_protocol import MessageHandlerEnd, ToolErrorEvent
+    from temporal_agent_kit.evals import AtMost, Check, EvaluatorInput, EvaluatorResult
+
+
+class ReplyFacts(BaseModel):
+    characters: int
+
+
+@agent.activity_evaluator_defn(name="reply_facts")
+async def collect_reply_facts(
+    evaluation: EvaluatorInput,
+) -> EvaluatorResult[ReplyFacts]:
+    reply = evaluation.turn_events.source_events.reply_text or ""
+    return EvaluatorResult(status="completed", value=ReplyFacts(characters=len(reply)))
 
 
 @agent.evaluator_defn
-async def clear_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def clear_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     replies = evaluation.events.replies
     for item in replies:
         if isinstance(item.event, MessageHandlerEnd):
@@ -24,31 +39,33 @@ async def clear_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult:
 
 
 @agent.evaluator_defn
-async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def inline_reply_length(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     assert workflow.unsafe.in_sandbox()
     reply = evaluation.turn_events.source_events.reply_text
-    return EvaluatorResult(status="completed", value=len(reply or ""))
+    if not reply:
+        return EvaluatorResult(status="skipped", reasoning="No reply.")
+    return EvaluatorResult(status="completed", value=len(reply))
 
 
 @agent.evaluator_defn()
-async def invalid_inline_result(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def invalid_inline_result(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     result = EvaluatorResult(status="completed", value=42)
     result.status = "skipped"
     return result
 
 
 @agent.evaluator_defn
-async def crashing_inline_evaluator(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def crashing_inline_evaluator(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     raise KeyError("text")
 
 
 @agent.evaluator_defn
-async def reported_inline_error(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def reported_inline_error(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     return EvaluatorResult(status="error", reasoning="Could not score inline.")
 
 
 @agent.activity_evaluator_defn(name="prior_tool_errors")
-async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     events = evaluation.events
     turn = evaluation.turn_events
     if len(events.replies) == len(turn.replies):
@@ -59,27 +76,66 @@ async def prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
 
 
 @agent.evaluator_defn(name="dispatched_prior_tool_errors")
-async def dispatch_prior_failed_tools(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def dispatch_prior_failed_tools(
+    evaluation: EvaluatorInput,
+) -> EvaluatorResult[int]:
     return await prior_failed_tools(evaluation)
 
 
 @agent.activity_evaluator_defn
-async def unavailable_judge(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def unavailable_judge(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     raise ApplicationError("Judge unavailable.", type="JudgeUnavailable", non_retryable=True)
 
 
 @agent.activity_evaluator_defn
-async def reported_activity_error(evaluation: EvaluatorInput) -> EvaluatorResult:
+async def reported_activity_error(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     return EvaluatorResult(status="error", reasoning="Could not score in the Activity.")
+
+
+def _broken_rule(facts: ReplyFacts) -> bool:
+    raise ValueError(f"Cannot check a {facts.characters}-character reply.")
+
+
+@agent.eval_suite_defn
+class BrevityAndErrorEvals:
+    checks = (
+        Check(reported_activity_error, passes=AtMost(0)),
+        Check(reply_word_count, passes=AtMost(40)),
+    )
+
+
+@agent.eval_suite_defn
+class LongReplyEvals:
+    checks = (
+        Check(reply_word_count, passes=AtMost(200)),
+        Check(collect_reply_facts, passes=lambda facts: facts.characters > 0),
+    )
+
+
+@agent.eval_suite_defn
+class BrokenRuleEvals:
+    checks = (Check(collect_reply_facts, passes=_broken_rule),)
+    observations = (reply_word_count,)
+
+
+@agent.eval_suite_defn
+class ObservationOnlyEvals:
+    observations = (reply_word_count,)
 
 
 @agent.eval_suite_defn(name="ScriptedAgentEvals")
 class ScriptedAgentEvals:
-    evaluators = (
+    checks = (
+        Check(inline_reply_length, passes=lambda length: length > 0),
+        Check(
+            full_context_understanding,
+            passes=lambda value: value is ContextJudgment.PASS,
+        ),
+        Check(reply_word_count, passes=AtMost(40)),
+    )
+    observations = (
         clear_reply_text,
-        inline_reply_length,
         count_failed_tools,
-        reply_is_brief,
         total_input_tokens,
         prior_failed_tools,
         dispatch_prior_failed_tools,
@@ -87,5 +143,4 @@ class ScriptedAgentEvals:
         crashing_inline_evaluator,
         reported_inline_error,
         unavailable_judge,
-        reported_activity_error,
     )

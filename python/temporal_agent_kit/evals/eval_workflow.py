@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Literal, TypeVar, overload
+from enum import StrEnum
+from inspect import iscoroutinefunction
+from math import isfinite
+from typing import Any, Generic, Literal, TypeVar, cast, overload
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
@@ -19,24 +23,83 @@ from temporalio.exceptions import (
 from temporal_agent_kit.agent_protocol import AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.evals.evaluators import (
-    _EVALUATOR_ATTR,
     Evaluator,
     EvaluatorInput,
     EvaluatorResult,
+    _get_evaluator_name,
 )
-from temporal_agent_kit.evals.trajectory_activities import AgentTurn, TrajectoryActivities
+from temporal_agent_kit.evals.trajectory_activities import (
+    AgentTurn,
+    TrajectoryActivities,
+)
 
-__all__ = ["EvalSuiteResult", "eval_suite_defn"]
+__all__ = [
+    "AtMost",
+    "Check",
+    "CheckOutcome",
+    "CheckResult",
+    "EvalSuiteResult",
+    "eval_suite_defn",
+]
 
 _RETRY = RetryPolicy(maximum_attempts=3)
+_SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
+
+
+_Value = TypeVar("_Value")
+
+
+@dataclass(frozen=True)
+class Check(Generic[_Value]):
+    """An evaluator and the deterministic rule that determines whether its value passes."""
+
+    evaluator: Evaluator[_Value]
+    passes: Callable[[_Value], bool]
+
+
+@dataclass(frozen=True)
+class AtMost:
+    """Pass when a numeric value is at or below this limit."""
+
+    value: int | float
+    operator: Literal["lte"] = field(default="lte", init=False)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or not isinstance(self.value, (int, float)):
+            raise TypeError("AtMost requires a numeric threshold")
+        if isinstance(self.value, float) and not isfinite(self.value):
+            raise ValueError("AtMost requires a finite threshold")
+
+    def __call__(self, value: float) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError("AtMost requires a numeric evaluator value")
+        return value <= self.value
+
+
+class CheckOutcome(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    SKIPPED = "skipped"
+    ERROR = "error"
+
+
+class CheckResult(BaseModel):
+    """The outcome of applying a suite rule to an evaluator's result."""
+
+    outcome: CheckOutcome
+    result: EvaluatorResult[JsonValue]
+    threshold: AtMost | None = None
+    error: str | None = None
 
 
 class EvalSuiteResult(BaseModel):
-    """Outcomes keyed by evaluator name for the requested agent turn."""
+    """The verdict, checks, and observations for the requested agent turn."""
 
     schema_version: Literal[1] = 1
     source: AgentTurn
-    results: dict[str, EvaluatorResult]
+    checks: dict[str, CheckResult]
+    observations: dict[str, EvaluatorResult[JsonValue]]
+    verdict: _SuiteVerdict
 
 
 _Suite = TypeVar("_Suite", bound=type)
@@ -53,45 +116,82 @@ def eval_suite_defn(*, name: str | None = None) -> Callable[[_Suite], _Suite]: .
 def eval_suite_defn(
     cls: _Suite | None = None, /, *, name: str | None = None
 ) -> _Suite | Callable[[_Suite], _Suite]:
-    """Declare an eval suite Workflow from a class that lists its ``evaluators``.
+    """Declare a suite Workflow from its checks and observations.
 
-    Register the class in the worker's workflows and pass its evaluators to
-    ``AgentKitPlugin(evaluators=...)`` on the client.
-    Start its generated ``run`` with an ``AgentTurn`` to capture once and run the evaluators
-    concurrently. The Workflow type defaults to the class name.
+    Register the class in the worker's workflows and pass its combined ``evaluators``
+    list to ``AgentKitPlugin``. Start the Workflow with an ``AgentTurn`` to capture once
+    and run the evaluators concurrently. The Workflow type defaults to the class name.
     """
 
     def decorate(suite: _Suite) -> _Suite:
         if hasattr(suite, "run"):
             raise TypeError(f"{suite.__name__} defines run, which @agent.eval_suite_defn provides")
-        evaluators = vars(suite).get("evaluators")
-        if (
-            not isinstance(evaluators, Sequence)
-            or isinstance(evaluators, (str, bytes))
-            or not evaluators
-        ):
+        if "evaluators" in vars(suite):
             raise TypeError(
-                f"@agent.eval_suite_defn requires a non-empty {suite.__name__}.evaluators sequence"
+                f"{suite.__name__}.evaluators is generated. Declare checks or observations instead."
             )
-        named_evaluators: dict[str, Evaluator] = {}
-        for evaluator in evaluators:
-            evaluator_name = getattr(evaluator, _EVALUATOR_ATTR, None)
-            if not callable(evaluator) or not isinstance(evaluator_name, str):
+        checks = _suite_members(suite, "checks")
+        observations = _suite_members(suite, "observations")
+        if not checks and not observations:
+            raise TypeError(f"{suite.__name__} requires at least one check or observation")
+
+        named_evaluators: dict[str, Evaluator[Any]] = {}
+        named_checks: dict[str, Callable[[Any], object]] = {}
+        for index, check in enumerate(checks):
+            evaluator = getattr(check, "evaluator", None)
+            evaluator_name = _get_evaluator_name(evaluator)
+            if evaluator_name is None:
                 raise TypeError(
-                    f"{suite.__name__}.evaluators accepts only @agent.evaluator_defn "
-                    "and @agent.activity_evaluator_defn functions"
+                    f"{suite.__name__}.checks[{index}] requires Check with an evaluator "
+                    "declared with @agent.evaluator_defn or @agent.activity_evaluator_defn"
+                )
+            passes = getattr(check, "passes", None)
+            if not callable(passes) or iscoroutinefunction(passes):
+                raise TypeError(
+                    f"{suite.__name__}: check for {evaluator_name!r} requires a synchronous passes callable"
+                )
+            if evaluator_name in named_checks:
+                raise ValueError(
+                    f"{suite.__name__}: evaluator {evaluator_name!r} is listed twice in checks"
+                )
+            named_evaluators[evaluator_name] = cast(Evaluator[Any], evaluator)
+            named_checks[evaluator_name] = passes
+
+        for index, evaluator in enumerate(observations):
+            evaluator_name = _get_evaluator_name(evaluator)
+            if evaluator_name is None:
+                raise TypeError(
+                    f"{suite.__name__}.observations[{index}] requires an evaluator declared with "
+                    "@agent.evaluator_defn or @agent.activity_evaluator_defn"
+                )
+            if evaluator_name in named_checks:
+                raise ValueError(
+                    f"{suite.__name__}: evaluator {evaluator_name!r} is listed in both checks and observations"
                 )
             if evaluator_name in named_evaluators:
-                raise ValueError(f"duplicate evaluator name {evaluator_name!r} in {suite.__name__}")
+                raise ValueError(
+                    f"{suite.__name__}: evaluator {evaluator_name!r} is listed twice in observations"
+                )
             named_evaluators[evaluator_name] = evaluator
-        suite.run = _suite_run(suite, named_evaluators)  # type: ignore[attr-defined]
+
+        suite.evaluators = tuple(named_evaluators.values())  # type: ignore[attr-defined]
+        suite.run = _suite_run(suite, named_evaluators, named_checks)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
     return decorate(cls) if cls is not None else decorate
 
 
+def _suite_members(suite: type, attribute: str) -> Sequence[Any]:
+    members = vars(suite).get(attribute, ())
+    if not isinstance(members, Sequence) or isinstance(members, (str, bytes)):
+        raise TypeError(f"{suite.__name__}.{attribute} requires a sequence")
+    return members
+
+
 def _suite_run(
-    suite: type, evaluators: dict[str, Evaluator]
+    suite: type,
+    evaluators: dict[str, Evaluator[Any]],
+    rules: dict[str, Callable[[Any], object]],
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
         trajectory = await workflow.execute_activity_method(
@@ -106,9 +206,18 @@ def _suite_run(
                 for evaluator in evaluators.values()
             )
         )
+        checks: dict[str, CheckResult] = {}
+        observations: dict[str, EvaluatorResult[JsonValue]] = {}
+        for name, outcome in zip(evaluators, outcomes, strict=True):
+            if name in rules:
+                checks[name] = _run_check(rules[name], outcome)
+            else:
+                observations[name] = _serialize_result(outcome)
         return EvalSuiteResult(
             source=source,
-            results=dict(zip(evaluators, outcomes, strict=True)),
+            checks=checks,
+            observations=observations,
+            verdict=_determine_suite_verdict(tuple(checks.values())),
         )
 
     run.__qualname__ = f"{suite.__qualname__}.run"
@@ -117,33 +226,76 @@ def _suite_run(
     return workflow.run(run)
 
 
+def _determine_suite_verdict(checks: Sequence[CheckResult]) -> _SuiteVerdict:
+    if any(check.outcome is CheckOutcome.FAIL for check in checks):
+        return "fail"
+    if any(check.outcome is CheckOutcome.ERROR for check in checks):
+        return "incomplete"
+    if any(check.outcome is CheckOutcome.PASS for check in checks):
+        return "pass"
+    return "unscored"
+
+
 async def _run_evaluator(
-    evaluator: Evaluator, events: list[AgentEvent], turn_id: str
-) -> EvaluatorResult:
+    evaluator: Evaluator[Any], events: list[AgentEvent], turn_id: str
+) -> EvaluatorResult[Any]:
     try:
         if getattr(evaluator, "activity", None) is None:
             # Nested payloads are mutable even when their event models are frozen.
             events = [event.model_copy(deep=True) for event in events]
-        outcome = await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
-        if isinstance(outcome, EvaluatorResult):
-            return outcome
-        # A passed-through dispatcher can decode into the host's EvaluatorResult class.
-        return EvaluatorResult.model_validate(outcome.model_dump())
+        return await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise
-        return _execution_error(exc.cause if isinstance(exc, ActivityError) and exc.cause else exc)
+        cause = exc.cause if isinstance(exc, ActivityError) and exc.cause else exc
+        return _execution_error(cause)
 
 
-def _execution_error(exc: BaseException) -> EvaluatorResult:
+def _run_check(passes: Callable[[Any], object], result: EvaluatorResult[Any]) -> CheckResult:
+    error = None
+    if result.status == "skipped":
+        outcome = CheckOutcome.SKIPPED
+    elif result.status == "error":
+        outcome = CheckOutcome.ERROR
+    else:
+        try:
+            passed = passes(result.value)
+            if not isinstance(passed, bool):
+                raise TypeError("A check's passes callable must return a bool")
+            outcome = CheckOutcome.PASS if passed else CheckOutcome.FAIL
+        except Exception as exc:
+            if is_cancelled_exception(exc):
+                raise
+            outcome = CheckOutcome.ERROR
+            error = _error_message(exc)
+
+    serialized = _serialize_result(result)
+    if serialized.status == "error":
+        outcome = CheckOutcome.ERROR
+    threshold = passes if isinstance(passes, AtMost) else None
+    return CheckResult(outcome=outcome, result=serialized, threshold=threshold, error=error)
+
+
+def _serialize_result(result: EvaluatorResult[Any]) -> EvaluatorResult[JsonValue]:
+    try:
+        return EvaluatorResult[JsonValue].model_validate(
+            result.model_dump(mode="json", warnings="error")
+        )
+    except ValueError as exc:
+        return _execution_error(exc)
+
+
+def _execution_error(exc: BaseException) -> EvaluatorResult[JsonValue]:
+    return EvaluatorResult[JsonValue](
+        status="error", error_kind="execution", reasoning=_error_message(exc)
+    )
+
+
+def _error_message(exc: BaseException) -> str:
     error_type = type(exc).__name__
     if isinstance(exc, ApplicationError):
         error_type = exc.type or error_type
         message = exc.message.strip()
     else:
         message = str(exc).strip()
-    return EvaluatorResult(
-        status="error",
-        error_kind="execution",
-        reasoning=f"{error_type}: {message}" if message else error_type,
-    )
+    return f"{error_type}: {message}" if message else error_type

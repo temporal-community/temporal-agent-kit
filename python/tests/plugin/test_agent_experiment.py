@@ -6,7 +6,7 @@ import asyncio
 from itertools import product
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 from temporalio import workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
@@ -90,6 +90,16 @@ class ExperimentTestEvals:
     observations = (reply_text,)
 
 
+@agent.activity_evaluator_defn
+async def received_expected_output(evaluation: EvaluatorInput) -> EvaluatorResult[JsonValue]:
+    return EvaluatorResult(status="completed", value=evaluation.expected_output)
+
+
+@agent.eval_suite_defn
+class ExpectedOutputEvals:
+    observations = (received_expected_output, reply_text)
+
+
 def _input(**overrides) -> AgentExperimentInput:
     return AgentExperimentInput.model_validate(
         {
@@ -108,7 +118,11 @@ def _input(**overrides) -> AgentExperimentInput:
 @pytest.fixture
 async def experiment_env():
     async with await WorkflowEnvironment.start_local(
-        plugins=[AgentKitPlugin(evaluators=ExperimentTestEvals.evaluators)]
+        plugins=[
+            AgentKitPlugin(
+                evaluators=(*ExperimentTestEvals.evaluators, received_expected_output)
+            )
+        ]
     ) as env:
         client = env.client
         async with (
@@ -118,10 +132,34 @@ async def experiment_env():
             Worker(
                 client,
                 task_queue="experiments",
-                workflows=[AgentExperiment, ExperimentTestEvals],
+                workflows=[AgentExperiment, ExperimentTestEvals, ExpectedOutputEvals],
             ),
         ):
             yield client
+
+
+async def test_experiment_forwards_expected_output_to_activity_evaluator(experiment_env):
+    reference = {"text": "reference"}
+    request = _input(
+        eval_suite="ExpectedOutputEvals",
+        tasks=[
+            ExperimentTask(
+                id="alpha",
+                handler="reply",
+                payload={"text": "alpha"},
+                expected_output=reference,
+            )
+        ],
+    )
+
+    result = await experiment_env.execute_workflow(
+        AgentExperiment.run, request, id="expected-output", task_queue="experiments"
+    )
+
+    [trial] = result.trials
+    assert trial.eval_result is not None
+    assert trial.eval_result.observations["received_expected_output"].value == reference
+    assert trial.eval_result.observations["reply_text"].value == "alpha!"
 
 
 async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(

@@ -38,7 +38,11 @@ from temporal_agent_kit.evals.agent_experiment_events import (
     TrialStopped,
     WorkflowExecution,
 )
-from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult, _error_message
+from temporal_agent_kit.evals.eval_workflow import (
+    EvalSuiteInput,
+    EvalSuiteResult,
+    _error_message,
+)
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
 
@@ -85,6 +89,7 @@ class ExperimentTask(BaseModel):
     id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
     payload: dict[str, JsonValue]
+    expected_output: JsonValue = None
 
 
 class AgentExperimentInput(BaseModel):
@@ -331,9 +336,15 @@ class AgentExperiment:
                 await self._wait_on(trial, handle, shield=True)
                 completed_agent = agent
                 self._publish(TrialAgentEnded(trial=trial.ref, error=None))
+                source = AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1)
+                eval_input = (
+                    source
+                    if trial.task.expected_output is None
+                    else EvalSuiteInput(source=source, expected_output=trial.task.expected_output)
+                )
                 suite = await workflow.start_child_workflow(
                     request.eval_suite,
-                    AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1),
+                    eval_input,
                     id=f"{trial_id}/eval",
                     result_type=EvalSuiteResult,
                     id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

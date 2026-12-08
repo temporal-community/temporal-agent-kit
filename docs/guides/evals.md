@@ -301,9 +301,9 @@ that runs the suite.
 - `agent_task_queue` is the queue the agent's worker polls. It can be the same queue as the
   experiment and eval suite or a different queue.
 - `eval_suite` is the Workflow Type of the eval suite used for every trial.
-- `tasks` lists the work to give the agent. Each `ExperimentTask` has an ID, a handler
+- `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
   name, and the payload to send as the agent's initial message.
-- `variants` lists the agent configurations to compare. Each variant has an ID and can
+- `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.
 - `repetitions` is the number of trials to run for each task and variant pair. It defaults to one.
@@ -323,8 +323,7 @@ The workflow returns `AgentExperimentResult` with three fields.
 - `experiment_run_id` is the experiment's Run ID.
 - `trials` contains the outcome of each trial. Each outcome identifies the task and variant by
   `task_id` and `variant_id` and includes the available workflow and turn references,
-  evaluation results, and workflow errors. Use distinct IDs within each list so you can tell
-  which task and variant produced each outcome.
+  evaluation results, and workflow errors.
 
 ## Choose the events to inspect
 

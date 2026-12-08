@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
 from temporalio import workflow
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import FailureError
 
 from temporal_agent_kit.agent_protocol import AgentConfig, AgentMessage
-from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult
+from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult, _error_message
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
 __all__ = [
@@ -54,6 +54,14 @@ class AgentExperimentInput(BaseModel):
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1)
     trial_timeout_seconds: int = Field(default=300, ge=1)
+
+    @model_validator(mode="after")
+    def validate_matrix(self) -> Self:
+        if len({task.id for task in self.tasks}) != len(self.tasks):
+            raise ValueError("experiment task IDs must be unique")
+        if len({variant.id for variant in self.variants}) != len(self.variants):
+            raise ValueError("experiment variant IDs must be unique")
+        return self
 
 
 class WorkflowExecution(BaseModel):
@@ -178,7 +186,8 @@ async def _run_trial(
         if deadline.expired() or isinstance(exc, TimeoutError):
             message = f"Trial exceeded its {request.trial_timeout_seconds}s timeout"
         else:
-            message = exc.message
+            cause = exc.cause
+            message = _error_message(cause) if cause is not None else exc.message
         if result.agent_turn is not None:
             result.eval_error = message
         else:

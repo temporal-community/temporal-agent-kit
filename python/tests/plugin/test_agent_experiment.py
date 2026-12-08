@@ -209,7 +209,9 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
             AgentExperiment.run, request, id="failures", task_queue="experiments"
         )
     ).trials
-    assert rejected.agent_error == "Child Workflow execution failed"
+    assert rejected.agent_error.startswith(
+        "UnknownFunction: Unknown function 'missing'."
+    )
     assert rejected.agent_execution is not None
     assert rejected.agent_turn is None
     agent = client.get_workflow_handle(
@@ -242,7 +244,10 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     ).trials
     assert baseline.eval_result.checks["count_replies"].result.value == 1
     assert invalid.agent_execution is not None
-    assert invalid.agent_error == "Child Workflow execution failed"
+    assert invalid.agent_error.startswith(
+        "InvalidAgentInput: ExperimentTestAgent was started with an invalid Settings:"
+    )
+    assert "suffix" in invalid.agent_error
     assert invalid.agent_turn is None
     assert invalid.eval_execution is None
 
@@ -254,15 +259,28 @@ def test_input_rejects_zero_repetitions_or_concurrency(field_name):
 
 
 @pytest.mark.parametrize(
-    ("invalid_fields", "field_name"),
+    ("invalid_fields", "message"),
     [
         ({"tasks": []}, "tasks"),
         ({"trial_timeout_seconds": 0}, "trial_timeout_seconds"),
+        (
+            {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
+            "experiment task IDs must be unique",
+        ),
+        (
+            {
+                "variants": [
+                    {"id": "same"},
+                    {"id": "same", "start_data": {"suffix": "?"}},
+                ]
+            },
+            "experiment variant IDs must be unique",
+        ),
     ],
-    ids=["empty-tasks", "zero-timeout"],
+    ids=["empty-tasks", "zero-timeout", "duplicate-task-ids", "duplicate-variant-ids"],
 )
 async def test_invalid_wire_input_fails_experiment(
-    experiment_env, invalid_fields, field_name
+    experiment_env, invalid_fields, message
 ):
     client = experiment_env
     handle = await client.start_workflow(
@@ -276,7 +294,7 @@ async def test_invalid_wire_input_fails_experiment(
         with pytest.raises(WorkflowFailureError) as error:
             await handle.result(follow_runs=False)
     assert error.value.cause.type == "ValidationError"
-    assert field_name in error.value.cause.message
+    assert message in error.value.cause.message
     history = await handle.fetch_history()
     failure = history.events[-1].workflow_execution_failed_event_attributes
     assert not failure.new_execution_run_id

@@ -1,6 +1,9 @@
 """An eval suite imported by the Workflow sandbox during integration tests."""
 
+from datetime import timedelta
+
 from temporalio import workflow
+from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
@@ -21,7 +24,10 @@ class ReplyFacts(BaseModel):
     characters: int
 
 
-@agent.activity_evaluator_defn(name="reply_facts")
+@agent.activity_evaluator_defn(
+    name="reply_facts",
+    activity_config=workflow.ActivityConfig(start_to_close_timeout=timedelta(minutes=8)),
+)
 async def collect_reply_facts(
     evaluation: EvaluatorInput,
 ) -> EvaluatorResult[ReplyFacts]:
@@ -87,7 +93,12 @@ async def unavailable_judge(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     raise ApplicationError("Judge unavailable.", type="JudgeUnavailable", non_retryable=True)
 
 
-@agent.activity_evaluator_defn
+@agent.activity_evaluator_defn(
+    activity_config=workflow.ActivityConfig(
+        start_to_close_timeout=timedelta(minutes=10),
+        retry_policy=RetryPolicy(maximum_attempts=1),
+    ),
+)
 async def reported_activity_error(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
     return EvaluatorResult(status="error", reasoning="Could not score in the Activity.")
 
@@ -102,6 +113,7 @@ class BrevityAndErrorEvals:
         Check(reported_activity_error, passes=AtMost(0)),
         Check(reply_word_count, passes=AtMost(40)),
     )
+    observations = (collect_reply_facts,)
 
 
 @agent.eval_suite_defn

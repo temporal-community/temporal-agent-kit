@@ -158,16 +158,33 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
                 AgentTurn(workflow_id="source", run_id="run", turn_number=words),
                 id=f"{suite.__name__}-{words}",
                 task_queue="evals",
-                execution_timeout=timedelta(seconds=15),
             )
 
-        strict, mixed, loose, broken, observed = await asyncio.gather(
-            evaluate(BrevityAndErrorEvals, 52),
-            evaluate(BrevityAndErrorEvals, 20),
-            evaluate(LongReplyEvals, 52),
-            evaluate(BrokenRuleEvals, 52),
-            evaluate(ObservationOnlyEvals, 52),
-        )
+        async with asyncio.timeout(15):
+            strict, mixed, loose, broken, observed = await asyncio.gather(
+                evaluate(BrevityAndErrorEvals, 52),
+                evaluate(BrevityAndErrorEvals, 20),
+                evaluate(LongReplyEvals, 52),
+                evaluate(BrokenRuleEvals, 52),
+                evaluate(ObservationOnlyEvals, 52),
+            )
+
+        strict_run = env.client.get_workflow_handle(f"{BrevityAndErrorEvals.__name__}-52")
+        scheduled = {}
+        for event in (await strict_run.fetch_history()).events:
+            if event.HasField("activity_task_scheduled_event_attributes"):
+                attrs = event.activity_task_scheduled_event_attributes
+                scheduled[attrs.activity_type.name] = attrs
+
+    configured = scheduled["reported_activity_error"]
+    assert configured.start_to_close_timeout.ToTimedelta() == timedelta(minutes=10)
+    assert configured.retry_policy.maximum_attempts == 1
+    timeout_only = scheduled["reply_facts"]
+    assert timeout_only.start_to_close_timeout.ToTimedelta() == timedelta(minutes=8)
+    assert timeout_only.retry_policy.maximum_attempts == 3
+    default = scheduled["reply_word_count"]
+    assert default.start_to_close_timeout.ToTimedelta() == timedelta(minutes=5)
+    assert default.retry_policy.maximum_attempts == 3
 
     strict_count = strict.checks["reply_word_count"]
     loose_count = loose.checks["reply_word_count"]

@@ -2,54 +2,17 @@ import asyncio
 import shutil
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import claude_agent_sdk
-import pytest
-from examples.terminal_bench import benchmark, connection, docker_tools, run
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
-    ConnectActivityInput,
-    SubprocessConnector,
-)
+from examples.terminal_bench import docker_tools, run, workspaces
 from temporalio import activity
 from temporalio.client import WorkflowExecutionStatus
-from temporalio.exceptions import ApplicationError
 from tests.ai_sdks.claude_agent_sdk._helpers import (
     MockAnthropic,
     call_tools_then_reply,
     tool_results,
     tool_use,
 )
-
-
-async def test_worker_redacts_auth_token_from_claude_diagnostics(
-    tmp_path, monkeypatch, capsys
-):
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://anthropic.example")
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "dummy-auth-token")
-    monkeypatch.setattr(
-        activity, "info", lambda: SimpleNamespace(workflow_run_id="test-run")
-    )
-
-    async def connect(self, request):
-        assert request.env["ANTHROPIC_BASE_URL"] == "https://anthropic.example"
-        diagnostic = f"Rejected bearer token {request.env['ANTHROPIC_AUTH_TOKEN']}"
-        self._stderr(diagnostic)
-        raise claude_agent_sdk.ClaudeSDKError(diagnostic)
-
-    monkeypatch.setattr(SubprocessConnector, "connect", connect)
-    request = ConnectActivityInput(args=[], env={}, cli_path=None)
-    with pytest.raises(ApplicationError) as error:
-        await connection.BenchmarkConnector(tmp_path).connect(request)
-
-    assert error.value.message == "Rejected bearer token [REDACTED]"
-    assert capsys.readouterr().err == "Rejected bearer token [REDACTED]\n"
-    assert "ANTHROPIC_AUTH_TOKEN" not in request.env
-
-    message = {"type": "result", "result": "Rejected bearer token dummy-auth-token"}
-    await connection.BenchmarkConnectionHooks().on_message(message, None)
-    assert message["result"] == "Rejected bearer token [REDACTED]"
 
 
 async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
@@ -85,9 +48,9 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
         assert submissions[workspace.container].read_text() == '{"ready": true}'
         return 1.0
 
-    monkeypatch.setattr(benchmark, "start_workspace", start_workspace)
-    monkeypatch.setattr(benchmark, "verify_workspace", verify)
-    monkeypatch.setattr(benchmark, "remove_workspace", AsyncMock())
+    monkeypatch.setattr(workspaces, "start_workspace", start_workspace)
+    monkeypatch.setattr(workspaces, "verify_workspace", verify)
+    monkeypatch.setattr(workspaces, "remove_workspace", AsyncMock())
     monkeypatch.setattr(run, "remove_workspace", AsyncMock())
     monkeypatch.setattr(docker_tools, "docker", docker)
     respond = call_tools_then_reply(
@@ -100,7 +63,7 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
     async with MockAnthropic(respond) as api:
         monkeypatch.setenv("ANTHROPIC_BASE_URL", api.url)
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "dummy-auth-token")
-        request = benchmark.build_experiment([task_id], ["claude-test-model"])
+        request = workspaces.build_experiment([task_id], ["claude-test-model"])
         result = await asyncio.wait_for(
             run.run_experiment(request, tmp_path, logs), timeout=60
         )
@@ -120,7 +83,7 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
 
 
 def test_experiment_reserves_time_for_verification():
-    request = benchmark.build_experiment(["cargo-flight-dispatch"], ["test-model"])
+    request = workspaces.build_experiment(["cargo-flight-dispatch"], ["test-model"])
 
     assert timedelta(seconds=request.trial_timeout_seconds) > timedelta(
         hours=3, minutes=40
@@ -141,7 +104,7 @@ def test_verifier_reads_saved_artifacts_at_their_original_paths(tmp_path, monkey
     stale_results = container / "workspace/results"
     stale_results.mkdir(parents=True)
     (stale_results / "stale.txt").touch()
-    workspace = benchmark.Workspace(
+    workspace = workspaces.Workspace(
         task=tmp_path,
         logs=logs,
         name="trial",
@@ -200,7 +163,7 @@ def test_verifier_reads_saved_artifacts_at_their_original_paths(tmp_path, monkey
                 raise AssertionError(f"Unexpected Docker command: {args!r}")
         return 0, "", ""
 
-    monkeypatch.setattr(benchmark, "build_image", build_image)
-    monkeypatch.setattr(benchmark, "docker", docker)
+    monkeypatch.setattr(workspaces, "build_image", build_image)
+    monkeypatch.setattr(workspaces, "docker", docker)
 
-    assert asyncio.run(benchmark.verify_artifacts(workspace, artifacts)) == 1
+    assert asyncio.run(workspaces.verify_artifacts(workspace, artifacts)) == 1

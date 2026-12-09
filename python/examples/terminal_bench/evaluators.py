@@ -1,6 +1,6 @@
 """Score the files produced by a completed Terminal-Bench agent turn."""
 
-from examples.terminal_bench import benchmark
+from examples.terminal_bench import workspaces
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import MessageHandlerError
 from temporal_agent_kit.evals import Check, EvaluatorInput, EvaluatorResult
@@ -10,7 +10,7 @@ from temporalio.common import RetryPolicy
 
 @agent.activity_evaluator_defn(
     activity_config=workflow.ActivityConfig(
-        start_to_close_timeout=benchmark.VERIFIER_ACTIVITY_TIMEOUT,
+        start_to_close_timeout=workspaces.VERIFIER_ACTIVITY_TIMEOUT,
         retry_policy=RetryPolicy(maximum_attempts=1),
     ),
 )
@@ -23,7 +23,7 @@ async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[f
         ),
         None,
     )
-    local = benchmark.current_benchmark.get()
+    local = workspaces.current_benchmark.get()
     workspace = local.workspaces.get(evaluation.turn_id)
     try:
         if error is not None:
@@ -32,11 +32,11 @@ async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[f
             return EvaluatorResult(
                 status="error", reasoning="No local trial for this turn."
             )
-        reward = await benchmark.verify_workspace(workspace)
+        reward = await workspaces.verify_workspace(workspace)
         return EvaluatorResult(status="completed", value=reward)
     finally:
         if workspace is not None:
-            await benchmark.remove_workspace(workspace)
+            await workspaces.remove_workspace(workspace)
             del local.workspaces[evaluation.turn_id]
 
 

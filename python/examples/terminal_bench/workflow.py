@@ -37,6 +37,7 @@ class ModelVariant(BaseModel):
 class PreparedTask(BaseModel):
     container: str
     instruction: str
+    claude_session_dir: str
 
 
 class BenchmarkReply(BaseModel):
@@ -83,6 +84,13 @@ class TerminalBenchAgent:
                         setting_sources=[],
                         max_turns=60,
                         extra_args={"strict-mcp-config": None},
+                        cwd=task.claude_session_dir,
+                        env={
+                            "ANTHROPIC_API_KEY": "",
+                            "CLAUDE_CODE_OAUTH_TOKEN": "",
+                            "CLAUDE_CONFIG_DIR": task.claude_session_dir,
+                            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                        },
                     ),
                     runner=self.runner,
                     tools=[docker_exec],

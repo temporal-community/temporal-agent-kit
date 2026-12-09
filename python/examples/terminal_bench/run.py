@@ -11,7 +11,10 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from examples.terminal_bench.benchmark import (
+from examples.terminal_bench.docker_tools import docker_exec
+from examples.terminal_bench.evaluators import TerminalBenchEvals
+from examples.terminal_bench.workflow import TerminalBenchAgent
+from examples.terminal_bench.workspaces import (
     MODELS,
     REVISION,
     TASK_QUEUE,
@@ -21,15 +24,10 @@ from examples.terminal_bench.benchmark import (
     current_benchmark,
     remove_workspace,
 )
-from examples.terminal_bench.connection import (
-    BenchmarkConnectionHooks,
-    BenchmarkConnector,
-    anthropic_env,
+from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
+    AgentKitConnectionHooks,
+    ClaudeAgentSDKPlugin,
 )
-from examples.terminal_bench.docker_tools import docker_exec
-from examples.terminal_bench.evaluators import TerminalBenchEvals
-from examples.terminal_bench.workflow import TerminalBenchAgent
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import ClaudeAgentSDKPlugin
 from temporal_agent_kit.evals import (
     AgentExperiment,
     AgentExperimentInput,
@@ -43,8 +41,8 @@ from temporalio.worker import Worker
 async def run_experiment(
     request: AgentExperimentInput, dataset: Path, logs: Path
 ) -> AgentExperimentResult:
-    benchmark = LocalBenchmark(dataset, logs)
     with TemporaryDirectory(prefix="terminal-bench-claude-") as session_root:
+        benchmark = LocalBenchmark(dataset, logs, Path(session_root))
         token = current_benchmark.set(benchmark)
         try:
             async with (
@@ -63,10 +61,7 @@ async def run_experiment(
                     task_queue=TASK_QUEUE,
                     workflows=[AgentExperiment, TerminalBenchAgent, TerminalBenchEvals],
                     plugins=[
-                        ClaudeAgentSDKPlugin(
-                            connector=BenchmarkConnector(Path(session_root)),
-                            connection_hooks=BenchmarkConnectionHooks,
-                        )
+                        ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks)
                     ],
                     activities=[benchmark.prepare_terminal_bench_task],
                 ),
@@ -134,10 +129,9 @@ def main() -> None:
         print(request.model_dump_json(indent=2))
         return
 
-    try:
-        anthropic_env()
-    except ValueError as exc:
-        parser.error(str(exc))
+    for variable in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"):
+        if not os.getenv(variable, "").strip():
+            parser.error(f"Set {variable} to run the benchmark.")
 
     logs = Path(mkdtemp(prefix="terminal-bench-results-"))
     print(f"Trial logs are in {logs}", file=sys.stderr)

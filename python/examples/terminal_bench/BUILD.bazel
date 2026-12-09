@@ -9,26 +9,12 @@ agent_kit_module_binary(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
-        ":benchmark",
-        ":connection",
         ":docker_tools",
         ":evaluators",
         ":workflow",
+        ":workspaces",
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
-        "//python/temporal_agent_kit/evals:__init__",
-        "@pypi//temporalio",
-    ],
-)
-
-py_library(
-    name = "benchmark",
-    srcs = ["benchmark.py"],
-    imports = ["../.."],
-    visibility = ["//python:__subpackages__"],
-    deps = [
-        ":docker_tools",
-        ":workflow",
         "//python/temporal_agent_kit/evals:__init__",
         "@pypi//temporalio",
     ],
@@ -40,7 +26,7 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
-        ":benchmark",
+        ":workspaces",
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",
@@ -66,18 +52,6 @@ py_library(
 )
 
 py_library(
-    name = "connection",
-    srcs = ["connection.py"],
-    imports = ["../.."],
-    visibility = ["//python:__subpackages__"],
-    deps = [
-        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
-        "@pypi//claude_agent_sdk",
-        "@pypi//temporalio",
-    ],
-)
-
-py_library(
     name = "docker_tools",
     srcs = ["docker_tools.py"],
     imports = ["../.."],
@@ -85,6 +59,19 @@ py_library(
     deps = [
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit:agent_workflow",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "workspaces",
+    srcs = ["workspaces.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":docker_tools",
+        ":workflow",
+        "//python/temporal_agent_kit/evals:__init__",
         "@pypi//temporalio",
     ],
 )

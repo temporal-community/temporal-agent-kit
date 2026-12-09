@@ -1,4 +1,4 @@
-"""Docker activities and experiment configuration for the benchmark."""
+"""Docker workspaces and trial configuration for Terminal-Bench."""
 
 from __future__ import annotations
 
@@ -241,9 +241,10 @@ async def verify_artifacts(workspace: Workspace, artifacts: Path) -> float:
 
 
 class LocalBenchmark:
-    def __init__(self, dataset: Path, logs: Path) -> None:
+    def __init__(self, dataset: Path, logs: Path, session_root: Path) -> None:
         self.dataset = dataset
         self.logs = logs
+        self.session_root = session_root
         self.workspaces: dict[str, Workspace] = {}
 
     @activity.defn
@@ -255,6 +256,8 @@ class LocalBenchmark:
         task = self.dataset / "tasks" / request.task
         logs = self.logs / f"{request.task}-{turn_id}"
         logs.mkdir()
+        session_dir = self.session_root / turn_id
+        session_dir.mkdir()
         workspace = Workspace(
             task,
             logs,
@@ -267,6 +270,7 @@ class LocalBenchmark:
         return PreparedTask(
             container=workspace.container,
             instruction=(task / "instruction.md").read_text(),
+            claude_session_dir=str(session_dir),
         )
 
 

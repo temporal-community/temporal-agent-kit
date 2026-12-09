@@ -8,7 +8,7 @@ from datetime import timedelta
 from itertools import product
 
 import pytest
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
@@ -69,6 +69,8 @@ class Settings(BaseModel):
 
 class Request(BaseModel):
     """The text to echo."""
+
+    model_config = ConfigDict(extra="forbid")
 
     text: str
     wait: bool = False
@@ -140,13 +142,23 @@ class SlowExperimentEvals:
 
 
 @agent.activity_evaluator_defn
-async def received_expected_output(evaluation: EvaluatorInput) -> EvaluatorResult[JsonValue]:
+async def received_expected_output(
+    evaluation: EvaluatorInput,
+) -> EvaluatorResult[JsonValue]:
     return EvaluatorResult(status="completed", value=evaluation.expected_output)
+
+
+@agent.evaluator_defn
+async def reply_matches_reference(evaluation: EvaluatorInput) -> EvaluatorResult[bool]:
+    text = evaluation.turn_events.source_events.reply_text
+    return EvaluatorResult(
+        status="completed", value={"text": text} == evaluation.expected_output
+    )
 
 
 @agent.eval_suite_defn
 class ExpectedOutputEvals:
-    observations = (received_expected_output, reply_text)
+    observations = (received_expected_output, reply_matches_reference)
 
 
 def _input(**overrides) -> AgentExperimentInput:
@@ -215,8 +227,8 @@ def _waiting_tasks(count: int) -> list[ExperimentTask]:
     ]
 
 
-async def test_experiment_forwards_expected_output_to_activity_evaluator(experiment_env):
-    reference = {"text": "reference"}
+async def test_experiment_sends_expected_output_only_to_evaluators(experiment_env):
+    reference = {"text": "alpha!"}
     request = _input(
         eval_suite="ExpectedOutputEvals",
         tasks=[
@@ -236,7 +248,7 @@ async def test_experiment_forwards_expected_output_to_activity_evaluator(experim
     [trial] = result.trials
     assert isinstance(trial.outcome, TrialScored)
     assert trial.outcome.result.observations["received_expected_output"].value == reference
-    assert trial.outcome.result.observations["reply_text"].value == "alpha!"
+    assert trial.outcome.result.observations["reply_matches_reference"].value is True
 
 
 async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(

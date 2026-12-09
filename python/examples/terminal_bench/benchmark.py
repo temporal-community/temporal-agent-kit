@@ -6,13 +6,13 @@ import json
 import math
 import stat
 import tomllib
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import chain
 from pathlib import Path, PurePosixPath
 
 from examples.terminal_bench.docker_tools import docker
-from examples.terminal_bench.evaluators import VERIFIER_ACTIVITY_TIMEOUT
 from examples.terminal_bench.workflow import (
     SOLVE_TIMEOUT,
     BenchmarkTask,
@@ -21,7 +21,6 @@ from examples.terminal_bench.workflow import (
 from temporal_agent_kit.evals import (
     AgentExperimentInput,
     AgentVariant,
-    EvaluatorResult,
     ExperimentTask,
 )
 from temporalio import activity
@@ -42,6 +41,7 @@ TASKS = (
 )
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 TASK_QUEUE = "terminal-bench"
+VERIFIER_ACTIVITY_TIMEOUT = timedelta(minutes=100)
 # Reserve a minute for the child workflows to start and close.
 TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
 
@@ -269,24 +269,8 @@ class LocalBenchmark:
             instruction=(task / "instruction.md").read_text(),
         )
 
-    @activity.defn
-    async def verify_terminal_bench_task(
-        self, turn_id: str, handler_error: str | None
-    ) -> EvaluatorResult[float]:
-        workspace = self.workspaces.get(turn_id)
-        try:
-            if handler_error is not None:
-                return EvaluatorResult(status="error", reasoning=handler_error)
-            if workspace is None:
-                return EvaluatorResult(
-                    status="error", reasoning="No local trial for this turn."
-                )
-            reward = await verify_workspace(workspace)
-            return EvaluatorResult(status="completed", value=reward)
-        finally:
-            if workspace is not None:
-                await remove_workspace(workspace)
-                del self.workspaces[turn_id]
+
+current_benchmark = ContextVar[LocalBenchmark]("current_benchmark")
 
 
 def build_experiment(tasks: list[str], models: list[str]) -> AgentExperimentInput:

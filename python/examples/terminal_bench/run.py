@@ -18,6 +18,7 @@ from examples.terminal_bench.benchmark import (
     TASKS,
     LocalBenchmark,
     build_experiment,
+    current_benchmark,
     remove_workspace,
 )
 from examples.terminal_bench.connection import (
@@ -44,6 +45,7 @@ async def run_experiment(
 ) -> AgentExperimentResult:
     benchmark = LocalBenchmark(dataset, logs)
     with TemporaryDirectory(prefix="terminal-bench-claude-") as session_root:
+        token = current_benchmark.set(benchmark)
         try:
             async with (
                 await WorkflowEnvironment.start_local(
@@ -66,10 +68,7 @@ async def run_experiment(
                             connection_hooks=BenchmarkConnectionHooks,
                         )
                     ],
-                    activities=[
-                        benchmark.prepare_terminal_bench_task,
-                        benchmark.verify_terminal_bench_task,
-                    ],
+                    activities=[benchmark.prepare_terminal_bench_task],
                 ),
             ):
                 return await env.client.execute_workflow(
@@ -79,6 +78,7 @@ async def run_experiment(
                     task_queue=TASK_QUEUE,
                 )
         finally:
+            current_benchmark.reset(token)
             await asyncio.gather(
                 *(
                     remove_workspace(workspace)

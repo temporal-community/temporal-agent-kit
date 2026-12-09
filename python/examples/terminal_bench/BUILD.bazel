@@ -28,7 +28,6 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":docker_tools",
-        ":evaluators",
         ":workflow",
         "//python/temporal_agent_kit/evals:__init__",
         "@pypi//temporalio",
@@ -41,6 +40,7 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
+        ":benchmark",
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",

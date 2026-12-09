@@ -1,0 +1,30 @@
+# Terminal-Bench agent experiment
+
+Compare Claude model variants on ten published Terminal-Bench 4.1 tasks. The
+[agent workflow](workflow.py) uses `AgentKitClaudeSDKClient` and an
+[Activity tool](docker_tools.py) to run commands in each task's Docker workspace.
+Agent Kit records model interactions and tool calls on the turn. After the
+agent workflow closes, the [eval suite](evaluators.py) copies each task's
+declared artifacts to the same absolute paths in a fresh, offline verifier container.
+The published verifier supplies the reward that the suite uses to score the trial.
+
+Run these commands from the Agent Kit repository root.
+
+```sh
+git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench.git /tmp/terminal-bench
+bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --plan
+```
+
+For a live run, start Docker with the Compose plugin available. Set
+`ANTHROPIC_BASE_URL` to the base URL of the Anthropic-compatible endpoint and
+`ANTHROPIC_AUTH_TOKEN` to its bearer token. The runner starts its own local
+Temporal dev server and worker.
+
+```sh
+bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench
+```
+
+Use `--task cargo-flight-dispatch` for a two-trial smoke run. Repeat `--model`
+to specify different Claude models. The runner prints the location of the trial
+artifacts, verifier logs, and experiment result. Use `--output` to save the result
+JSON at a specific path. The `--plan` command can run without credentials or Docker.

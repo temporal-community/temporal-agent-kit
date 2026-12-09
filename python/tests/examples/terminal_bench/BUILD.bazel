@@ -1,0 +1,19 @@
+load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+
+agent_kit_pytest_test(
+    name = "test_benchmark",
+    srcs = ["test_benchmark.py"],
+    imports = ["../../.."],
+    deps = [
+        "//python/examples/terminal_bench:benchmark",
+        "//python/examples/terminal_bench:connection",
+        "//python/examples/terminal_bench:docker_tools",
+        "//python/examples/terminal_bench:run",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "//python/tests:conftest",
+        "//python/tests/ai_sdks/claude_agent_sdk:_helpers",
+        "@pypi//claude_agent_sdk",
+        "@pypi//pytest",
+        "@pypi//temporalio",
+    ],
+)

@@ -39,9 +39,9 @@ from temporal_agent_kit.evals.agent_experiment_events import (
     WorkflowExecution,
 )
 from temporal_agent_kit.evals.eval_workflow import (
-    EvalSuiteInput,
     EvalSuiteResult,
     _error_message,
+    _EvalSuiteInput,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
@@ -340,7 +340,7 @@ class AgentExperiment:
                 eval_input = (
                     source
                     if trial.task.expected_output is None
-                    else EvalSuiteInput(source=source, expected_output=trial.task.expected_output)
+                    else _EvalSuiteInput(source=source, expected_output=trial.task.expected_output)
                 )
                 suite = await workflow.start_child_workflow(
                     request.eval_suite,

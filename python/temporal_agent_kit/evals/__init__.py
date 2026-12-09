@@ -42,7 +42,6 @@ from temporal_agent_kit.evals.eval_workflow import (
     Check,
     CheckOutcome,
     CheckResult,
-    EvalSuiteInput,
     EvalSuiteResult,
 )
 from temporal_agent_kit.evals.evaluators import EvaluatorInput, EvaluatorResult
@@ -73,7 +72,6 @@ __all__ = [
     "Check",
     "CheckOutcome",
     "CheckResult",
-    "EvalSuiteInput",
     "EvalSuiteResult",
     "EvaluatorInput",
     "EvaluatorResult",

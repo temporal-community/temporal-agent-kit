@@ -13,9 +13,9 @@ from temporalio.exceptions import FailureError
 
 from temporal_agent_kit.agent_protocol import AgentConfig, AgentMessage
 from temporal_agent_kit.evals.eval_workflow import (
-    EvalSuiteInput,
     EvalSuiteResult,
     _error_message,
+    _EvalSuiteInput,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
@@ -176,7 +176,7 @@ async def _run_trial(
             eval_input = (
                 result.agent_turn
                 if task.expected_output is None
-                else EvalSuiteInput(
+                else _EvalSuiteInput(
                     source=result.agent_turn, expected_output=task.expected_output
                 )
             )

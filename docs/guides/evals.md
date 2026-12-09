@@ -55,9 +55,10 @@ Their names must be unique among the Activities on that worker. To host several 
 one worker, pass their combined evaluator lists to the plugin. The plugin registers a
 shared evaluator once.
 
-After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
-returned when the agent accepted the message. Run the suite with a Kit-configured client
-on the task queue where you registered it. A turn with one model call prints `1`.
+After the agent finishes a turn, pass an `AgentTurn` with its Workflow ID, Run ID, and
+the turn number returned when the agent accepted the message. Run the suite with a
+Kit-configured client on the task queue where you registered it. A turn with one model
+call prints `1`.
 Try an ordinary greeting, then a request that uses a tool, and compare the counts.
 
 ```python
@@ -332,7 +333,8 @@ that runs the suite.
 - `eval_suite` is the Workflow Type of the eval suite used for every trial.
 - `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
   name, and the payload to send as the agent's initial message. Set `expected_output` to
-  supply a JSON reference value through `EvaluatorInput.expected_output`.
+  supply a JSON reference for the task. Evaluators read it as `EvaluatorInput.expected_output`
+  for every variant and repetition.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.

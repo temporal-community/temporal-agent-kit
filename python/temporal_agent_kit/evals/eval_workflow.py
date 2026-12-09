@@ -41,7 +41,6 @@ __all__ = [
     "Check",
     "CheckOutcome",
     "CheckResult",
-    "EvalSuiteInput",
     "EvalSuiteResult",
     "eval_suite_defn",
     "eval_suite_schema",
@@ -109,8 +108,8 @@ class CheckResult(BaseModel):
     error: str | None = None
 
 
-class EvalSuiteInput(BaseModel):
-    """An agent turn and optional reference output for its evaluators."""
+class _EvalSuiteInput(BaseModel):
+    """Carry an experiment task's reference output into the child eval suite."""
 
     source: AgentTurn
     expected_output: JsonValue = None
@@ -144,8 +143,7 @@ def eval_suite_defn(
 
     Register the class in the worker's workflows and pass its combined ``evaluators``
     list to ``AgentKitPlugin``. Start the Workflow with an ``AgentTurn`` to capture once
-    and run the evaluators concurrently. Use ``EvalSuiteInput`` to also supply an expected
-    output. The Workflow type defaults to the class name.
+    and run the evaluators concurrently. The Workflow type defaults to the class name.
     """
 
     def decorate(suite: _Suite) -> _Suite:
@@ -263,8 +261,10 @@ def _suite_run(
     evaluators: dict[str, Evaluator[Any]],
     rules: dict[str, Callable[[Any], object]],
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
-    async def run(self: object, request: AgentTurn | EvalSuiteInput) -> EvalSuiteResult:
-        if isinstance(request, EvalSuiteInput):
+    async def run(
+        self: object, request: AgentTurn | _EvalSuiteInput
+    ) -> EvalSuiteResult:
+        if isinstance(request, _EvalSuiteInput):
             source = request.source
             expected_output = request.expected_output
         else:
@@ -304,7 +304,7 @@ def _suite_run(
     run.__qualname__ = f"{suite.__qualname__}.run"
     run.__module__ = suite.__module__
     run.__annotations__ = {
-        "request": AgentTurn | EvalSuiteInput,
+        "request": AgentTurn | _EvalSuiteInput,
         "return": EvalSuiteResult,
     }
     return workflow.run(run)

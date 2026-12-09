@@ -272,8 +272,10 @@ returns an invalid result, or cannot load, the Kit records `error_kind="executio
 and includes the exception type in the reason. Activity failures follow the Activity's
 retry policy before becoming results. The runner still returns the other evaluators' results.
 
-An execution error is final for that eval run. After deploying a fix, start the suite
-again for the same `AgentTurn` while the source stream still retains it.
+An execution error is final for that eval run. After deploying a fix, start a standalone
+suite again for the same `AgentTurn` while the source stream still retains it. For a trial
+with an `expected_output`, rerun the experiment with that task and reference. This starts
+a fresh agent execution.
 
 Checks apply their rule only to completed evaluator results. If a rule raises, the
 check records the exception and preserves the evaluator's result. Skipped and errored
@@ -334,7 +336,8 @@ that runs the suite.
 - `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
   name, and the payload to send as the agent's initial message. Set `expected_output` to
   supply a JSON reference for the task. Evaluators read it as `EvaluatorInput.expected_output`
-  for every variant and repetition.
+  for every variant and repetition. Omit the field or set it to JSON `null` to give
+  evaluators `None`.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.

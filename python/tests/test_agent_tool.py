@@ -20,11 +20,13 @@ import pytest_asyncio
 from pydantic import BaseModel
 from temporalio import workflow
 from temporalio.client import Client
+from temporalio.common import RetryPolicy
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowStreamClient
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import AgentWorkflowRunner, agent
 from temporal_agent_kit.agent_protocol import (
@@ -34,13 +36,17 @@ from temporal_agent_kit.agent_protocol import (
     AgentEvent,
     AgentEventType,
     AgentMessage,
+    CancellationReason,
+    CancellationRequested,
     TextMessage,
     TextReply,
     ToolApprovalPolicy,
     AgentMessageReply,
-    ToolEndEvent,
+    ToolCancelled,
     ToolErrorEvent,
+    ToolEvent,
     ToolStartEvent,
+    ToolTarget,
 )
 from temporal_agent_kit.agent import Injected
 from temporal_agent_kit.agent_workflow import _current_runner, _injected_param_names
@@ -110,9 +116,32 @@ async def run_inner_tool(text: str) -> str:
     return await _current_runner().run_tool("inner", wait_forever, text)
 
 
+@agent.activity_tool_defn()
+async def activity_until_cancelled(text: str) -> None:
+    """An activity tool that runs until it is cancelled."""
+    await asyncio.Event().wait()
+
+
+@agent.activity_tool_defn(
+    activity_config=ActivityConfig(
+        start_to_close_timeout=timedelta(seconds=1),
+        retry_policy=RetryPolicy(maximum_attempts=1),
+    )
+)
+async def activity_never_reporting_back(text: str) -> None:
+    """An activity tool that never reports back, like one whose worker died."""
+    await asyncio.Event().wait()
+
+
 # ---------------------------------------------------------------------------
 # Probe workflow: each text turn runs the activity tool twice + the workflow tool
 # ---------------------------------------------------------------------------
+
+
+class CancelMessage(TextMessage):
+    """Whether to publish a cancellation request before cancelling."""
+
+    requested: bool = True
 
 
 @agent.defn
@@ -155,16 +184,45 @@ class ToolProbeAgent:
         return TextReply(text=" ".join(failures))
 
     @agent.accepts
-    async def probe_cancel(self, message: TextMessage) -> TextReply:
-        """Cancel a tool while the tool it runs is still in progress."""
+    async def probe_cancel(self, message: CancelMessage) -> TextReply:
+        """Cancel a tool while the tool it runs is still in progress, saying why unless told not to."""
         task = asyncio.create_task(self._runner.run_tool("outer", run_inner_tool, message.text))
         await workflow.sleep(1)
+        if message.requested:
+            self._runner.publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="outer")))
+
         task.cancel()
         try:
             await task
             return TextReply(text="finished")
         except asyncio.CancelledError:
             return TextReply(text="cancelled")
+
+    @agent.accepts
+    async def probe_cancel_activity_tool(self, message: CancelMessage) -> TextReply:
+        """Cancel an activity tool while its activity is running, saying why unless told not to."""
+        task = asyncio.create_task(
+            self._runner.run_tool("call", activity_until_cancelled, message.text)
+        )
+        await workflow.sleep(1)
+        if message.requested:
+            self._runner.publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="call")))
+
+        task.cancel()
+        try:
+            await task
+            return TextReply(text="finished")
+        except ActivityError:
+            return TextReply(text="cancelled")
+
+    @agent.accepts
+    async def probe_activity_never_reporting_back(self, message: TextMessage) -> TextReply:
+        """Run an activity tool that times out."""
+        try:
+            await self._runner.run_tool("call", activity_never_reporting_back, message.text)
+            return TextReply(text="finished")
+        except ActivityError:
+            return TextReply(text="failed")
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +240,12 @@ async def client_and_queue():
         env.client,
         task_queue=task_queue,
         workflows=[ToolProbeAgent],
-        activities=[agent.tool_activity(echo_activity_tool), agent.tool_activity(issue_receipt)],
+        activities=[
+            agent.tool_activity(echo_activity_tool),
+            agent.tool_activity(issue_receipt),
+            agent.tool_activity(activity_until_cancelled),
+            agent.tool_activity(activity_never_reporting_back),
+        ],
         workflow_runner=UnsandboxedWorkflowRunner(),
     ):
         try:
@@ -327,7 +390,7 @@ def test_injected_param_names_empty_when_none_injected():
     assert _injected_param_names(fn) == ()
 
 
-async def test_cancelled_tools_publish_errors_innermost_first(client_and_queue):
+async def test_cancelled_tools_publish_cancellations_innermost_first(client_and_queue):
     client, task_queue = client_and_queue
     handle = await client.start_workflow(
         ToolProbeAgent.run,  # type: ignore[attr-defined]  # added by @agent.defn
@@ -343,17 +406,159 @@ async def test_cancelled_tools_publish_errors_innermost_first(client_and_queue):
 
     events = await _collect_until_turn_end(client, handle.id)
 
-    lifecycle = [
-        (e.event.type, e.event.tool_id)
-        for e in events
-        if isinstance(e.event, (ToolStartEvent, ToolEndEvent, ToolErrorEvent))
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolStartEvent(
+            tool_id="outer",
+            tool_name="run_inner_tool",
+            tool_input={"text": "ping"},
+        ),
+        ToolStartEvent(
+            tool_id="inner",
+            tool_name="wait_forever",
+            tool_input={"text": "ping"},
+        ),
+        CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="outer")),
+        ToolCancelled(
+            tool_id="inner",
+            tool_name="wait_forever",
+            cancelled=True,
+        ),
+        ToolCancelled(
+            tool_id="outer",
+            tool_name="run_inner_tool",
+            cancelled=True,
+        ),
     ]
-    assert lifecycle == [
-        (AgentEventType.TOOL_START, "outer"),
-        (AgentEventType.TOOL_START, "inner"),
-        (AgentEventType.TOOL_ERROR, "inner"),
-        (AgentEventType.TOOL_ERROR, "outer"),
+
+
+async def test_cancelled_activity_tool_publishes_a_cancellation(client_and_queue):
+    client, task_queue = client_and_queue
+    handle = await client.start_workflow(
+        ToolProbeAgent.run,  # type: ignore[attr-defined]  # added by @agent.defn
+        AgentConfig(),
+        id=f"ToolProbeAgent-{uuid.uuid4()}",
+        task_queue=task_queue,
+    )
+    await handle.execute_update(
+        SEND_AGENT_MESSAGE_UPDATE,
+        AgentMessage(type="probe_cancel_activity_tool", payload={"text": "ping"}),
+        result_type=AgentMessageReply,
+    )
+
+    events = await _collect_until_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolStartEvent(
+            tool_id="call",
+            tool_name="activity_until_cancelled",
+            tool_input={"text": "ping"},
+        ),
+        CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="call")),
+        ToolCancelled(
+            tool_id="call",
+            tool_name="activity_until_cancelled",
+            cancelled=True,
+        ),
     ]
-    assert {e.event.message for e in events if isinstance(e.event, ToolErrorEvent)} == {
-        "Tool call cancelled."
-    }
+
+
+async def test_tools_cancelled_without_a_request_publish_cancellations(client_and_queue):
+    """A cancel from outside the application, such as a cancelled workflow, has no request."""
+    client, task_queue = client_and_queue
+    handle = await client.start_workflow(
+        ToolProbeAgent.run,  # type: ignore[attr-defined]  # added by @agent.defn
+        AgentConfig(),
+        id=f"ToolProbeAgent-{uuid.uuid4()}",
+        task_queue=task_queue,
+    )
+    await handle.execute_update(
+        SEND_AGENT_MESSAGE_UPDATE,
+        AgentMessage(type="probe_cancel", payload={"text": "ping", "requested": False}),
+        result_type=AgentMessageReply,
+    )
+
+    events = await _collect_until_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolStartEvent(
+            tool_id="outer",
+            tool_name="run_inner_tool",
+            tool_input={"text": "ping"},
+        ),
+        ToolStartEvent(
+            tool_id="inner",
+            tool_name="wait_forever",
+            tool_input={"text": "ping"},
+        ),
+        ToolCancelled(
+            tool_id="inner",
+            tool_name="wait_forever",
+            cancelled=True,
+        ),
+        ToolCancelled(
+            tool_id="outer",
+            tool_name="run_inner_tool",
+            cancelled=True,
+        ),
+    ]
+
+
+async def test_activity_tool_cancelled_without_a_request_publishes_a_cancellation(client_and_queue):
+    """A cancel from outside the application, such as a cancelled workflow, has no request."""
+    client, task_queue = client_and_queue
+    handle = await client.start_workflow(
+        ToolProbeAgent.run,  # type: ignore[attr-defined]  # added by @agent.defn
+        AgentConfig(),
+        id=f"ToolProbeAgent-{uuid.uuid4()}",
+        task_queue=task_queue,
+    )
+    await handle.execute_update(
+        SEND_AGENT_MESSAGE_UPDATE,
+        AgentMessage(type="probe_cancel_activity_tool", payload={"text": "ping", "requested": False}),
+        result_type=AgentMessageReply,
+    )
+
+    events = await _collect_until_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolStartEvent(
+            tool_id="call",
+            tool_name="activity_until_cancelled",
+            tool_input={"text": "ping"},
+        ),
+        ToolCancelled(
+            tool_id="call",
+            tool_name="activity_until_cancelled",
+            cancelled=True,
+        ),
+    ]
+
+
+async def test_activity_tool_timeout_publishes_an_error(client_and_queue):
+    client, task_queue = client_and_queue
+    handle = await client.start_workflow(
+        ToolProbeAgent.run,  # type: ignore[attr-defined]  # added by @agent.defn
+        AgentConfig(),
+        id=f"ToolProbeAgent-{uuid.uuid4()}",
+        task_queue=task_queue,
+    )
+    await handle.execute_update(
+        SEND_AGENT_MESSAGE_UPDATE,
+        AgentMessage(type="probe_activity_never_reporting_back", payload={"text": "ping"}),
+        result_type=AgentMessageReply,
+    )
+
+    events = await _collect_until_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, ToolEvent)] == [
+        ToolStartEvent(
+            tool_id="call",
+            tool_name="activity_never_reporting_back",
+            tool_input={"text": "ping"},
+        ),
+        ToolErrorEvent(
+            tool_id="call",
+            tool_name="activity_never_reporting_back",
+            message="Activity task timed out: Timeout",
+        ),
+    ]

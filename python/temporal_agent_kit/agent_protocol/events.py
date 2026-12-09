@@ -135,9 +135,9 @@ class AgentEventType(StrEnum):
     is busy but the model is idle". See :class:`ModelInteractionStarted`."""
 
     MODEL_INTERACTION_ENDED = "model_interaction_ended"
-    """One interaction with the model has finished — its streaming call completed
-    (or failed). After this the agent may execute the tools the model requested, do
-    other work, then open the next MODEL_INTERACTION_STARTED, or finish the turn.
+    """One interaction with the model has finished — its streaming call completed,
+    failed, or was cancelled. After this the agent may execute the tools the model
+    requested, do other work, then open the next MODEL_INTERACTION_STARTED, or finish the turn.
     Published exactly once for each MODEL_INTERACTION_STARTED. See
     :class:`ModelInteractionEnded`."""
 
@@ -184,13 +184,12 @@ class AgentEventType(StrEnum):
     TOOL_APPROVAL_REQUESTED → TOOL_APPROVAL_RESOLVED, which otherwise conflates model
     latency with human latency in one bar.
 
-    Exactly one of AUTO_APPROVAL_EVALUATION_ENDED, AUTO_APPROVAL_EVALUATION_SUPERSEDED or
-    AUTO_APPROVAL_EVALUATION_ERROR closes it.
+    Exactly one of AUTO_APPROVAL_EVALUATION_ENDED or AUTO_APPROVAL_EVALUATION_ERROR closes it.
     Several may nest under one ``tool_id`` if an agent chains evaluators; pair them by
     ``evaluation_id``, never by ``tool_id`` alone. See :class:`AutoApprovalEvaluationStarted`."""
 
     AUTO_APPROVAL_EVALUATION_ENDED = "auto_approval_evaluation_ended"
-    """An automatic approval evaluator returned a verdict, closing its bracket.
+    """An automatic approval evaluator returned a verdict or was cancelled, closing its bracket.
 
     Published for EVERY verdict, including ``escalate`` — which is the whole point. An
     escalate resolves nothing, so without this event the only trace of an evaluator that
@@ -201,26 +200,9 @@ class AgentEventType(StrEnum):
     thresholds that were applied) so an automatic decision is auditable, filterable, and
     replayable against different thresholds without re-running inference.
 
-    A verdict published here was ACTED ON. An evaluator whose answer arrived too late to
-    matter does not end here — it ends at AUTO_APPROVAL_EVALUATION_SUPERSEDED. See
-    :class:`AutoApprovalEvaluationEnded`."""
-
-    AUTO_APPROVAL_EVALUATION_SUPERSEDED = "auto_approval_evaluation_superseded"
-    """An automatic approval evaluator was CANCELLED because the gate it was judging had
-    already been settled by someone else, closing its bracket.
-
-    A human answering while an approver is still thinking is the whole reason the gate is
-    published before the evaluator is consulted — but the evaluator should then stop, not
-    keep burning a model call on a question nobody is waiting for. Agent Kit cancels the
-    evaluator's coroutine (which is why an evaluator MUST be async) and publishes this.
-
-    Also covers the agent closing mid-evaluation, which settles the gate by auto-denial.
-
-    ``verdict`` is almost always ``None`` — the evaluator was cut off before answering. It
-    is set only in the narrow race where the answer landed in the same workflow activation
-    as the decision that beat it, and is kept because a verdict that disagrees with what a
-    human just did is exactly what an audit is looking for. See
-    :class:`AutoApprovalEvaluationSuperseded`."""
+    A verdict published here was ACTED ON unless ``cancelled`` is set. Agent Kit cancels an
+    evaluator whose gate was settled first (which is why an evaluator MUST be async), and
+    ``verdict`` is then usually ``None``. See :class:`AutoApprovalEvaluationEnded`."""
 
     AUTO_APPROVAL_EVALUATION_ERROR = "auto_approval_evaluation_error"
     """An automatic approval evaluator raised instead of returning a verdict, closing its
@@ -239,6 +221,9 @@ class AgentEventType(StrEnum):
     happens if the agent closes while the approval is still pending. On approval,
     TOOL_START follows as the call dispatches; on denial, the call ends here without ever
     executing (and the model receives an error result). See :class:`ToolApprovalResolved`."""
+
+    TOOL_APPROVAL_CANCELLED = "tool_approval_cancelled"
+    """A pending tool approval was cancelled. See :class:`ToolApprovalCancelled`."""
 
     TOOL_START = "tool_start"
     """A tool invocation has begun EXECUTING. Published ONCE per call with the tool
@@ -259,6 +244,12 @@ class AgentEventType(StrEnum):
     TOOL_ERROR = "tool_error"
     """A tool invocation failed. Terminal for that tool call; the turn itself may
     continue. See :class:`ToolErrorEvent`."""
+
+    TOOL_CANCELLED = "tool_cancelled"
+    """A tool invocation was cancelled before it finished. See :class:`ToolCancelled`."""
+
+    CANCELLATION_REQUESTED = "cancellation_requested"
+    """A request to cancel work, with its reason. See :class:`CancellationRequested`."""
 
     CALLBACK_REQUESTED = "callback_requested"
     """A callback tool is awaiting a result from an external client.
@@ -518,10 +509,73 @@ class TokenUsage(BaseModel):
     )
 
 
+class CancellationReason(StrEnum):
+    """Why something was cancelled.
+
+    - ``failover``: the agent went down, and its retry may not make the same call.
+    - ``superseded``: the user stepped in.
+    """
+
+    FAILOVER = "failover"
+    SUPERSEDED = "superseded"
+
+
+ToolId = Annotated[
+    str,
+    Field(
+        description="Stable correlation id chosen once when the call is requested and echoed by "
+        "every later event of the SAME tool invocation (requested → start → progress → end/error)."
+    ),
+]
+ModelInteractionId = Annotated[str, Field(description="Identifier for this model interaction.")]
+EvaluationId = Annotated[
+    str,
+    Field(
+        description="Correlates this evaluation's started event with its ended/error event. "
+        "``tool_id`` is NOT enough: an agent may chain several evaluators over one gated call "
+        "(a cheap check, then an expensive one), and two evaluations of the same call would be "
+        "indistinguishable without this."
+    ),
+]
+
+
+class ToolTarget(BaseModel):
+    """A tool call to cancel."""
+
+    type: Literal["tool"] = "tool"
+    tool_id: ToolId
+
+
+class ModelInteractionTarget(BaseModel):
+    """A model interaction to cancel."""
+
+    type: Literal["model_interaction"] = "model_interaction"
+    model_interaction_id: ModelInteractionId
+
+
+class EvaluationTarget(BaseModel):
+    """An approval evaluation to cancel."""
+
+    type: Literal["evaluation"] = "evaluation"
+    evaluation_id: EvaluationId
+
+
+CancellationTarget = Annotated[
+    ToolTarget | ModelInteractionTarget | EvaluationTarget,
+    Field(discriminator="type"),
+]
+
+
+class CancellationRequested(StreamEvent[Literal[AgentEventType.CANCELLATION_REQUESTED]]):
+    """A request to cancel one step, with a reason."""
+
+    type: Literal[AgentEventType.CANCELLATION_REQUESTED] = AgentEventType.CANCELLATION_REQUESTED
+    reason: CancellationReason = Field(description="Why the work is cancelled.")
+    target: CancellationTarget = Field(description="The step to cancel.")
+
+
 class ModelInteractionEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
-    model_interaction_id: str = Field(
-        description="Identifier for this model interaction."
-    )
+    model_interaction_id: ModelInteractionId
 
 
 class ModelInteractionStarted(
@@ -564,6 +618,10 @@ class ModelInteractionEnded(
         description="The call's TokenUsage when the provider reported it, or None if unavailable "
         "— e.g. the stream errored before completing.",
     )
+    cancelled: bool = Field(
+        default=False,
+        description="Whether the model interaction was cancelled.",
+    )
 
 
 class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
@@ -579,10 +637,7 @@ class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
     integration it is the API's per-call id.
     """
 
-    tool_id: str = Field(
-        description="Stable correlation id chosen once when the call is requested and echoed by "
-        "every later event of the SAME tool invocation (requested → start → progress → end/error)."
-    )
+    tool_id: ToolId
     tool_name: str = Field(
         description="The name of the invoked tool. Cannot ALONE disambiguate two parallel calls "
         "to the same tool, hence the separate tool_id."
@@ -635,12 +690,7 @@ class AutoApprovalEvaluationEvent(ToolEvent[EventTypeT], Generic[EventTypeT]):
     attributable to the call it is about.
     """
 
-    evaluation_id: str = Field(
-        description="Correlates this evaluation's started event with its ended/error event. "
-        "``tool_id`` is NOT enough: an agent may chain several evaluators over one gated call "
-        "(a cheap check, then an expensive one), and two evaluations of the same call would be "
-        "indistinguishable without this."
-    )
+    evaluation_id: EvaluationId
     evaluator: str = Field(
         description="What is doing the judging — ``jev_evaluator`` for the builtin AI "
         "approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE "
@@ -668,14 +718,15 @@ class AutoApprovalEvaluationStarted(
 class AutoApprovalEvaluationEnded(
     AutoApprovalEvaluationEvent[Literal[AgentEventType.AUTO_APPROVAL_EVALUATION_ENDED]]
 ):
-    """An automatic approval evaluator returned a verdict, closing its bracket."""
+    """An automatic approval evaluator returned a verdict or was cancelled, closing its bracket."""
 
     type: Literal[AgentEventType.AUTO_APPROVAL_EVALUATION_ENDED] = (
         AgentEventType.AUTO_APPROVAL_EVALUATION_ENDED
     )
-    verdict: AutoApprovalVerdict = Field(
+    verdict: AutoApprovalVerdict | None = Field(
+        default=None,
         description="What the evaluator SAID — approve, deny, or escalate to a human. This is "
-        "the evaluator's answer, not necessarily the call's outcome: see ``applied``."
+        "the evaluator's answer, not necessarily the call's outcome: see ``applied``.",
     )
     reason: str | None = Field(
         default=None,
@@ -693,23 +744,10 @@ class AutoApprovalEvaluationEnded(
         "the thresholds being what lets a stored decision be replayed against different ones "
         "without re-running inference. Empty when the evaluator recorded none.",
     )
-
-
-class AutoApprovalEvaluationSuperseded(
-    AutoApprovalEvaluationEvent[
-        Literal[AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED]
-    ]
-):
-    """An automatic approval evaluator was cancelled because its gate was settled first."""
-
-    type: Literal[AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED] = (
-        AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED
-    )
-    verdict: AutoApprovalVerdict | None = Field(
-        default=None,
-        description="What the evaluator had concluded before it was cut off, in the narrow "
-        "race where its answer arrived in the same workflow activation as the decision that "
-        "beat it. Normally None: a cancelled evaluator never reaches a verdict.",
+    cancelled: bool = Field(
+        default=False,
+        description="Whether the evaluation was cancelled. A verdict is acted on only if it was "
+        "not.",
     )
 
 
@@ -750,6 +788,15 @@ class ToolApprovalResolved(ToolEvent[Literal[AgentEventType.TOOL_APPROVAL_RESOLV
         "change (e.g. the cascade that auto-approves other pending calls of a now-allow-listed "
         "tool, whose reason is the auto-approval note).",
     )
+
+
+class ToolApprovalCancelled(ToolEvent[Literal[AgentEventType.TOOL_APPROVAL_CANCELLED]]):
+    """A pending tool approval was cancelled."""
+
+    type: Literal[AgentEventType.TOOL_APPROVAL_CANCELLED] = (
+        AgentEventType.TOOL_APPROVAL_CANCELLED
+    )
+    cancelled: bool = Field(description="Whether the approval was cancelled.")
 
 
 class ToolStartEvent(ToolEvent[Literal[AgentEventType.TOOL_START]]):
@@ -801,6 +848,13 @@ class ToolErrorEvent(ToolEvent[Literal[AgentEventType.TOOL_ERROR]]):
 
     type: Literal[AgentEventType.TOOL_ERROR] = AgentEventType.TOOL_ERROR
     message: str = Field(description="A description of why the tool invocation failed.")
+
+
+class ToolCancelled(ToolEvent[Literal[AgentEventType.TOOL_CANCELLED]]):
+    """A tool invocation was cancelled before it finished."""
+
+    type: Literal[AgentEventType.TOOL_CANCELLED] = AgentEventType.TOOL_CANCELLED
+    cancelled: bool = Field(description="Whether the tool was cancelled.")
 
 
 class CallbackRequested(ToolEvent[Literal[AgentEventType.CALLBACK_REQUESTED]]):
@@ -1189,13 +1243,15 @@ AgentStreamItem = Annotated[
     | ToolApprovalRequested
     | AutoApprovalEvaluationStarted
     | AutoApprovalEvaluationEnded
-    | AutoApprovalEvaluationSuperseded
     | AutoApprovalEvaluationError
     | ToolApprovalResolved
+    | ToolApprovalCancelled
     | ToolStartEvent
     | ToolEndEvent
     | ToolProgressDelta
     | ToolErrorEvent
+    | ToolCancelled
+    | CancellationRequested
     | CallbackRequested
     | CallbackResolved
     | SubagentStarted

@@ -155,6 +155,7 @@ export class StrandsStreamObserver implements StreamObserver<ModelStreamEvent> {
         model_interaction_id: this.#modelInteractionId,
         model: this.#model,
         usage: this.#usage,
+        cancelled: false,
       });
     } finally {
       this.#publisher = null;

@@ -88,9 +88,9 @@ its own. Needs the `typesafe` extra, with its `TypeSafePlugin` registered on the
 `AgentKitPlugin`.
 
 Every evaluator — yours or Jev's — is bracketed on the event stream
-(`auto_approval_evaluation_started` → `_ended` / `_superseded` / `_error`), so its verdict,
+(`auto_approval_evaluation_started` → `_ended` / `_error`), so its verdict,
 reasoning and latency stay auditable even when it *escalates* and resolves nothing. A human who
-answers first **cancels** it, and the console gives the evaluation its own card and its own share
+answers first **cancels** it, closing the bracket on `_ended` with `cancelled: true`, and the console gives the evaluation its own card and its own share
 of the approval wait.
 
 [`python/examples/auto_mode`](../../python/examples/auto_mode) runs all of this end to end: the Monty travel agent,

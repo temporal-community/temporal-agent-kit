@@ -24,6 +24,7 @@ import {
   replyText,
   send,
   startEnv,
+  toolEvents,
   typesFor,
   type TestEnv,
 } from "../support.ts";
@@ -116,21 +117,18 @@ describe("the turn loop", () => {
     );
   });
 
-  it("an activity tool that keeps failing publishes tool_start and tool_error on each of its attempts", async () => {
+  it("an activity tool that keeps failing publishes tool_start on each of its attempts and one tool_error", async () => {
     const h = await env.start("ToolRetryAgent");
     await send(h, "act", { text: "x" });
     const events = await collect(env.client, h.workflowId);
     assert.equal(replyText(events), "caught:ActivityFailure");
     assert.deepStrictEqual(typesFor(events, "t1"), [
       "tool_start",
-      "tool_error",
       "tool_start",
-      "tool_error",
       "tool_start",
       "tool_error",
     ]);
-    for (const e of events.filter((e) => e.event.type === "tool_error"))
-      assert.equal((e.event as { message: string }).message, "tool broke");
+    assert.equal(one(events, "tool_error").message, "Activity task failed: tool broke");
     const started = (await h.fetchHistory()).events!.flatMap((e) =>
       e.activityTaskStartedEventAttributes ? [e.activityTaskStartedEventAttributes.attempt] : [],
     );
@@ -156,7 +154,7 @@ describe("the turn loop", () => {
     assert.deepStrictEqual(typesFor(events, "map"), ["tool_start", "tool_error"]);
     assert.equal(
       one(events, "tool_error").message,
-      "tool 'map_result' returned a value with no JSON form at $: a Map",
+      "Activity task failed: tool 'map_result' returned a value with no JSON form at $: a Map",
     );
     assert.equal(replyText(events), "caught:ActivityFailure");
   });
@@ -167,12 +165,13 @@ describe("the turn loop", () => {
     assert.equal(replyText(await collect(env.client, h.workflowId)), "slow:slow");
   });
 
-  it("an activity tool that times out publishes no tool_error and no tool_end", async () => {
+  it("an activity tool that times out publishes a tool_error and no tool_end", async () => {
     const h = await env.start("ToolRetryAgent");
     await send(h, "act", { text: "timeout" });
     const events = await collect(env.client, h.workflowId);
     assert.equal(replyText(events), "caught:ActivityFailure");
-    assert.deepStrictEqual(typesFor(events, "t1"), ["tool_start"]);
+    assert.deepStrictEqual(typesFor(events, "t1"), ["tool_start", "tool_error"]);
+    assert.equal(one(events, "tool_error").message, "Activity task timed out: activity StartToClose timeout");
   });
 
   for (const scenario of ["own-timeout", "activity"])
@@ -184,12 +183,89 @@ describe("the turn loop", () => {
       assert.equal((await h.describe()).status.name, "RUNNING");
     });
 
-  it("an inline tool its caller's scope cancels publishes no tool_error", async () => {
+  it("an inline tool its caller's scope cancels publishes tool_cancelled", async () => {
     const h = await env.start("CancellationProbeAgent");
     await send(h, "act", { text: "inline" });
     const events = await collect(env.client, h.workflowId);
     assert.equal(replyText(events), "caught:CancelledFailure");
-    assert.deepStrictEqual(typesFor(events, "t1"), ["tool_start"]);
+    assert.deepStrictEqual(typesFor(events, "t1"), ["tool_start", "tool_cancelled"]);
+    assert.equal(one(events, "tool_cancelled").cancelled, true);
+  });
+
+  const outerStart = {
+    type: "tool_start",
+    tool_id: "outer",
+    tool_name: "run_inner_tool",
+    tool_input: { text: "ping" },
+  };
+  const innerStart = {
+    type: "tool_start",
+    tool_id: "inner",
+    tool_name: "wait_forever",
+    tool_input: { text: "ping" },
+  };
+  const innerCancelled = {
+    type: "tool_cancelled",
+    tool_id: "inner",
+    tool_name: "wait_forever",
+    cancelled: true,
+  };
+  const outerCancelled = {
+    type: "tool_cancelled",
+    tool_id: "outer",
+    tool_name: "run_inner_tool",
+    cancelled: true,
+  };
+
+  it("cancelled tools publish their cancellations innermost first", async () => {
+    const h = await env.start("ToolCancelProbeAgent");
+    await send(h, "act", { text: "nested" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [
+      outerStart,
+      innerStart,
+      { type: "cancellation_requested", reason: "failover", target: { type: "tool", tool_id: "outer" } },
+      innerCancelled,
+      outerCancelled,
+    ]);
+  });
+
+  it("tools cancelled without a request publish their cancellations", async () => {
+    const h = await env.start("ToolCancelProbeAgent");
+    await send(h, "act", { text: "nested-without-request" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [outerStart, innerStart, innerCancelled, outerCancelled]);
+  });
+
+  const activityStart = {
+    type: "tool_start",
+    tool_id: "call",
+    tool_name: "until_cancelled_tool",
+    tool_input: { text: "ping" },
+  };
+  const activityCancelled = {
+    type: "tool_cancelled",
+    tool_id: "call",
+    tool_name: "until_cancelled_tool",
+    cancelled: true,
+  };
+
+  it("a cancelled activity tool publishes a cancellation", async () => {
+    const h = await env.start("ToolCancelProbeAgent");
+    await send(h, "act", { text: "activity" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [
+      activityStart,
+      { type: "cancellation_requested", reason: "failover", target: { type: "tool", tool_id: "call" } },
+      activityCancelled,
+    ]);
+  });
+
+  it("an activity tool cancelled without a request publishes a cancellation", async () => {
+    const h = await env.start("ToolCancelProbeAgent");
+    await send(h, "act", { text: "activity-without-request" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [activityStart, activityCancelled]);
   });
 
   it("tool_error and message_handler_error carry the error's own message, not its causes", async () => {

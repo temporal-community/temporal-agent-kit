@@ -162,7 +162,7 @@ export function buildApprovalDecisions(
 
   for (const entry of timeline) {
     const frame = entry.frame;
-    if (frame.event !== "auto_approval_evaluation_ended") continue;
+    if (frame.event !== "auto_approval_evaluation_ended" || frame.data.cancelled || !frame.data.verdict) continue;
 
     const details = frame.data.details;
     const thresholds = objectValue(details.thresholds);

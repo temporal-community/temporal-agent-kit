@@ -49,8 +49,10 @@ from temporal_agent_kit.agent_protocol import (
     TextMessage,
     TextReply,
     ToolApprovalPolicy,
+    ToolApprovalCancelled,
     ToolApprovalRequested,
     ToolApprovalResolved,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
@@ -69,7 +71,6 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 
 T = TypeVar("T")
 
-TOOL_CANCELLED = "Tool call cancelled."
 MODEL = "claude-test-model"
 
 # Tools
@@ -100,8 +101,14 @@ async def wait_a_while() -> str:
     return "waited"
 
 
+@agent.activity_tool_defn()
+async def wait_in_an_activity() -> None:
+    """Wait in an activity until cancelled."""
+    await asyncio.Event().wait()
+
+
 RUN_CODE = agent.code_mode_tool([greet], name="run_code", inherently_safe=True, injections={"prefix": "Hello"})
-AGENT_KIT_TOOLS = [greet, list_clothes, explode, wait_a_while, RUN_CODE]
+AGENT_KIT_TOOLS = [greet, list_clothes, explode, wait_a_while, wait_in_an_activity, RUN_CODE]
 
 
 @tool("echo", "Echo the text.", {"text": str})
@@ -275,7 +282,7 @@ def prompt_text(body: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-Responder = Callable[[dict[str, Any]], bytes | Awaitable[bytes]]
+Responder = Callable[[dict[str, Any]], bytes | Awaitable[bytes] | AsyncIterator[bytes]]
 
 
 def call_tools_then_reply(*calls: dict[str, Any]) -> Responder:
@@ -340,6 +347,13 @@ class MockAnthropic:
             if "/v1/messages" in request_line and "count_tokens" not in request_line and body.get("stream", True):
                 self.requests.append(body)
                 result = self.responder(body)
+                if isinstance(result, AsyncIterator):
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+                    async for chunk in result:
+                        writer.write(chunk)
+                        await writer.drain()
+                    return
+
                 payload = await result if isinstance(result, Awaitable) else result
                 content_type = "text/event-stream"
             elif "/v1/messages" in request_line and "count_tokens" not in request_line:
@@ -443,6 +457,7 @@ def _worker(env: WorkflowEnvironment, task_queue: str) -> Worker:
         env.client,
         task_queue=task_queue,
         workflows=[ClaudeTestAgent],
+        activities=[agent.tool_activity(wait_in_an_activity)],
         workflow_runner=UnsandboxedWorkflowRunner(),
         plugins=[ClaudeAgentSDKPlugin(connection_hooks=AgentKitConnectionHooks), AgentKitPlugin()],
     )
@@ -507,16 +522,16 @@ def reply_text(events: list[AgentEvent]) -> str:
     return TextReply.model_validate(end.output).text
 
 
-def tool_outcomes(events: list[AgentEvent]) -> list[ToolEndEvent | ToolErrorEvent]:
-    return [e.event for e in events if isinstance(e.event, (ToolEndEvent, ToolErrorEvent))]
+def tool_outcomes(events: list[AgentEvent]) -> list[ToolEndEvent | ToolErrorEvent | ToolCancelled]:
+    return [e.event for e in events if isinstance(e.event, (ToolEndEvent, ToolErrorEvent, ToolCancelled))]
 
 
 def assert_tools_settled(events: list[AgentEvent]) -> None:
-    """Each tool that started ended or failed once, and each approval request was answered once."""
+    """Each tool that started ended, failed, or was cancelled once, and each approval request was answered or cancelled once."""
     started = [e.tool_id for e in of_type(events, ToolStartEvent)]
     settled = [e.tool_id for e in tool_outcomes(events)]
     assert set(started) <= set(settled), (started, settled)
     assert len(settled) == len(set(settled)), settled
     asked = [e.tool_id for e in of_type(events, ToolApprovalRequested)]
-    answered = [e.tool_id for e in of_type(events, ToolApprovalResolved)]
+    answered = [e.tool_id for e in of_type(events, (ToolApprovalResolved, ToolApprovalCancelled))]  # type: ignore[arg-type]
     assert sorted(asked) == sorted(answered), (asked, answered)

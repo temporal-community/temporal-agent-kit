@@ -22,7 +22,7 @@ import inspect
 import math
 import textwrap
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -49,7 +49,7 @@ from temporalio.contrib.workflow_streams import (
     WorkflowStreamClient,
     WorkflowTopicHandle,
 )
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit.state import StateRef
@@ -68,6 +68,9 @@ from temporal_agent_kit.agent_protocol import (
     SEND_AGENT_MESSAGE_UPDATE,
     TOOL_APPROVAL_UPDATE,
     TURN_EVENTS_TOPIC,
+    CancellationReason,
+    CancellationRequested,
+    EvaluationTarget,
     AcceptedFunction,
     AgentClosed,
     AgentConfig,
@@ -109,11 +112,12 @@ from temporal_agent_kit.agent_protocol import (
     AutoApprovalEvaluationEnded,
     AutoApprovalEvaluationError,
     AutoApprovalEvaluationStarted,
-    AutoApprovalEvaluationSuperseded,
     ToolApprovalPolicy,
     ToolApprovalRequested,
+    ToolApprovalCancelled,
     ToolApprovalResolved,
     ToolApprovalResult,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
@@ -472,9 +476,6 @@ def _current_tool_id() -> str:
     return tool_id
 
 
-_TOOL_CANCELLED = "Tool call cancelled."
-
-
 def _current_runner() -> AgentWorkflowRunner:
     """The runner executing the in-flight tool call, or raise if there is none.
 
@@ -625,7 +626,13 @@ async def _apply_approval_policy(
         )
     except asyncio.CancelledError:
         if not runner._status.is_approval_resolved(tool_id):
-            runner._resolve_and_publish(tool_id, approved=False, reason=_TOOL_CANCELLED)
+            runner._status.cancel_approval(tool_id)
+            runner._pub(
+                ctx.turn_id,
+                ctx.turn_number,
+                ToolApprovalCancelled(tool_id=tool_id, tool_name=tool_name, cancelled=True),
+                message_id=ctx.message_id,
+            )
         raise
 
     # CAUSAL ORDERING: the ToolApprovalResolved event is published at the RESOLUTION SITE
@@ -1358,6 +1365,7 @@ class _ApprovalStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     DENIED = "denied"
+    CANCELLED = "cancelled"
 
 
 @dataclass
@@ -1732,6 +1740,9 @@ class _WorkflowStatus:
         entry.status = _ApprovalStatus.APPROVED if approved else _ApprovalStatus.DENIED
         entry.reason = reason
         entry.remember = remember
+
+    def cancel_approval(self, tool_id: str) -> None:
+        self._approvals[tool_id].status = _ApprovalStatus.CANCELLED
 
     def finalize_approval(self, tool_id: str, *, closed: bool) -> _ApprovalOutcome:
         """Resolve the gate's wait into an outcome. If the entry is still PENDING the
@@ -2573,14 +2584,14 @@ class AgentWorkflowRunner:
         evaluation bracket around it.
 
         Returns the verdict the GATE should act on, or ``None`` when there is nothing to act
-        on — no evaluator wired, the evaluator failed, or it was superseded. In every
+        on — no evaluator wired, the evaluator failed, or it was cancelled. In every
         ``None`` case the bracket has already been closed here with the terminal that says
         which it was.
 
         THE BRACKET IS PUBLISHED HERE, BY THE HARNESS, around ANY evaluator — so a developer
         gets the observability by wiring one at all, not by remembering to instrument it.
         ``auto_approval_evaluation_started`` goes out before the call and exactly one of
-        ``..._ended`` / ``..._superseded`` / ``..._error`` closes it. An evaluator does
+        ``..._ended`` / ``..._error`` closes it. An evaluator does
         arbitrarily slow work — the builtin Jev evaluator spends a model round-trip per
         gated call — and a bracket is the only shape that makes that work visible while it
         is happening, times it exactly off the two envelope timestamps, and leaves a hung
@@ -2593,8 +2604,8 @@ class AgentWorkflowRunner:
         paying for a model call nobody is waiting for (and, for a Temporal activity, hold a
         worker slot). That race is the entire reason an evaluator is required to be async —
         a synchronous predicate runs to completion inside one activation with no seam to
-        cancel at. A cancelled evaluation closes on ``..._superseded``, never on
-        ``..._ended``: a verdict published as ended is one that was ACTED ON.
+        cancel at. A cancelled evaluation closes on ``..._ended`` with ``cancelled`` set: a
+        verdict on an ended event without ``cancelled`` is one that was ACTED ON.
 
         FAIL-SAFE, NOT FAIL-OPEN: an evaluator that raises — or returns something that is
         not an :class:`AutoApprovalDecision`, which is the same kind of bug — escalates to
@@ -2629,11 +2640,12 @@ class AgentWorkflowRunner:
         except asyncio.CancelledError:
             await _cancel_and_settle(task)
             self.publish(
-                AutoApprovalEvaluationSuperseded(
+                AutoApprovalEvaluationEnded(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
                     evaluation_id=evaluation_id,
                     evaluator=evaluator,
+                    cancelled=True,
                 )
             )
             raise
@@ -2646,14 +2658,22 @@ class AgentWorkflowRunner:
             reached: AutoApprovalVerdict | None = None
             if task.done() and not task.cancelled() and task.exception() is None:
                 reached = task.result().verdict
+
+            self.publish(
+                CancellationRequested(
+                    reason=CancellationReason.SUPERSEDED,
+                    target=EvaluationTarget(evaluation_id=evaluation_id),
+                )
+            )
             await _cancel_and_settle(task)
             self.publish(
-                AutoApprovalEvaluationSuperseded(
+                AutoApprovalEvaluationEnded(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
                     evaluation_id=evaluation_id,
                     evaluator=evaluator,
                     verdict=reached,
+                    cancelled=True,
                 )
             )
             return None
@@ -3955,23 +3975,10 @@ def activity_tool_defn(
                         tool_input=tool_input,
                     )
                 )
-                try:
-                    result = await user_fn(*user_args, **kwargs)
-                    tool_output = _tool_output_json(tool_name, result)
-                except Exception as e:
-                    pub.publish(
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=str(e)
-                        )
-                    )
-                    raise
-                except asyncio.CancelledError:
-                    pub.publish(
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_TOOL_CANCELLED
-                        )
-                    )
-                    raise
+
+                result = await user_fn(*user_args, **kwargs)
+                tool_output = _tool_output_json(tool_name, result)
+
                 pub.publish(
                     ToolEndEvent(
                         tool_id=tool_ctx.tool_id,
@@ -4035,16 +4042,41 @@ def activity_tool_defn(
                     activity_args.append(injections[p.name])
                 else:
                     activity_args.append(bound.arguments[p.name])
-            activity_args.append(AgentToolContext.for_current_tool_id())
+            tool_ctx = AgentToolContext.for_current_tool_id()
+            activity_args.append(tool_ctx)
             # Dispatch by activity NAME, so pass result_type explicitly — otherwise a
             # model/dataclass return comes back as a raw dict (Temporal can't infer the
             # type from a name the way it would from a function reference).
-            return await workflow.execute_activity(
-                tool_name,
-                args=activity_args,
-                result_type=sig.return_type,
-                **config,
-            )
+            try:
+                return await workflow.execute_activity(
+                    tool_name,
+                    args=activity_args,
+                    result_type=sig.return_type,
+                    **config,
+                )
+            except BaseException as e:
+                runner = _CURRENT_RUNNER.get()
+                if runner is None:
+                    raise
+
+                if is_cancelled_exception(e):
+                    runner._pub(
+                        tool_ctx.stream_context.turn_id,
+                        tool_ctx.stream_context.turn_number,
+                        ToolCancelled(tool_id=tool_ctx.tool_id, tool_name=tool_name, cancelled=True),
+                        message_id=tool_ctx.stream_context.message_id,
+                    )
+                elif isinstance(e, ActivityError):
+                    runner._pub(
+                        tool_ctx.stream_context.turn_id,
+                        tool_ctx.stream_context.turn_number,
+                        ToolErrorEvent(
+                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_exception_text(e)
+                        ),
+                        message_id=tool_ctx.stream_context.message_id,
+                    )
+
+                raise
 
         _apply_model_facing_views(dispatch, user_fn, sig, tool_name)
         dispatch.activity = the_activity  # type: ignore[attr-defined]
@@ -4180,19 +4212,20 @@ def tool_defn(
             try:
                 result = await user_fn(*args, **inject_kwargs, **kwargs)
                 tool_output = _tool_output_json(tool_name, result)
-            except Exception as e:
-                runner._pub(
-                    ctx.turn_id,
-                    ctx.turn_number,
-                    ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
-                )
-                raise
-            except asyncio.CancelledError:
-                runner._pub(
-                    ctx.turn_id,
-                    ctx.turn_number,
-                    ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=_TOOL_CANCELLED),
-                )
+            except BaseException as e:
+                if is_cancelled_exception(e):
+                    runner._pub(
+                        ctx.turn_id,
+                        ctx.turn_number,
+                        ToolCancelled(tool_id=tool_id, tool_name=tool_name, cancelled=True),
+                    )
+                elif isinstance(e, Exception):
+                    runner._pub(
+                        ctx.turn_id,
+                        ctx.turn_number,
+                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
+                    )
+
                 raise
             runner._pub(
                 ctx.turn_id,

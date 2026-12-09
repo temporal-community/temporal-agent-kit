@@ -429,6 +429,23 @@ function rowFromFrame(
     };
   }
 
+  if (frame.event === "auto_approval_evaluation_ended" && frame.data.cancelled) {
+    return {
+      ...base,
+      actor: "approval",
+      /* Neutral, not an error: nothing went wrong — the answer simply arrived from
+         somewhere else first, and the evaluator was stopped rather than left running. */
+      tone: "neutral",
+      label: "Approval check cancelled",
+      body: frame.data.verdict
+        ? `the gate was decided first; it had reached "${frame.data.verdict}"`
+        : "the gate was decided first",
+      toolId: frame.data.tool_id,
+      toolName: frame.data.tool_name,
+      status: "superseded"
+    };
+  }
+
   if (frame.event === "auto_approval_evaluation_ended") {
     const verdict = frame.data.verdict;
     /* An escalate is not a failure — it is the evaluator correctly declining to decide —
@@ -451,23 +468,6 @@ function rowFromFrame(
       toolId: frame.data.tool_id,
       toolName: frame.data.tool_name,
       status: verdict === "approve" ? "approved" : verdict === "deny" ? "denied" : "awaiting"
-    };
-  }
-
-  if (frame.event === "auto_approval_evaluation_superseded") {
-    return {
-      ...base,
-      actor: "approval",
-      /* Neutral, not an error: nothing went wrong — the answer simply arrived from
-         somewhere else first, and the evaluator was stopped rather than left running. */
-      tone: "neutral",
-      label: "Approval check cancelled",
-      body: frame.data.verdict
-        ? `the gate was decided first; it had reached "${frame.data.verdict}"`
-        : "the gate was decided first",
-      toolId: frame.data.tool_id,
-      toolName: frame.data.tool_name,
-      status: "superseded"
     };
   }
 

@@ -138,6 +138,7 @@ describe("the interactions activity's stream translation", () => {
           tool_use_tokens: 1,
           total_tokens: 25,
         },
+        cancelled: false,
       },
     ]);
     assert.equal(disposed(), 1);
@@ -160,6 +161,7 @@ describe("the interactions activity's stream translation", () => {
         model_interaction_id: mi,
         model: "gemini-test",
         usage: null,
+        cancelled: false,
       },
     ]);
     assert.equal(disposed(), 1);

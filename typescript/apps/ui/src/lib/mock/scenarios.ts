@@ -245,7 +245,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(1, 7),
     model: "gemini-3.5-flash",
-    usage: usage(4020, 210, 310, 940)
+    usage: usage(4020, 210, 310, 940),
+    cancelled: false
   }),
   frame("tool_requested", {
     type: "tool_requested",
@@ -324,7 +325,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(1, 17),
     model: "gemini-3.5-flash",
-    usage: usage(2100, 360, 140, 620)
+    usage: usage(2100, 360, 140, 620),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -418,7 +420,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(3, 44),
     model: "gemini-3.5-flash",
-    usage: usage(3450, 180, 260, 1120, 40)
+    usage: usage(3450, 180, 260, 1120, 40),
+    cancelled: false
   }),
   frame("tool_start", {
     type: "tool_start",
@@ -530,7 +533,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(3, 55),
     model: "gemini-3.5-flash",
-    usage: usage(2280, 430, 120, 760)
+    usage: usage(2280, 430, 120, 760),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -669,7 +673,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(5, 96),
     model: "gemini-3.5-flash",
-    usage: usage(5120, 260, 420, 1480, 80)
+    usage: usage(5120, 260, 420, 1480, 80),
+    cancelled: false
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
@@ -724,7 +729,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(5, 104),
     model: "gemini-3.5-flash",
-    usage: usage(3100, 610, 190, 920)
+    usage: usage(3100, 610, 190, 920),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -900,7 +906,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(7, 139),
     model: "gemini-3.1-flash-lite",
-    usage: usage(2400, 120, 95, 540, 50)
+    usage: usage(2400, 120, 95, 540, 50),
+    cancelled: false
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
@@ -920,7 +927,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(7, 143),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1650, 250, 70, 410)
+    usage: usage(1650, 250, 70, 410),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -987,7 +995,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(8, 169),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1980, 90, 60, 520)
+    usage: usage(1980, 90, 60, 520),
+    cancelled: false
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
@@ -1007,7 +1016,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(8, 172),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1240, 150, 40, 330)
+    usage: usage(1240, 150, 40, 330),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -1066,7 +1076,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(9, 194),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1820, 70, 70, 460, 30)
+    usage: usage(1820, 70, 70, 460, 30),
+    cancelled: false
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
@@ -1102,7 +1113,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(9, 200),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1640, 110, 50, 390, 20)
+    usage: usage(1640, 110, 50, 390, 20),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -1180,7 +1192,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(10, 223),
     model: "gemini-3.1-flash-lite",
-    usage: usage(2100, 340, 95, 580)
+    usage: usage(2100, 340, 95, 580),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -1239,7 +1252,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(11, 249),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1520, 180, 80, 360)
+    usage: usage(1520, 180, 80, 360),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -1331,7 +1345,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(12, 282),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1980, 130, 70, 420, 35)
+    usage: usage(1980, 130, 70, 420, 35),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",
@@ -1382,7 +1397,8 @@ const frames: AgentSseFrame[] = [
     model_interaction_id: "mock",
     ...meta(13, 305),
     model: "gemini-3.1-flash-lite",
-    usage: usage(1760, 280, 65, 500)
+    usage: usage(1760, 280, 65, 500),
+    cancelled: false
   }),
   frame("message_handler_end", {
     type: "message_handler_end",

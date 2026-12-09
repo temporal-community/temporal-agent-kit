@@ -18,6 +18,7 @@ import {
   defineSignal,
   defineUpdate,
   getExternalWorkflowHandle,
+  isCancellation,
   log,
   proxyActivities,
   setHandler,
@@ -720,15 +721,35 @@ export class AgentWorkflowRunner {
     });
 
     const entry = this.#approvals.get(toolId)!;
-    const autoCtx = this.#autoModeContext(toolName, toolInput, opts);
-    const decision =
-      autoCtx === null ? null : await this.#runAutoModeEvaluator(autoCtx, toolId, ctx);
-    if (decision?.verdict === ApprovalVerdict.APPROVED)
-      this.#resolveAndPublish(toolId, true, decision.reason ?? null);
-    else if (decision?.verdict === ApprovalVerdict.DENIED)
-      this.#resolveAndPublish(toolId, false, decision.reason ?? null);
+    try {
+      const autoCtx = this.#autoModeContext(toolName, toolInput, opts);
+      const decision =
+        autoCtx === null ? null : await this.#runAutoModeEvaluator(autoCtx, toolId, ctx);
+      if (decision?.verdict === ApprovalVerdict.APPROVED)
+        this.#resolveAndPublish(toolId, true, decision.reason ?? null);
+      else if (decision?.verdict === ApprovalVerdict.DENIED)
+        this.#resolveAndPublish(toolId, false, decision.reason ?? null);
 
-    await condition(() => this.#isApprovalResolved(toolId) || this.#closed);
+      await condition(() => this.#isApprovalResolved(toolId) || this.#closed);
+    } catch (e) {
+      if (isCancellation(e) && !this.#isApprovalResolved(toolId)) {
+        entry.status = "cancelled";
+        this.pub(
+          ctx.turn_id,
+          ctx.turn_number,
+          {
+            type: "tool_approval_cancelled",
+            tool_id: toolId,
+            tool_name: toolName,
+            cancelled: true,
+          },
+          ctx.message_id,
+        );
+      }
+
+      throw e;
+    }
+
     // Resolutions publish at their resolution site, in causal order. Only a close that wakes a
     // still-pending gate is finalized (as an auto-deny) here.
     if (entry.status === "pending") {
@@ -811,15 +832,42 @@ export class AgentWorkflowRunner {
         (err: unknown) => (outcome = { err }),
       );
     const settled = () => this.#isApprovalResolved(toolId) || this.#closed;
-    await condition(() => outcome !== undefined || settled());
+    try {
+      await condition(() => outcome !== undefined || settled());
+    } catch (e) {
+      scope.cancel();
+      await running;
+      close({
+        type: "auto_approval_evaluation_ended",
+        ...ids,
+        verdict: null,
+        reason: null,
+        details: {},
+        cancelled: true,
+      });
+      throw e;
+    }
+
     if (settled()) {
       const reached =
         outcome !== undefined && "ok" in outcome
           ? (WIRE_VERDICT[outcome.ok?.verdict] ?? null)
           : null;
+      close({
+        type: "cancellation_requested",
+        reason: "superseded",
+        target: { type: "evaluation", evaluation_id: evaluationId },
+      });
       scope.cancel();
       await running;
-      close({ type: "auto_approval_evaluation_superseded", ...ids, verdict: reached });
+      close({
+        type: "auto_approval_evaluation_ended",
+        ...ids,
+        verdict: reached,
+        reason: null,
+        details: {},
+        cancelled: true,
+      });
       return null;
     }
     if (
@@ -847,6 +895,7 @@ export class AgentWorkflowRunner {
       verdict: WIRE_VERDICT[decision.verdict],
       reason: decision.reason ?? null,
       details: decision.details ?? {},
+      cancelled: false,
     });
     return decision;
   }

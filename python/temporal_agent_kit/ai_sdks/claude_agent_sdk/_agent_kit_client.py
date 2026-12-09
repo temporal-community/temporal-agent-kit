@@ -25,16 +25,22 @@ from claude_agent_sdk.types import (
     McpServerConfig,
 )
 from temporal_agent_kit.stream_context import TurnStreamContext
+from temporalio import workflow
 from temporalio.claude_agent_sdk import TemporalClaudeSDKClient, TransportHooks
 from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_protocol import (
     AgentEventType,
     AgentStreamItem,
+    CancellationReason,
+    CancellationRequested,
     ModelInteractionEnded,
+    ModelInteractionTarget,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
+    ToolTarget,
 )
 from temporal_agent_kit.agent_workflow import (
     _CURRENT_MESSAGE_ID,
@@ -82,10 +88,12 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
 
         self._runner = runner
 
-        # Built-in tools Claude Code started and that have not finished, by tool use ID. The runner tracks Agent Kit tools.
-        self._running_tools: dict[str, str] = {}
+        self._in_flight_built_in_tools: dict[str, str] = {}
+        self._awaiting_approval_built_in_tools: set[str] = set()
+        self._in_flight_agent_kit_tools: set[str] = set()
 
         self._model_interaction_id: str | None = None
+        self._model_interaction_stopped = False
 
         self._context: TurnStreamContext | None = None
 
@@ -96,19 +104,35 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         )
 
     async def disconnect(self) -> None:
-        """Fail the built-in tools still running, end the model call, and close the connection."""
-        if self._query is not None and self._runner.current_stream_context is not None:
-            for tool_id, tool_name in self._running_tools.items():
-                self._publish(
-                    ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message="Claude Code connection closed.")
-                )
+        """Cancel the tools still in flight and the model call, and close the connection."""
+        if self._query is not None and self._runner.current_stream_context is not None and self._prompt is not None:
+            if workflow.cancellation_reason() is None:
+                for tool_id in [*self._in_flight_built_in_tools, *self._in_flight_agent_kit_tools]:
+                    self._publish(
+                        CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id=tool_id))
+                    )
+
+                if self._model_interaction_id is not None:
+                    self._publish(
+                        CancellationRequested(
+                            reason=CancellationReason.FAILOVER,
+                            target=ModelInteractionTarget(model_interaction_id=self._model_interaction_id),
+                        )
+                    )
+
+            for tool_id, tool_name in list(self._in_flight_built_in_tools.items()):
+                if tool_id not in self._awaiting_approval_built_in_tools:
+                    self._publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name, cancelled=True))
+                    del self._in_flight_built_in_tools[tool_id]
 
             if self._model_interaction_id is not None:
-                self._publish(ModelInteractionEnded(model_interaction_id=self._model_interaction_id))
-                
+                self._publish(ModelInteractionEnded(model_interaction_id=self._model_interaction_id, cancelled=True))
+
+        self._in_flight_agent_kit_tools.clear()
+        self._awaiting_approval_built_in_tools.clear()
         self._model_interaction_id = None
-        self._running_tools.clear()
         await super().disconnect()
+        self._in_flight_built_in_tools.clear()
 
     async def query(
         self, prompt: str | AsyncIterable[dict[str, Any]], session_id: str = "default", *, query_context: Any = None
@@ -127,8 +151,15 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
             if isinstance(message, StreamEvent):
                 if message.event["type"] == "message_start":
                     self._model_interaction_id = message.event["message"]["id"]
+                elif message.event["type"] == "message_delta":
+                    self._model_interaction_stopped = message.event["delta"].get("stop_reason") is None
                 elif message.event["type"] == "message_stop":
+                    if self._model_interaction_stopped and self._model_interaction_id is not None:
+                        target = ModelInteractionTarget(model_interaction_id=self._model_interaction_id)
+                        self._publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=target))
+                        self._publish(ModelInteractionEnded(model_interaction_id=self._model_interaction_id, cancelled=True))
                     self._model_interaction_id = None
+                    self._model_interaction_stopped = False
             yield message
 
     def _options(
@@ -166,7 +197,10 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         if not tools:
             return base
         assert isinstance(base, dict)
-        return {**base, AGENT_KIT_MCP_SERVER_NAME: agent_kit_mcp_server(self._runner, tools, injections=injections)}
+        server = agent_kit_mcp_server(
+            self._runner, tools, injections=injections, in_flight_tools=self._in_flight_agent_kit_tools
+        )
+        return {**base, AGENT_KIT_MCP_SERVER_NAME: server}
 
     async def _can_use_tool(
         self,
@@ -181,17 +215,32 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         if agent_kit_tool_name(tool_name) is not None:  # Agent Kit tools gate themselves in the runner
             return PermissionResultAllow()
 
+        self._awaiting_approval_built_in_tools.add(tool_id)
+        approval = asyncio.create_task(self._approve_built_in_tool(tool_id, tool_name, tool_input))
         try:
-            await self._runner.run_tool(tool_id, _apply_approval_policy, tool_name, tool_input, inherently_safe=False)
+            await asyncio.shield(approval)
         except ToolApprovalDenied as error:
-            self._running_tools.pop(tool_id, None)
+            self._in_flight_built_in_tools.pop(tool_id, None)
             return PermissionResultDeny(message=str(error))
         except asyncio.CancelledError:  # Claude Code withdrew the request, or the connection is closing
-            self._running_tools.pop(tool_id, None)
+            if tool_id in self._awaiting_approval_built_in_tools:
+                self._publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id=tool_id)))
+            approval.cancel()
             raise
+        finally:
+            self._awaiting_approval_built_in_tools.discard(tool_id)
 
         self._publish(ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=tool_input))
         return PermissionResultAllow()
+
+    async def _approve_built_in_tool(self, tool_id: str, tool_name: str, tool_input: dict[str, Any]) -> None:
+        """Wait for the approval policy to allow a built-in tool. A cancelled approval cancels the tool after it."""
+        try:
+            await self._runner.run_tool(tool_id, _apply_approval_policy, tool_name, tool_input, inherently_safe=False)
+        except asyncio.CancelledError:
+            if self._in_flight_built_in_tools.pop(tool_id, None) is not None:
+                self._publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name, cancelled=True))
+            raise
 
     async def _builtin_tools_start_claude_hook(
         self,
@@ -207,7 +256,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
 
         tool_name = hook_input["tool_name"]
         if agent_kit_tool_name(tool_name) is None:
-            self._running_tools[tool_use_id] = tool_name
+            self._in_flight_built_in_tools[tool_use_id] = tool_name
         return {}
 
     async def _builtin_tools_end_claude_hook(
@@ -218,7 +267,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     ) -> HookJSONOutput:
         assert tool_use_id is not None
 
-        tool_name = self._running_tools.pop(tool_use_id, None)
+        tool_name = self._in_flight_built_in_tools.pop(tool_use_id, None)
         if tool_name is None:  # Agent Kit tools, which the runner tracks
             return {}
 

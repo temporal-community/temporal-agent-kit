@@ -87,6 +87,7 @@ export interface ModelInteractionPart {
   model: string | null;
   status: "running" | "done";
   usage: TokenUsage | null;
+  cancelled: boolean;
 }
 
 /** The model's streamed reply text, from `reply_delta`: not the handler's `output`. */
@@ -122,7 +123,8 @@ export type ToolState =
   | "running"
   | "awaiting_callback"
   | "done"
-  | "failed";
+  | "failed"
+  | "cancelled";
 
 export interface ToolPart {
   type: "tool";
@@ -140,16 +142,18 @@ export interface ToolPart {
   evaluations: Evaluation[];
   /** Set for a callback tool: what the client must return, and how the wait ended. */
   callback: { outputSchema: JsonRecord; outcome: "ok" | "error" | "timeout" | null } | null;
+  cancelled: boolean;
 }
 
 export interface Evaluation {
   id: string;
   evaluator: string;
-  status: "running" | "ended" | "superseded" | "error";
+  status: "running" | "ended" | "error";
   verdict: AutoApprovalVerdict | null;
   reason: string | null;
   details: JsonRecord;
   error: string | null;
+  cancelled: boolean;
 }
 
 /** One message this agent sent a subagent, and whether its reply has come back. */

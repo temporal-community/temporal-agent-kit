@@ -7,6 +7,7 @@
 // read an agent's handlers and init data without running it, exactly as Python reads its class.
 
 import {
+  ActivityFailure,
   ApplicationFailure,
   CancellationScope,
   isCancellation,
@@ -37,7 +38,7 @@ import {
   type HandlerDecl,
   type HandlerImpl,
 } from "./agent-workflow.ts";
-import { errorMessage, isOwnCancellation } from "./agent-workflow/errors.ts";
+import { errorMessage, errorText } from "./agent-workflow/errors.ts";
 import type { StateDecl, StateRef } from "./state/index.ts";
 import type { AnyKitTool, KitTool, ObjectSchema } from "./agent-workflow/types.ts";
 
@@ -226,13 +227,21 @@ function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
         result = await body(input, values, toolId, runner);
         toolOutput = toolOutputJson(options.name, result);
       } catch (e) {
-        if (!isOwnCancellation(e))
+        if (isCancellation(e))
+          runner.pub(ctx.turn_id, ctx.turn_number, {
+            type: "tool_cancelled",
+            tool_id: toolId,
+            tool_name: options.name,
+            cancelled: true,
+          });
+        else
           runner.pub(ctx.turn_id, ctx.turn_number, {
             type: "tool_error",
             tool_id: toolId,
             tool_name: options.name,
             message: errorMessage(e),
           });
+
         throw e;
       }
       runner.pub(ctx.turn_id, ctx.turn_number, {
@@ -311,8 +320,9 @@ export function tool(
 /**
  * A durable, activity-backed tool. This is the workflow-side declaration; register its body on a
  * worker with `toolActivity(tool, impl)` from `@temporalio/agent-kit-worker`, which also
- * publishes the call's tool_start and its tool_end or tool_error from the activity, once per
- * attempt, and heartbeats while it runs.
+ * publishes the call's tool_start and tool_end from the activity, once per attempt, and
+ * heartbeats while it runs. The workflow publishes its tool_error or tool_cancelled once the
+ * activity has failed for good or been cancelled.
  *
  * Runs with a 30 s start-to-close timeout and the default retry policy unless `activityOptions`
  * replaces them (its `summary` defaults to "tool_call"). The body runs at least once and may run
@@ -341,7 +351,27 @@ export function activityTool<
       };
       const activities =
         proxyActivities<Record<string, (...args: unknown[]) => Promise<unknown>>>(activityOptions);
-      return activities[options.name]!(input, values, ctx);
+      const { turn_id, turn_number, message_id } = ctx.stream_context;
+      try {
+        return await activities[options.name]!(input, values, ctx);
+      } catch (e) {
+        if (isCancellation(e))
+          runner.pub(
+            turn_id,
+            turn_number,
+            { type: "tool_cancelled", tool_id: toolId, tool_name: options.name, cancelled: true },
+            message_id,
+          );
+        else if (e instanceof ActivityFailure)
+          runner.pub(
+            turn_id,
+            turn_number,
+            { type: "tool_error", tool_id: toolId, tool_name: options.name, message: errorText(e) },
+            message_id,
+          );
+
+        throw e;
+      }
     },
     false,
   );

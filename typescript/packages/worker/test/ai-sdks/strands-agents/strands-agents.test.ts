@@ -236,6 +236,7 @@ describe("a harness Strands agent's turn on a dev server", () => {
           cached_tokens: 4,
           tool_use_tokens: null,
         },
+        cancelled: false,
       });
     assert.equal(replyOf(events), "Sunny and 22.2C in Paris.");
   });

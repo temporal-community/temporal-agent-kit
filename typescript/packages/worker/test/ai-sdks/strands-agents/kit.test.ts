@@ -98,6 +98,7 @@ describe("StrandsStreamObserver", () => {
           cached_tokens: 4,
           tool_use_tokens: null,
         },
+        cancelled: false,
       },
     ]);
     assert.deepStrictEqual(opened, [{ batchInterval: "50 milliseconds" }]);
@@ -165,7 +166,7 @@ describe("StrandsStreamObserver", () => {
     assert.deepStrictEqual(events, [
       { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
       { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null },
+      { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null, cancelled: false },
     ]);
   });
 

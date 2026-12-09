@@ -19,6 +19,7 @@ import {
   replyText,
   send,
   startEnv,
+  toolEvents,
   typesFor,
   type TestEnv,
 } from "../support.ts";
@@ -33,6 +34,17 @@ after(async () => {
 });
 
 describe("tool approvals", () => {
+  const gated = { tool_id: "g1", tool_name: "gated_activity_tool" };
+  const gatedRequested = { type: "tool_approval_requested", ...gated, tool_input: { text: "S" } };
+  const evaluation = { ...gated, evaluator: "denyOnceReleased" };
+  const evaluationCancelled = {
+    type: "auto_approval_evaluation_ended",
+    ...evaluation,
+    verdict: null,
+    reason: null,
+    details: {},
+    cancelled: true,
+  };
   const approve = (
     h: WorkflowHandle,
     toolId: string,
@@ -69,7 +81,6 @@ describe("tool approvals", () => {
     const started = one(events, "auto_approval_evaluation_started");
     const terminals = events.flatMap((e) =>
       e.event.type === "auto_approval_evaluation_ended" ||
-      e.event.type === "auto_approval_evaluation_superseded" ||
       e.event.type === "auto_approval_evaluation_error"
         ? [e.event]
         : [],
@@ -271,22 +282,27 @@ describe("tool approvals", () => {
         ? approve(h, "g1", true, "human got there first")
         : undefined,
     );
-    assert.deepStrictEqual(typesFor(events, "g1"), [
-      "tool_approval_requested",
-      "auto_approval_evaluation_started",
-      "tool_approval_resolved",
-      "auto_approval_evaluation_superseded",
-      "tool_start",
-      "tool_end",
+    const evaluationId = one(events, "auto_approval_evaluation_started").evaluation_id;
+    assert.deepStrictEqual(toolEvents(events), [
+      gatedRequested,
+      { ...evaluation, type: "auto_approval_evaluation_started", evaluation_id: evaluationId },
+      {
+        type: "tool_approval_resolved",
+        ...gated,
+        approved: true,
+        reason: "human got there first",
+        remember: false,
+      },
+      {
+        type: "cancellation_requested",
+        reason: "superseded",
+        target: { type: "evaluation", evaluation_id: evaluationId },
+      },
+      { ...evaluationCancelled, evaluation_id: evaluationId },
+      { type: "tool_start", ...gated, tool_input: { text: "S" } },
+      { type: "tool_end", ...gated, tool_output: "act:S" },
     ]);
-    bracketPairs(events, "denyOnceReleased");
-    assert.equal(one(events, "auto_approval_evaluation_superseded").verdict, null);
     assert.equal(await h.query<boolean>("evaluator_cancelled"), true);
-    assertMatch(one(events, "tool_approval_resolved"), {
-      approved: true,
-      reason: "human got there first",
-    });
-    assert.equal(replyText(events), "act:S");
   });
 
   for (const [name, workflowType, message] of [
@@ -310,6 +326,56 @@ describe("tool approvals", () => {
       assert.ok(one(events, "auto_approval_evaluation_error").message.includes(message));
       assert.equal(replyText(events), "denied:no");
     });
+
+  const failover = {
+    type: "cancellation_requested",
+    reason: "failover",
+    target: { type: "tool", tool_id: "g1" },
+  };
+  const approvalCancelled = { type: "tool_approval_cancelled", ...gated, cancelled: true };
+
+  it("cancelling a call cancels its evaluator", async () => {
+    const h = await env.start("SlowEvaluatorProbeAgent");
+    await send(h, "act", { text: "cancel" });
+    const events = await collect(env.client, h.workflowId);
+    const evaluationId = one(events, "auto_approval_evaluation_started").evaluation_id;
+    assert.deepStrictEqual(toolEvents(events), [
+      gatedRequested,
+      { ...evaluation, type: "auto_approval_evaluation_started", evaluation_id: evaluationId },
+      failover,
+      { ...evaluationCancelled, evaluation_id: evaluationId },
+      approvalCancelled,
+    ]);
+    assert.equal(await h.query<boolean>("evaluator_cancelled"), true);
+  });
+
+  it("cancelling a call without a request cancels its evaluator", async () => {
+    const h = await env.start("SlowEvaluatorProbeAgent");
+    await send(h, "act", { text: "cancel-without-request" });
+    const events = await collect(env.client, h.workflowId);
+    const evaluationId = one(events, "auto_approval_evaluation_started").evaluation_id;
+    assert.deepStrictEqual(toolEvents(events), [
+      gatedRequested,
+      { ...evaluation, type: "auto_approval_evaluation_started", evaluation_id: evaluationId },
+      { ...evaluationCancelled, evaluation_id: evaluationId },
+      approvalCancelled,
+    ]);
+    assert.equal(await h.query<boolean>("evaluator_cancelled"), true);
+  });
+
+  it("cancelling a call awaiting a human cancels its approval", async () => {
+    const h = await env.start("ApprovalProbeAgent");
+    await send(h, "act", { text: "cancel" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [gatedRequested, failover, approvalCancelled]);
+  });
+
+  it("cancelling a call awaiting a human without a request cancels its approval", async () => {
+    const h = await env.start("ApprovalProbeAgent");
+    await send(h, "act", { text: "cancel-without-request" });
+    const events = await collect(env.client, h.workflowId);
+    assert.deepStrictEqual(toolEvents(events), [gatedRequested, approvalCancelled]);
+  });
 
   it("remember allow-lists the tool and cascades to the other pending call", async () => {
     const h = await env.start("ApprovalProbeAgent");

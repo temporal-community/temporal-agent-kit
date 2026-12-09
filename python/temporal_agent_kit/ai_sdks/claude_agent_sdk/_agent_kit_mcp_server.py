@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -12,6 +13,11 @@ from mcp.server import Server
 from pydantic import TypeAdapter
 from pydantic_core import to_json
 
+from temporal_agent_kit.agent_protocol import (
+    CancellationReason,
+    CancellationRequested,
+    ToolTarget,
+)
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 
 _HARNESS_TOOL_ATTRS = ("__agent_tool__", "__agent_activity_tool__")
@@ -31,6 +37,7 @@ class AgentKitMcpServer(Server):
         tools: Sequence[Callable[..., Awaitable[Any]]],
         *,
         injections: Mapping[str, Any] | None = None,
+        in_flight_tools: set[str],
     ) -> None:
         for tool in tools:
             if not any(getattr(tool, attr, False) for attr in _HARNESS_TOOL_ATTRS):
@@ -39,6 +46,7 @@ class AgentKitMcpServer(Server):
         self._runner = runner
         self._tools = {tool.__name__: tool for tool in tools}
         self._injections = injections
+        self._in_flight_tools = in_flight_tools
         super().__init__(AGENT_KIT_MCP_SERVER_NAME, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
 
     async def _list_tools(self, ctx: Any, params: Any) -> types.ListToolsResult:
@@ -64,9 +72,21 @@ class AgentKitMcpServer(Server):
             if tool_use_id is None:
                 raise ValueError("Claude Code sent no tool use ID.")
 
-            result = await self._runner.run_tool(
-                tool_use_id, tool, injections=self._injections, **(params.arguments or {})
+            self._in_flight_tools.add(tool_use_id)
+            run = asyncio.create_task(
+                self._runner.run_tool(tool_use_id, tool, injections=self._injections, **(params.arguments or {}))
             )
+            try:
+                result = await asyncio.shield(run)
+            except asyncio.CancelledError:
+                if tool_use_id in self._in_flight_tools:
+                    target = ToolTarget(tool_id=tool_use_id)
+                    self._runner.publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=target))
+                run.cancel()
+                raise
+            finally:
+                self._in_flight_tools.discard(tool_use_id)
+
             text = result if isinstance(result, str) else to_json(result, fallback=str).decode()
             return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
         except Exception as error:  # noqa: BLE001 - the model sees a failed call as an error result
@@ -78,13 +98,15 @@ def agent_kit_mcp_server(
     tools: Sequence[Callable[..., Awaitable[Any]]],
     *,
     injections: Mapping[str, Any] | None = None,
+    in_flight_tools: set[str],
 ) -> McpSdkServerConfig:
     """An in-process MCP server that runs Agent Kit tools through ``runner``.
 
     Each call runs under Claude Code's tool use ID, so its Agent Kit events match the call's ToolRequested.
-    The runner supplies ``injections`` to the tools' ``Injected`` parameters by name.
+    The runner supplies ``injections`` to the tools' ``Injected`` parameters by name. Each call's tool use ID is in
+    ``in_flight_tools`` while it runs. A call Claude Code cancels while it is in flight gets a failover request first.
     """
-    server = AgentKitMcpServer(runner, tools, injections=injections)
+    server = AgentKitMcpServer(runner, tools, injections=injections, in_flight_tools=in_flight_tools)
     return McpSdkServerConfig(type="sdk", name=AGENT_KIT_MCP_SERVER_NAME, instance=server)
 
 

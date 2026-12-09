@@ -24,7 +24,10 @@ class ReplyFacts(BaseModel):
     characters: int
 
 
-@agent.activity_evaluator_defn(name="reply_facts")
+@agent.activity_evaluator_defn(
+    name="reply_facts",
+    activity_config=workflow.ActivityConfig(start_to_close_timeout=timedelta(minutes=8)),
+)
 async def collect_reply_facts(
     evaluation: EvaluatorInput,
 ) -> EvaluatorResult[ReplyFacts]:
@@ -110,6 +113,7 @@ class BrevityAndErrorEvals:
         Check(reported_activity_error, passes=AtMost(0)),
         Check(reply_word_count, passes=AtMost(40)),
     )
+    observations = (collect_reply_facts,)
 
 
 @agent.eval_suite_defn

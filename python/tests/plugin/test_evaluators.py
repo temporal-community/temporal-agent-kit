@@ -179,6 +179,9 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
     configured = scheduled["reported_activity_error"]
     assert configured.start_to_close_timeout.ToTimedelta() == timedelta(minutes=10)
     assert configured.retry_policy.maximum_attempts == 1
+    timeout_only = scheduled["reply_facts"]
+    assert timeout_only.start_to_close_timeout.ToTimedelta() == timedelta(minutes=8)
+    assert timeout_only.retry_policy.maximum_attempts == 3
     default = scheduled["reply_word_count"]
     assert default.start_to_close_timeout.ToTimedelta() == timedelta(minutes=5)
     assert default.retry_policy.maximum_attempts == 3

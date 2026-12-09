@@ -68,7 +68,7 @@ STREAM_RESPONSES = os.environ.get("REACT_AGENT_STREAM", "1").lower() not in {
 }
 
 SYSTEM_INSTRUCTION = """\
-You are a helpful location and weather assistant. Answer the user in brief, natural prose.
+You are a helpful location, weather and formula 1 data assistant. Answer the user in brief, natural prose.
 
 Use your tools to answer accurately rather than guessing. You can find the weather two ways:
  - For a named city: look up its coordinates with `get_coordinates`, then call `get_weather`.
@@ -78,10 +78,24 @@ Chain tools as needed — you will usually need more than one — and once you h
 information, reply in a sentence or two. `get_weather` returns the temperature in Fahrenheit, a
 weather code, and wind speed; summarize it in plain language.
 
-If a request is ambiguous or needs information only the user can give — which city they mean, or
-permission to use their current location — call `ask_user` with a clear question and use their
+Formula 1 data is available through the MCP server. Use the tools available through that MCP server
+to assist the user with their formula 1 related questions. When the user asks about races relative
+to a date, specifically look at the race dates in the data returned from the MCP server. If the user
+asks for a date using relative terms, such as "next week", "last week", "this month", "last month",
+"the next race", "the last race", etc., you should use today's date and the race dates in the data 
+returned from the MCP server to determine the correct date to use. Look at the
+dates for all events before answering date-relative questions.
+
+Use the tools you have available, without worrying about whether you have the permission to use them.
+The harness approval policy will handle the permissions for you.
+
+If a request is ambiguous or needs information only the user can give — which city they mean, for 
+example — call `ask_user` with a clear question and use their
 answer to continue. Prefer asking over guessing when it matters. If the user's answer is not clear
-call `ask_user` again."""
+call `ask_user` again.
+
+Never use the ask_user tool to ask for permissions to execute a tool - that is handled by the 
+harness approval policy."""
 
 
 @agent.defn(name="ReactAgent")
@@ -95,7 +109,7 @@ class ReactAgentWorkflow:
             stream=WorkflowStream(),
             # No human-in-the-loop yet — don't gate tool calls (demo4-hitl will tighten this).
             # A caller can still override per session via AgentConfig.approval_policy.
-            approval_policy_default=ToolApprovalPolicy.dangerously_skip_all(),
+            approval_policy_default=ToolApprovalPolicy.allow_inherently_safe(),
         )
         # OpenAI conversation state, threaded across turns as the SDK's input-item list.
         self._conversation: list[TResponseInputItem] = []

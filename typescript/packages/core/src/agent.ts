@@ -400,6 +400,12 @@ export interface AgentDefinition<
    * caller's `AgentConfig.close_after_idle` (seconds; 0 for never) overrides it.
    */
   closeAfterIdleDefault?: Duration;
+  /**
+   * False stops model activities from publishing `reply_delta`, `thought_summary` and
+   * `text_annotation` events, which are most of a long session's workflow History. Clients still
+   * get the reply from `message_handler_end.output`. Defaults to true.
+   */
+  streamModelDeltas?: boolean;
   create(ctx: AgentContext<S, D>): AgentImpl<H>;
 }
 
@@ -459,6 +465,7 @@ export function defineAgent<
       autoApprovalCriteriaDefault: definition.autoApprovalCriteriaDefault,
       autoModeEvaluator: definition.autoModeEvaluator,
       closeAfterIdleDefault: definition.closeAfterIdleDefault,
+      streamModelDeltas: definition.streamModelDeltas,
       states: definition.states,
       data,
     });

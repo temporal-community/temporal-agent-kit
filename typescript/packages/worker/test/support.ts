@@ -26,11 +26,12 @@ import {
   type AgentEventType,
   type AgentMessageReply,
   type StreamEventOf,
+  type TurnStreamContext,
 } from "@temporalio/agent-kit/agent-protocol";
 import { AgentClient } from "../src/agent-client.ts";
 import { subscribe } from "../src/stream-merge/index.ts";
 import { DEFAULT_PAYLOAD_STORAGE } from "../src/utils/large-payload.ts";
-import { AgentKitPlugin, toolActivity } from "../src/index.ts";
+import { AgentKitPlugin, publisherFromActivity, toolActivity } from "../src/index.ts";
 import {
   bigResult,
   bookItem,
@@ -73,6 +74,32 @@ function fixtureActivities() {
       if (jev.error !== null)
         throw ApplicationFailure.create({ message: jev.error, nonRetryable: true });
       return jev.answer!;
+    },
+    /** What a streaming model call publishes, plus a tool progress chunk. */
+    async stream_model_call(context: TurnStreamContext): Promise<string> {
+      await using pub = publisherFromActivity(context);
+      const model_interaction_id = "mi-1";
+      pub.publish({ type: "model_interaction_started", model_interaction_id, model: null });
+      pub.publish({ type: "thought_summary", model_interaction_id, delta: { text: "thinking" } });
+      pub.publish({ type: "reply_delta", model_interaction_id, text: "Hello" });
+      pub.publish({
+        type: "text_annotation",
+        model_interaction_id,
+        delta: { url: "https://example.com" },
+      });
+      pub.publish({
+        type: "tool_progress_delta",
+        tool_id: "t-1",
+        tool_name: "search",
+        progress_delta: "50%",
+      });
+      pub.publish({
+        type: "model_interaction_ended",
+        model_interaction_id,
+        model: null,
+        usage: null,
+      });
+      return "Hello";
     },
   };
 }

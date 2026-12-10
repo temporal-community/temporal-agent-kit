@@ -170,6 +170,7 @@ export class AgentWorkflowRunner {
   readonly #evaluator: AutoModeEvaluator | undefined;
   // Milliseconds idle before the runner closes the agent; null never closes on idle.
   readonly #closeAfterIdleMs: number | null;
+  readonly #streamModelDeltas: boolean;
 
   #closed = false;
   /** Whether the `TITLE_MEMO` memo holds a title yet. */
@@ -209,6 +210,7 @@ export class AgentWorkflowRunner {
       throw new TypeError("closeAfterIdleDefault must not be negative; use 0 or omit it for never");
     // 0 is "never", kept as null from here on so there is one spelling.
     this.#closeAfterIdleMs = closeAfterIdleMs > 0 ? closeAfterIdleMs : null;
+    this.#streamModelDeltas = options.streamModelDeltas ?? true;
     this.stream = new WorkflowStream();
     this.#events = this.stream.topic<AgentEvent>(TURN_EVENTS_TOPIC);
     // Before any handler is installed: a buffered first message is dispatched by setHandler, and
@@ -254,6 +256,7 @@ export class AgentWorkflowRunner {
       turn_number: this.#currentTurn,
       message_id: messageIdStore.getStore() ?? null,
       agent_id: this.agentId,
+      stream_model_deltas: this.#streamModelDeltas,
     };
   }
 

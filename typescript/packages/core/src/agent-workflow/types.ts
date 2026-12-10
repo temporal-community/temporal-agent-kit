@@ -74,6 +74,8 @@ export interface RunnerOptions {
   autoModeEvaluator?: AutoModeEvaluator | undefined;
   /** Close the agent once it has been idle this long; omitted or 0 never closes on idle. */
   closeAfterIdleDefault?: Duration | undefined;
+  /** False stops model activities from publishing reply, thought summary and annotation deltas. */
+  streamModelDeltas?: boolean | undefined;
   states?: Readonly<Record<string, AnyStateDecl>> | undefined;
   /** The agent's validated init data, handed to each state's `initial`. */
   data?: unknown;

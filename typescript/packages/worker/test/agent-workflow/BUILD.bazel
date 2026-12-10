@@ -156,6 +156,19 @@ ts_project(
 )
 
 ts_project(
+    name = "stream-model-deltas.test",
+    testonly = True,
+    srcs = ["stream-model-deltas.test.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/client",
+        "//typescript/packages/worker/test:support",
+    ],
+)
+
+ts_project(
     name = "turn-loop.test",
     testonly = True,
     srcs = ["turn-loop.test.ts"],
@@ -206,6 +219,12 @@ agent_kit_js_test(
     name = "steering_test",
     data = [":steering.test"],
     entry_point = "steering.test.js",
+)
+
+agent_kit_js_test(
+    name = "stream-model-deltas_test",
+    data = [":stream-model-deltas.test"],
+    entry_point = "stream-model-deltas.test.js",
 )
 
 js_test(

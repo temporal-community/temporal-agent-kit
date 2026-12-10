@@ -36,6 +36,7 @@ py_library(
         ":trajectory_activities",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
+        "@pypi//pydantic_core",
         "@pypi//temporalio",
     ],
 )

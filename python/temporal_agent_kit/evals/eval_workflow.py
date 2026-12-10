@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
-from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from inspect import iscoroutinefunction
 from math import isfinite
-from typing import Any, Generic, Literal, TypeVar, cast, overload
+from typing import Annotated, Any, Generic, Literal, TypeVar, cast, overload
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue, StrictFloat, StrictInt
+from pydantic_core import to_jsonable_python
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
@@ -41,6 +42,7 @@ __all__ = [
     "Check",
     "CheckOutcome",
     "CheckResult",
+    "Equals",
     "EvalSuiteResult",
     "eval_suite_defn",
     "eval_suite_schema",
@@ -77,7 +79,7 @@ class Check(Generic[_Value]):
 class AtMost:
     """Pass when a numeric value is at or below this limit."""
 
-    value: int | float
+    value: StrictInt | StrictFloat
     operator: Literal["lte"] = field(default="lte", init=False)
 
     def __post_init__(self) -> None:
@@ -90,6 +92,22 @@ class AtMost:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError("AtMost requires a numeric evaluator value")
         return value <= self.value
+
+
+@dataclass(frozen=True)
+class Equals:
+    """Pass when the evaluator's JSON value equals the expected value."""
+
+    value: JsonValue
+    operator: Literal["eq"] = field(default="eq", init=False)
+
+    def __call__(self, value: Any) -> bool:
+        actual = json.dumps(to_jsonable_python(value), sort_keys=True, allow_nan=False)
+        expected = json.dumps(self.value, sort_keys=True, allow_nan=False)
+        return actual == expected
+
+
+_Expectation = Annotated[AtMost | Equals, Field(discriminator="operator")]
 
 
 class CheckOutcome(StrEnum):
@@ -109,10 +127,10 @@ class CheckResult(BaseModel):
 
 
 class _EvalSuiteInput(BaseModel):
-    """Carry an experiment task's reference output into the child eval suite."""
+    """Carry an experiment task's check expectations into the child eval suite."""
 
     source: AgentTurn
-    expected_output: JsonValue = None
+    expectations: dict[str, _Expectation]
 
 
 class EvalSuiteResult(BaseModel):
@@ -264,12 +282,20 @@ def _suite_run(
     async def run(
         self: object, request: AgentTurn | _EvalSuiteInput
     ) -> EvalSuiteResult:
+        effective_rules = rules
         if isinstance(request, _EvalSuiteInput):
             source = request.source
-            expected_output = request.expected_output
+            unknown_checks = request.expectations.keys() - rules.keys()
+            if unknown_checks:
+                names = ", ".join(sorted(unknown_checks))
+                raise ApplicationError(
+                    f"Task expectations reference unknown suite checks: {names}.",
+                    type="UnknownCheckExpectation",
+                    non_retryable=True,
+                )
+            effective_rules = {**rules, **request.expectations}
         else:
             source = request
-            expected_output = None
         workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
@@ -279,17 +305,15 @@ def _suite_run(
         )
         outcomes = await asyncio.gather(
             *(
-                _run_evaluator(
-                    evaluator, trajectory.events, trajectory.turn_id, expected_output
-                )
+                _run_evaluator(evaluator, trajectory.events, trajectory.turn_id)
                 for evaluator in evaluators.values()
             )
         )
         checks: dict[str, CheckResult] = {}
         observations: dict[str, EvaluatorResult[JsonValue]] = {}
         for name, outcome in zip(evaluators, outcomes, strict=True):
-            if name in rules:
-                checks[name] = _run_check(rules[name], outcome)
+            if name in effective_rules:
+                checks[name] = _run_check(effective_rules[name], outcome)
             else:
                 observations[name] = _serialize_result(outcome)
         verdict = _determine_suite_verdict(tuple(checks.values()))
@@ -321,23 +345,13 @@ def _determine_suite_verdict(checks: Sequence[CheckResult]) -> _SuiteVerdict:
 
 
 async def _run_evaluator(
-    evaluator: Evaluator[Any],
-    events: list[AgentEvent],
-    turn_id: str,
-    expected_output: JsonValue,
+    evaluator: Evaluator[Any], events: list[AgentEvent], turn_id: str
 ) -> EvaluatorResult[Any]:
     try:
         if getattr(evaluator, "activity", None) is None:
-            # Isolate mutable inputs across inline evaluators in the same Workflow.
+            # Nested payloads are mutable even when their event models are frozen.
             events = [event.model_copy(deep=True) for event in events]
-            expected_output = deepcopy(expected_output)
-        return await evaluator(
-            EvaluatorInput(
-                turn_id=turn_id,
-                events=AgentEvents(events),
-                expected_output=expected_output,
-            )
-        )
+        return await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise

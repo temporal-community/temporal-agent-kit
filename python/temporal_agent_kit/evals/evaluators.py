@@ -18,7 +18,7 @@ from typing import (
     overload,
 )
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
@@ -36,11 +36,10 @@ __all__ = [
 
 @dataclass(frozen=True)
 class EvaluatorInput:
-    """The requested turn, its retained events, and an optional reference output."""
+    """The requested turn ID and the retained events captured through that turn."""
 
     turn_id: str
     events: AgentEvents
-    expected_output: JsonValue = None
 
     @property
     def turn_events(self) -> AgentEvents:
@@ -92,11 +91,6 @@ class Evaluator(Protocol[_Value]):
 _EvaluatorKind = Literal["inline", "activity"]
 _EVALUATOR_ATTR = "__agent_evaluator__"
 _EVALUATOR_RETRY = RetryPolicy(maximum_attempts=3)
-
-
-class _EvaluatorContext(BaseModel):
-    turn_id: str
-    expected_output: JsonValue = None
 
 
 def _get_evaluator_name(evaluator: object) -> str | None:
@@ -217,21 +211,8 @@ def _define_evaluator(
         decorated = evaluate
         if kind == "activity":
 
-            async def run(
-                events: list[AgentEvent], turn_id: str | _EvaluatorContext
-            ) -> EvaluatorResult[_Value]:
-                context = (
-                    _EvaluatorContext(turn_id=turn_id)
-                    if isinstance(turn_id, str)
-                    else turn_id
-                )
-                return await evaluate(
-                    EvaluatorInput(
-                        turn_id=context.turn_id,
-                        events=AgentEvents(events),
-                        expected_output=context.expected_output,
-                    )
-                )
+            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult[_Value]:
+                return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
 
             # The SDK uses the Activity annotation to decode the result in the Workflow.
             run.__annotations__["return"] = result_type
@@ -239,17 +220,9 @@ def _define_evaluator(
 
             @wraps(evaluator, updated=())
             async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult[_Value]:
-                context = (
-                    evaluation.turn_id
-                    if evaluation.expected_output is None
-                    else _EvaluatorContext(
-                        turn_id=evaluation.turn_id,
-                        expected_output=evaluation.expected_output,
-                    )
-                )
                 return await workflow.execute_activity(
                     activity_body,
-                    args=[evaluation.events.all, context],
+                    args=[evaluation.events.all, evaluation.turn_id],
                     start_to_close_timeout=timedelta(minutes=5),
                     retry_policy=_EVALUATOR_RETRY,
                 )

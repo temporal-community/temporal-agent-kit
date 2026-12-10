@@ -16,6 +16,7 @@ from temporal_agent_kit.evals.eval_workflow import (
     EvalSuiteResult,
     _error_message,
     _EvalSuiteInput,
+    _Expectation,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
@@ -45,7 +46,7 @@ class ExperimentTask(BaseModel):
     id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
     payload: dict[str, JsonValue]
-    expected_output: JsonValue = None
+    expectations: dict[str, _Expectation] = Field(default_factory=dict)
 
 
 class AgentExperimentInput(BaseModel):
@@ -175,9 +176,9 @@ async def _run_trial(
             )
             eval_input = (
                 result.agent_turn
-                if task.expected_output is None
+                if not task.expectations
                 else _EvalSuiteInput(
-                    source=result.agent_turn, expected_output=task.expected_output
+                    source=result.agent_turn, expectations=task.expectations
                 )
             )
             evaluation = await workflow.start_child_workflow(

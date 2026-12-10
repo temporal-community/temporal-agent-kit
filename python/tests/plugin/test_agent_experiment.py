@@ -21,8 +21,10 @@ with workflow.unsafe.imports_passed_through():
         AgentExperiment,
         AgentExperimentInput,
         AgentVariant,
+        AtMost,
         Check,
         CheckOutcome,
+        Equals,
         EvaluatorInput,
         EvaluatorResult,
         ExperimentTask,
@@ -93,23 +95,17 @@ class ExperimentTestEvals:
 
 
 @agent.activity_evaluator_defn
-async def received_expected_output(
-    evaluation: EvaluatorInput,
-) -> EvaluatorResult[JsonValue]:
-    return EvaluatorResult(status="completed", value=evaluation.expected_output)
-
-
-@agent.evaluator_defn
-async def reply_matches_reference(evaluation: EvaluatorInput) -> EvaluatorResult[bool]:
+async def reply_json(evaluation: EvaluatorInput) -> EvaluatorResult[JsonValue]:
     text = evaluation.turn_events.source_events.reply_text
-    return EvaluatorResult(
-        status="completed", value={"text": text} == evaluation.expected_output
-    )
+    return EvaluatorResult(status="completed", value={"text": text})
 
 
 @agent.eval_suite_defn
-class ExpectedOutputEvals:
-    observations = (received_expected_output, reply_matches_reference)
+class ExpectationEvals:
+    checks = (
+        Check(count_replies, passes=AtMost(0)),
+        Check(reply_json, passes=Equals({"text": "default!"})),
+    )
 
 
 def _input(**overrides) -> AgentExperimentInput:
@@ -132,7 +128,7 @@ async def experiment_env():
     async with await WorkflowEnvironment.start_local(
         plugins=[
             AgentKitPlugin(
-                evaluators=(*ExperimentTestEvals.evaluators, received_expected_output)
+                evaluators=(*ExperimentTestEvals.evaluators, *ExpectationEvals.evaluators)
             )
         ]
     ) as env:
@@ -144,34 +140,84 @@ async def experiment_env():
             Worker(
                 client,
                 task_queue="experiments",
-                workflows=[AgentExperiment, ExperimentTestEvals, ExpectedOutputEvals],
+                workflows=[AgentExperiment, ExperimentTestEvals, ExpectationEvals],
             ),
         ):
             yield client
 
 
-async def test_experiment_sends_expected_output_only_to_evaluators(experiment_env):
-    reference = {"text": "alpha!"}
+async def test_experiment_applies_task_expectations_in_the_suite(experiment_env):
     request = _input(
-        eval_suite="ExpectedOutputEvals",
+        eval_suite="ExpectationEvals",
         tasks=[
             ExperimentTask(
                 id="alpha",
                 handler="reply",
                 payload={"text": "alpha"},
-                expected_output=reference,
-            )
+                expectations={
+                    "count_replies": AtMost(1),
+                    "reply_json": Equals({"text": "alpha!"}),
+                },
+            ),
+            {
+                "id": "beta",
+                "handler": "reply",
+                "payload": {"text": "beta"},
+                "expectations": {
+                    "reply_json": {"operator": "eq", "value": {"text": "beta!"}}
+                },
+            },
         ],
     )
 
     result = await experiment_env.execute_workflow(
-        AgentExperiment.run, request, id="expected-output", task_queue="experiments"
+        AgentExperiment.run, request, id="task-expectations", task_queue="experiments"
+    )
+
+    alpha, beta = result.trials
+    assert alpha.eval_result.verdict == "pass"
+    assert alpha.eval_result.checks["count_replies"].result.value == 1
+    assert alpha.eval_result.checks["count_replies"].threshold == AtMost(1)
+    assert alpha.eval_result.checks["reply_json"].result.value == {"text": "alpha!"}
+
+    assert beta.eval_result.verdict == "fail"
+    assert beta.eval_result.checks["count_replies"].threshold == AtMost(0)
+    assert beta.eval_result.checks["count_replies"].outcome is CheckOutcome.FAIL
+    assert beta.eval_result.checks["reply_json"].outcome is CheckOutcome.PASS
+    assert beta.eval_result.checks["reply_json"].result.value == {"text": "beta!"}
+
+    standalone = await experiment_env.execute_workflow(
+        ExpectationEvals.run,
+        alpha.agent_turn,
+        id="standalone-expectations",
+        task_queue="experiments",
+    )
+    assert standalone.verdict == "fail"
+    assert standalone.checks["count_replies"].threshold == AtMost(0)
+    assert standalone.checks["reply_json"].outcome is CheckOutcome.FAIL
+
+
+async def test_experiment_rejects_an_expectation_for_an_observation(experiment_env):
+    request = _input(
+        tasks=[
+            ExperimentTask(
+                id="alpha",
+                handler="reply",
+                payload={"text": "alpha"},
+                expectations={"reply_text": Equals("alpha!")},
+            )
+        ]
+    )
+
+    result = await experiment_env.execute_workflow(
+        AgentExperiment.run, request, id="unknown-expectation", task_queue="experiments"
     )
 
     [trial] = result.trials
-    assert trial.eval_result is not None
-    assert trial.eval_result.observations["received_expected_output"].value == reference
-    assert trial.eval_result.observations["reply_matches_reference"].value is True
+    assert trial.eval_result is None
+    assert trial.eval_error == (
+        "UnknownCheckExpectation: Task expectations reference unknown suite checks: reply_text."
+    )
 
 
 async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
@@ -306,6 +352,18 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
 def test_input_rejects_zero_repetitions_or_concurrency(field_name):
     with pytest.raises(ValidationError, match="greater than or equal to 1"):
         _input(**{field_name: 0})
+
+
+def test_task_rejects_boolean_threshold_from_json():
+    with pytest.raises(ValidationError, match="Input should be a valid integer"):
+        ExperimentTask.model_validate(
+            {
+                "id": "alpha",
+                "handler": "reply",
+                "payload": {"text": "alpha"},
+                "expectations": {"count_replies": {"operator": "lte", "value": True}},
+            }
+        )
 
 
 @pytest.mark.parametrize(

@@ -139,10 +139,12 @@ for suite in (ShortAnswerEvals, SupportAnswerEvals):
     print(check.result.value, check.threshold.value, check.outcome.value)
 ```
 
-`AtMost` includes its operator and threshold in the returned check result. A custom
-`passes` callable receives the typed evaluator value and returns a boolean. Treat
-that value as read-only. The callable runs as Workflow code and must be synchronous
-and deterministic.
+`AtMost` includes its operator and threshold in the returned check result.
+`Equals` compares the evaluator's JSON value with a reference. It ignores object key
+order and preserves array order. You can use either rule as `passes` in a suite check.
+A custom `passes` callable receives the typed evaluator value and returns a boolean.
+Treat that value as read-only. The callable runs as Workflow code and must be
+synchronous and deterministic.
 
 ### Check reply relevance in context
 
@@ -273,9 +275,9 @@ and includes the exception type in the reason. Activity failures follow the Acti
 retry policy before becoming results. The runner still returns the other evaluators' results.
 
 An execution error is final for that eval run. After deploying a fix, start a standalone
-suite again for the same `AgentTurn` while the source stream still retains it. For a trial
-with an `expected_output`, rerun the experiment with that task and reference. This starts
-a fresh agent execution.
+suite again for the same `AgentTurn` while the source stream still retains it. To
+retry with a task's expectations, rerun the experiment with that task and its rules.
+This starts a fresh agent execution.
 
 Checks apply their rule only to completed evaluator results. If a rule raises, the
 check records the exception and preserves the evaluator's result. Skipped and errored
@@ -334,10 +336,9 @@ that runs the suite.
   experiment and eval suite or a different queue.
 - `eval_suite` is the Workflow Type of the eval suite used for every trial.
 - `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
-  name, and the payload to send as the agent's initial message. Set `expected_output` to
-  supply a JSON reference for the task. Evaluators read it as `EvaluatorInput.expected_output`
-  for every variant and repetition. Omit the field or set it to JSON `null` to give
-  evaluators `None`.
+  name, and the payload to send as the agent's initial message. Optional `expectations`
+  replace the suite's `passes` rule for named checks for every variant and repetition of
+  that task. Checks without an override keep their suite rules.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.
@@ -349,6 +350,29 @@ that runs the suite.
 
 Invalid input fails the workflow with `ValidationError`. If you configure a workflow retry
 policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying invalid input.
+
+For example, if your suite has checks named `reply_word_count` and `reply_json`,
+you can give a task a word limit and an exact JSON expectation.
+
+```python
+from temporal_agent_kit.evals import AtMost, Equals, ExperimentTask
+
+task = ExperimentTask(
+    id="order_summary",
+    handler="ask",
+    payload={"text": "Summarize order 123 as JSON."},
+    expectations={
+        "reply_word_count": AtMost(40),
+        "reply_json": Equals({"order_id": 123, "status": "shipped"}),
+    },
+)
+```
+
+In JSON, use `{"operator": "lte", "value": 40}` for `AtMost(40)` and
+`{"operator": "eq", "value": {"status": "shipped"}}` for an exact match. An expectation
+must name a check declared by the selected suite. The suite applies expectations to the
+measured values and records the verdict. Standalone suites take an `AgentTurn` and use
+their own rules.
 
 ### Experiment results
 

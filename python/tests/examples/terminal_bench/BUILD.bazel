@@ -10,6 +10,7 @@ agent_kit_pytest_test(
         "//python/examples/terminal_bench:workspaces",
         "//python/tests:conftest",
         "//python/tests/ai_sdks/claude_agent_sdk:_helpers",
+        "@pypi//pytest",
         "@pypi//temporalio",
     ],
 )

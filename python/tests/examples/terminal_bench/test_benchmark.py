@@ -2,8 +2,9 @@ import asyncio
 import shutil
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import pytest
 from examples.terminal_bench import docker_tools, run, workspaces
 from temporalio import activity
 from temporalio.client import WorkflowExecutionStatus
@@ -25,27 +26,25 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
     (task / "instruction.md").write_text("Write the flight plan.")
     logs = tmp_path / "logs"
     logs.mkdir()
-    workspace_id = "trial-container"
     submissions = {}
     executions = {}
 
     async def start_workspace(workspace):
-        workspace.container = workspace_id
-        submissions[workspace_id] = workspace.logs / "flight_plan.json"
+        submissions[workspace.name] = workspace.logs / "flight_plan.json"
         info = activity.info()
-        executions[workspace_id] = (info.workflow_id, info.workflow_run_id)
+        executions[workspace.name] = (info.workflow_id, info.workflow_run_id)
 
     async def docker(*args, **_options):
-        assert args[:2] == ("exec", workspace_id)
+        assert args[0] == "exec"
         assert args[-1] == "write flight plan"
-        submissions[workspace_id].write_text('{"ready": true}')
+        submissions[args[1]].write_text('{"ready": true}')
         return 0, "Saved", ""
 
     async def verify(workspace):
-        workflow_id, run_id = executions[workspace.container]
+        workflow_id, run_id = executions[workspace.name]
         handle = activity.client().get_workflow_handle(workflow_id, run_id=run_id)
         assert (await handle.describe()).status == WorkflowExecutionStatus.COMPLETED
-        assert submissions[workspace.container].read_text() == '{"ready": true}'
+        assert submissions[workspace.name].read_text() == '{"ready": true}'
         return 1.0
 
     monkeypatch.setattr(workspaces, "start_workspace", start_workspace)
@@ -80,6 +79,25 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
     [tool_result] = tool_results(api.requests[-1]).values()
     assert not tool_result.is_error
     assert "Saved" in tool_result.content
+
+
+async def test_docker_timeout_names_operation_and_deadline(monkeypatch):
+    process = Mock(
+        returncode=None,
+        communicate=AsyncMock(side_effect=TimeoutError),
+        wait=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+    )
+
+    with pytest.raises(TimeoutError, match=r"Docker cp timed out after 12s"):
+        await docker_tools.docker(
+            "cp", "trial:/app/output.json", "output.json", timeout=12
+        )
+
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()
 
 
 def test_experiment_reserves_time_for_verification():

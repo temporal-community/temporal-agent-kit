@@ -13,11 +13,7 @@ from itertools import chain
 from pathlib import Path, PurePosixPath
 
 from examples.terminal_bench.docker_tools import docker
-from examples.terminal_bench.workflow import (
-    SOLVE_TIMEOUT,
-    BenchmarkTask,
-    PreparedTask,
-)
+from pydantic import BaseModel
 from temporal_agent_kit.evals import (
     AgentExperimentInput,
     AgentVariant,
@@ -40,9 +36,23 @@ TASKS = (
 )
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 TASK_QUEUE = "terminal-bench"
+SOLVE_TIMEOUT = timedelta(hours=2)
 VERIFIER_ACTIVITY_TIMEOUT = timedelta(minutes=100)
 # Reserve a minute for the child workflows to start and close.
 TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
+
+
+class BenchmarkTask(BaseModel):
+    """A task in the pinned Terminal-Bench release."""
+
+    task: str
+    revision: str
+
+
+class PreparedTask(BaseModel):
+    container: str
+    instruction: str
+    claude_session_dir: str
 
 
 @dataclass
@@ -51,7 +61,6 @@ class Workspace:
     logs: Path
     name: str
     config: dict
-    container: str | None = None
 
 
 async def build_image(task: Path, folder: str, timeout: float) -> str:
@@ -65,7 +74,6 @@ async def start_workspace(workspace: Workspace) -> None:
     build_timeout = config["build_timeout_sec"]
     cpus, memory = str(config["cpus"]), f"{config['memory_mb']}m"
     image = await build_image(workspace.task, "environment", build_timeout)
-    workspace.container = workspace.name
     await docker(
         "run",
         "--detach",
@@ -87,14 +95,10 @@ async def start_workspace(workspace: Workspace) -> None:
 
 
 async def remove_workspace(workspace: Workspace) -> None:
-    if workspace.container:
-        await docker("rm", "--force", workspace.container, check=False)
+    await docker("rm", "--force", workspace.name, check=False)
 
 
 async def verify_workspace(workspace: Workspace) -> float:
-    container = workspace.container
-    if container is None:
-        raise RuntimeError("The agent workspace did not start.")
     artifacts = workspace.logs / "artifacts"
     artifacts.mkdir()
     for source in workspace.config["artifacts"]:
@@ -102,7 +106,7 @@ async def verify_workspace(workspace: Workspace) -> float:
         target.parent.mkdir(parents=True, exist_ok=True)
         status, _, error = await docker(
             "cp",
-            f"{container}:{source.rstrip('/')}",
+            f"{workspace.name}:{source.rstrip('/')}",
             str(target),
             timeout=300,
             check=False,
@@ -218,9 +222,8 @@ class LocalBenchmark:
         )
         self.workspaces[turn_id] = workspace
         await start_workspace(workspace)
-        assert workspace.container is not None
         return PreparedTask(
-            container=workspace.container,
+            container=workspace.name,
             instruction=(task / "instruction.md").read_text(),
             claude_session_dir=str(session_dir),
         )
@@ -245,6 +248,6 @@ def build_experiment(tasks: list[str], models: list[str]) -> AgentExperimentInpu
         variants=[
             AgentVariant(id=model, start_data={"model": model}) for model in models
         ],
-        max_concurrency=2,
+        max_concurrency=1,
         trial_timeout_seconds=int(TRIAL_TIMEOUT.total_seconds()),
     )

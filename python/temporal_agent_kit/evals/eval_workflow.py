@@ -96,7 +96,7 @@ class AtMost:
 
 @dataclass(frozen=True)
 class Equals:
-    """Pass when the evaluator's JSON value equals the expected value."""
+    """Pass when the evaluator's value matches the expected value."""
 
     value: JsonValue
     operator: Literal["eq"] = field(default="eq", init=False)

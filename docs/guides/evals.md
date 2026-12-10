@@ -138,13 +138,16 @@ for suite in (ShortAnswerEvals, SupportAnswerEvals):
     print(check.result.value, check.threshold.value, check.outcome.value)
 ```
 
-`AtMost` includes its operator and threshold in the returned check result. A custom
-`passes` callable receives the typed evaluator value and returns a boolean. Treat
+Use either built-in rule as a check's `passes` rule.
+
+- `AtMost(limit)` passes when the evaluator's numeric value is at or below the
+  limit. The check result includes the operator and threshold.
+- `Equals(expected)` passes when the evaluator's value matches the expected
+  value. It supports primitives, lists, and objects with string keys.
+
+A custom `passes` callable receives the typed evaluator value and returns a boolean. Treat
 that value as read-only. The callable runs as Workflow code and must be synchronous
 and deterministic.
-
-Use `Equals` as a suite check's `passes` rule to compare the evaluator's value with
-an expected value. It supports primitives, lists, and objects with string keys.
 
 ### Check reply relevance in context
 
@@ -366,11 +369,9 @@ task = ExperimentTask(
 )
 ```
 
-In JSON, use `{"operator": "lte", "value": 40}` for `AtMost(40)` and
-`{"operator": "eq", "value": {"status": "shipped"}}` for an exact match. An expectation
-must name a check declared by the selected suite. The suite applies expectations to the
-measured values and records the verdict. Standalone suites take an `AgentTurn` and use
-their own rules.
+An expectation must name a check declared by the selected suite. The suite applies
+expectations to the measured values and records the verdict. Standalone suites take an
+`AgentTurn` and use their own rules.
 
 ### Experiment results
 

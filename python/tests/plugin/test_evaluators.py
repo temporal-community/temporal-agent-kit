@@ -89,6 +89,13 @@ def test_equals_compares_json_structure():
     assert not matches({"text": "ok", "flags": [False, True]})
 
 
+def test_equals_rejects_top_level_null():
+    with pytest.raises(ValueError, match="Equals requires a non-null top-level expected value"):
+        Equals(None)
+
+    assert Equals({"answer": None})({"answer": None})
+
+
 class _WrappingCodec(PayloadCodec):
     async def encode(self, payloads: Sequence[Payload]) -> list[Payload]:
         return [

@@ -143,7 +143,8 @@ Use either built-in rule as a check's `passes` rule.
 - `AtMost(limit)` passes when the evaluator's numeric value is at or below the
   limit. The check result includes the operator and threshold.
 - `Equals(expected)` passes when the evaluator's value matches the expected
-  value. It supports primitives, lists, and objects with string keys.
+  value. It supports primitives, lists, and objects with string keys. Top-level
+  `None` is invalid. The check result includes the rule's `expected_value`.
 
 A custom `passes` callable receives the typed evaluator value and returns a boolean. Treat
 that value as read-only. The callable runs as Workflow code and must be synchronous

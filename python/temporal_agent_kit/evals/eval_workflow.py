@@ -101,6 +101,10 @@ class Equals:
     value: JsonValue
     operator: Literal["eq"] = field(default="eq", init=False)
 
+    def __post_init__(self) -> None:
+        if self.value is None:
+            raise ValueError("Equals requires a non-null top-level expected value")
+
     def __call__(self, value: Any) -> bool:
         actual = json.dumps(to_jsonable_python(value), sort_keys=True, allow_nan=False)
         expected = json.dumps(self.value, sort_keys=True, allow_nan=False)
@@ -123,6 +127,7 @@ class CheckResult(BaseModel):
     outcome: CheckOutcome
     result: EvaluatorResult[JsonValue]
     threshold: AtMost | None = None
+    expected_value: JsonValue = None
     error: str | None = None
 
 
@@ -380,8 +385,13 @@ def _run_check(passes: Callable[[Any], object], result: EvaluatorResult[Any]) ->
     serialized = _serialize_result(result)
     if serialized.status == "error":
         outcome = CheckOutcome.ERROR
-    threshold = passes if isinstance(passes, AtMost) else None
-    return CheckResult(outcome=outcome, result=serialized, threshold=threshold, error=error)
+    return CheckResult(
+        outcome=outcome,
+        result=serialized,
+        threshold=passes if isinstance(passes, AtMost) else None,
+        expected_value=passes.value if isinstance(passes, Equals) else None,
+        error=error,
+    )
 
 
 def _serialize_result(result: EvaluatorResult[Any]) -> EvaluatorResult[JsonValue]:

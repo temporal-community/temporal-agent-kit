@@ -179,12 +179,14 @@ async def test_experiment_applies_task_expectations_in_the_suite(experiment_env)
     assert alpha.eval_result.checks["count_replies"].result.value == 1
     assert alpha.eval_result.checks["count_replies"].threshold == AtMost(1)
     assert alpha.eval_result.checks["reply_json"].result.value == {"text": "alpha!"}
+    assert alpha.eval_result.checks["reply_json"].expected_value == {"text": "alpha!"}
 
     assert beta.eval_result.verdict == "fail"
     assert beta.eval_result.checks["count_replies"].threshold == AtMost(0)
     assert beta.eval_result.checks["count_replies"].outcome is CheckOutcome.FAIL
     assert beta.eval_result.checks["reply_json"].outcome is CheckOutcome.PASS
     assert beta.eval_result.checks["reply_json"].result.value == {"text": "beta!"}
+    assert beta.eval_result.checks["reply_json"].expected_value == {"text": "beta!"}
 
     standalone = await experiment_env.execute_workflow(
         ExpectationEvals.run,
@@ -194,7 +196,10 @@ async def test_experiment_applies_task_expectations_in_the_suite(experiment_env)
     )
     assert standalone.verdict == "fail"
     assert standalone.checks["count_replies"].threshold == AtMost(0)
-    assert standalone.checks["reply_json"].outcome is CheckOutcome.FAIL
+    reply_json_check = standalone.checks["reply_json"]
+    assert reply_json_check.outcome is CheckOutcome.FAIL
+    assert reply_json_check.result.value == {"text": "alpha!"}
+    assert reply_json_check.expected_value == {"text": "default!"}
 
 
 async def test_experiment_rejects_an_expectation_for_an_observation(experiment_env):

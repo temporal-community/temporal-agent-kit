@@ -13,7 +13,8 @@ Run these commands from the Agent Kit repository root.
 
 ```sh
 git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench.git /tmp/terminal-bench
-bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --plan
+curl -fL https://github.com/harbor-framework/terminal-bench/releases/download/v4.1.0/prebuilt-images.json -o /tmp/terminal-bench-images.json
+bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --image-manifest /tmp/terminal-bench-images.json --plan
 ```
 
 For a live run, start Docker. Set `ANTHROPIC_BASE_URL` to the base URL of the
@@ -21,8 +22,11 @@ Anthropic-compatible endpoint and `ANTHROPIC_AUTH_TOKEN` to its bearer token. Th
 runner starts its own local Temporal dev server and worker.
 
 ```sh
-bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench
+bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --image-manifest /tmp/terminal-bench-images.json
 ```
+
+Docker pulls the official digest-pinned `linux/amd64` images as needed. Use an
+amd64 host when comparing scores from verifiers that measure runtime.
 
 Use `--task cargo-flight-dispatch` for a two-trial smoke run. Repeat `--model`
 to specify different Claude models. The runner prints the location of the trial

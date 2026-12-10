@@ -6,6 +6,7 @@ agent_kit_pytest_test(
     imports = ["../../.."],
     deps = [
         "//python/examples/terminal_bench:docker_tools",
+        "//python/examples/terminal_bench:evaluators",
         "//python/examples/terminal_bench:run",
         "//python/examples/terminal_bench:workspaces",
         "//python/tests:conftest",

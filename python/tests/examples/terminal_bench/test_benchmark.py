@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from examples.terminal_bench import docker_tools, run, workspaces
+from examples.terminal_bench import docker_tools, evaluators, run, workspaces
 from temporalio import activity
 from temporalio.client import WorkflowExecutionStatus
 from tests.ai_sdks.claude_agent_sdk._helpers import (
@@ -15,6 +15,10 @@ from tests.ai_sdks.claude_agent_sdk._helpers import (
     tool_use,
 )
 
+TASK_IMAGES = workspaces.TaskImages(
+    environment="benchmark:workspace", verifier="benchmark:verifier"
+)
+
 
 async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
     tmp_path, monkeypatch
@@ -22,14 +26,16 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
     task_id = "cargo-flight-dispatch"
     task = tmp_path / "tasks" / task_id
     task.mkdir(parents=True)
-    (task / "task.toml").touch()
+    (task / "task.toml").write_text("[environment]\ncpus = 1\nmemory_mb = 256\n")
     (task / "instruction.md").write_text("Write the flight plan.")
     logs = tmp_path / "logs"
     logs.mkdir()
     submissions = {}
     executions = {}
+    start_workspace = workspaces.start_workspace
 
-    async def start_workspace(workspace):
+    async def record_workspace(workspace):
+        await start_workspace(workspace)
         submissions[workspace.name] = workspace.logs / "flight_plan.json"
         info = activity.info()
         executions[workspace.name] = (info.workflow_id, info.workflow_run_id)
@@ -47,8 +53,10 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
         assert submissions[workspace.name].read_text() == '{"ready": true}'
         return 1.0
 
-    monkeypatch.setattr(workspaces, "start_workspace", start_workspace)
-    monkeypatch.setattr(workspaces, "verify_workspace", verify)
+    start_container = AsyncMock(return_value=(0, "", ""))
+    monkeypatch.setattr(workspaces, "docker", start_container)
+    monkeypatch.setattr(workspaces, "start_workspace", record_workspace)
+    monkeypatch.setattr(evaluators, "_verify_workspace", verify)
     monkeypatch.setattr(workspaces, "remove_workspace", AsyncMock())
     monkeypatch.setattr(run, "remove_workspace", AsyncMock())
     monkeypatch.setattr(docker_tools, "docker", docker)
@@ -64,9 +72,14 @@ async def test_experiment_runs_kit_shell_and_scores_after_agent_closes(
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "dummy-auth-token")
         request = workspaces.build_experiment([task_id], ["claude-test-model"])
         result = await asyncio.wait_for(
-            run.run_experiment(request, tmp_path, logs), timeout=60
+            run.run_experiment(request, tmp_path, logs, {task_id: TASK_IMAGES}),
+            timeout=60,
         )
 
+    start_container.assert_awaited_once()
+    start_args = start_container.await_args.args
+    assert start_args[0] == "run"
+    assert start_args[-2] == TASK_IMAGES.environment
     [trial] = result.trials
     assert trial.eval_result is not None, trial.model_dump()
     assert trial.eval_result.verdict == "pass"
@@ -123,24 +136,22 @@ def test_verifier_reads_saved_artifacts_at_their_original_paths(tmp_path, monkey
     stale_results.mkdir(parents=True)
     (stale_results / "stale.txt").touch()
     workspace = workspaces.Workspace(
-        task=tmp_path,
         logs=logs,
         name="trial",
         config={
             "artifacts": ["/app/output/report.json", "/workspace/results"],
-            "environment": {"cpus": 1, "memory_mb": 256, "build_timeout_sec": 60},
+            "environment": {"cpus": 1, "memory_mb": 256},
             "verifier": {"timeout_sec": 60},
         },
+        images=TASK_IMAGES,
     )
-
-    async def build_image(task, folder, timeout):
-        return "test-image"
 
     async def docker(*args, **_options):
         name = "trial-verifier"
         match args:
-            case ("run", *_):
-                pass
+            case ("run", *options, image, "infinity"):
+                assert image == TASK_IMAGES.verifier
+                assert options[options.index("--network") + 1] == "none"
             case ("exec", _, "mkdir", "-p", *paths) | (
                 "exec",
                 "-w",
@@ -181,7 +192,6 @@ def test_verifier_reads_saved_artifacts_at_their_original_paths(tmp_path, monkey
                 raise AssertionError(f"Unexpected Docker command: {args!r}")
         return 0, "", ""
 
-    monkeypatch.setattr(workspaces, "build_image", build_image)
-    monkeypatch.setattr(workspaces, "docker", docker)
+    monkeypatch.setattr(evaluators, "docker", docker)
 
-    assert asyncio.run(workspaces.verify_artifacts(workspace, artifacts)) == 1
+    assert asyncio.run(evaluators._verify_artifacts(workspace, artifacts)) == 1

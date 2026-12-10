@@ -7,6 +7,9 @@ from temporal_agent_kit import agent
 from temporal_agent_kit.agent_workflow import Injected
 from temporalio.common import RetryPolicy
 
+# Starting a container on a cold host can include pulling a benchmark image.
+CONTAINER_START_TIMEOUT_SECONDS = 900
+
 
 async def docker(
     *args: str, timeout: float = 60, check: bool = True

@@ -26,6 +26,7 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
+        ":docker_tools",
         ":workspaces",
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit/agent_protocol:__init__",

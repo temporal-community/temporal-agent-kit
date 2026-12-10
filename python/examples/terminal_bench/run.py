@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import shutil
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -20,6 +22,7 @@ from examples.terminal_bench.workspaces import (
     TASK_QUEUE,
     TASKS,
     LocalBenchmark,
+    TaskImages,
     build_experiment,
     current_benchmark,
     remove_workspace,
@@ -37,12 +40,35 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+IMAGE_MANIFEST_SHA256 = (
+    "49a2b9ce70dbbb957f3eaf74c737ccb8c6d68b3167d4ccfb5c58762a9726b289"
+)
+
+
+def load_task_images(manifest: Path, tasks: list[str]) -> dict[str, TaskImages]:
+    data = manifest.read_bytes()
+    if sha256(data).hexdigest() != IMAGE_MANIFEST_SHA256:
+        raise ValueError(
+            "Use prebuilt-images.json from the Terminal-Bench v4.1.0 release."
+        )
+    entries = {entry["task"]: entry["images"] for entry in json.loads(data)["tasks"]}
+    images = {}
+    for task in tasks:
+        refs = {image["role"]: image["pinned_ref"] for image in entries[task]}
+        images[task] = TaskImages(
+            environment=refs["environment"], verifier=refs["verifier"]
+        )
+    return images
+
 
 async def run_experiment(
-    request: AgentExperimentInput, dataset: Path, logs: Path
+    request: AgentExperimentInput,
+    dataset: Path,
+    logs: Path,
+    images: dict[str, TaskImages],
 ) -> AgentExperimentResult:
     with TemporaryDirectory(prefix="terminal-bench-claude-") as session_root:
-        benchmark = LocalBenchmark(dataset, logs, Path(session_root))
+        benchmark = LocalBenchmark(dataset, logs, Path(session_root), images)
         token = current_benchmark.set(benchmark)
         try:
             async with (
@@ -85,6 +111,12 @@ async def run_experiment(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("dataset", type=Path, help="Terminal-Bench v4.1.0 checkout")
+    parser.add_argument(
+        "--image-manifest",
+        type=Path,
+        required=True,
+        help="Official prebuilt-images.json",
+    )
     parser.add_argument("--task", action="append", choices=TASKS)
     parser.add_argument(
         "--model",
@@ -124,6 +156,10 @@ def main() -> None:
             "The selected tasks must be present and match the pinned checkout."
         )
 
+    try:
+        images = load_task_images(args.image_manifest, tasks)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     request = build_experiment(tasks, models)
     if args.plan:
         print(request.model_dump_json(indent=2))
@@ -135,7 +171,7 @@ def main() -> None:
 
     logs = Path(mkdtemp(prefix="terminal-bench-results-"))
     print(f"Trial logs are in {logs}", file=sys.stderr)
-    result = asyncio.run(run_experiment(request, dataset, logs))
+    result = asyncio.run(run_experiment(request, dataset, logs, images))
     output = args.output or logs / "experiment.json"
     output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
     print(f"Experiment result saved to {output.resolve()}", file=sys.stderr)

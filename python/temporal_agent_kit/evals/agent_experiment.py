@@ -42,6 +42,7 @@ from temporal_agent_kit.evals.eval_workflow import (
     EvalSuiteResult,
     _error_message,
     _EvalSuiteInput,
+    _Expectation,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
@@ -89,7 +90,7 @@ class ExperimentTask(BaseModel):
     id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
     payload: dict[str, JsonValue]
-    expected_output: JsonValue = None
+    expectations: dict[str, _Expectation] = Field(default_factory=dict)
 
 
 class AgentExperimentInput(BaseModel):
@@ -339,8 +340,8 @@ class AgentExperiment:
                 source = AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1)
                 eval_input = (
                     source
-                    if trial.task.expected_output is None
-                    else _EvalSuiteInput(source=source, expected_output=trial.task.expected_output)
+                    if not trial.task.expectations
+                    else _EvalSuiteInput(source=source, expectations=trial.task.expectations)
                 )
                 suite = await workflow.start_child_workflow(
                     request.eval_suite,

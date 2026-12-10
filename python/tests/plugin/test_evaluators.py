@@ -50,6 +50,7 @@ with workflow.unsafe.imports_passed_through():
         AtMost,
         Check,
         CheckOutcome,
+        Equals,
         EvalSuiteResult,
         EvaluatorInput,
         EvaluatorResult,
@@ -78,6 +79,21 @@ with workflow.unsafe.imports_passed_through():
         collect_reply_facts,
         reported_activity_error,
     )
+
+
+def test_equals_compares_json_structure():
+    matches = Equals({"text": "ok", "flags": [True, False]})
+
+    assert matches({"flags": [True, False], "text": "ok"})
+    assert not matches({"text": "ok", "flags": [1, False]})
+    assert not matches({"text": "ok", "flags": [False, True]})
+
+
+def test_equals_rejects_top_level_null():
+    with pytest.raises(ValueError, match="Equals requires a non-null top-level expected value"):
+        Equals(None)
+
+    assert Equals({"answer": None})({"answer": None})
 
 
 class _WrappingCodec(PayloadCodec):

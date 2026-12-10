@@ -12,7 +12,12 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import FailureError
 
 from temporal_agent_kit.agent_protocol import AgentConfig, AgentMessage
-from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult, _error_message
+from temporal_agent_kit.evals.eval_workflow import (
+    EvalSuiteResult,
+    _error_message,
+    _EvalSuiteInput,
+    _Expectation,
+)
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
 __all__ = [
@@ -41,6 +46,7 @@ class ExperimentTask(BaseModel):
     id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
     payload: dict[str, JsonValue]
+    expectations: dict[str, _Expectation] = Field(default_factory=dict)
 
 
 class AgentExperimentInput(BaseModel):
@@ -168,9 +174,16 @@ async def _run_trial(
                 run_id=result.agent_execution.run_id,
                 turn_number=1,
             )
+            eval_input = (
+                result.agent_turn
+                if not task.expectations
+                else _EvalSuiteInput(
+                    source=result.agent_turn, expectations=task.expectations
+                )
+            )
             evaluation = await workflow.start_child_workflow(
                 request.eval_suite,
-                result.agent_turn,
+                eval_input,
                 id=f"{trial_id}/eval",
                 result_type=EvalSuiteResult,
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

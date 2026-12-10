@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from inspect import iscoroutinefunction
 from math import isfinite
-from typing import Any, Generic, Literal, TypeVar, cast, overload
+from typing import Annotated, Any, Generic, Literal, TypeVar, cast, overload
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue, StrictFloat, StrictInt
+from pydantic_core import to_jsonable_python
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
@@ -40,6 +42,7 @@ __all__ = [
     "Check",
     "CheckOutcome",
     "CheckResult",
+    "Equals",
     "EvalSuiteResult",
     "eval_suite_defn",
     "eval_suite_schema",
@@ -76,7 +79,7 @@ class Check(Generic[_Value]):
 class AtMost:
     """Pass when a numeric value is at or below this limit."""
 
-    value: int | float
+    value: StrictInt | StrictFloat
     operator: Literal["lte"] = field(default="lte", init=False)
 
     def __post_init__(self) -> None:
@@ -89,6 +92,26 @@ class AtMost:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError("AtMost requires a numeric evaluator value")
         return value <= self.value
+
+
+@dataclass(frozen=True)
+class Equals:
+    """Pass when the evaluator's value matches the expected value."""
+
+    value: JsonValue
+    operator: Literal["eq"] = field(default="eq", init=False)
+
+    def __post_init__(self) -> None:
+        if self.value is None:
+            raise ValueError("Equals requires a non-null top-level expected value")
+
+    def __call__(self, value: Any) -> bool:
+        actual = json.dumps(to_jsonable_python(value), sort_keys=True, allow_nan=False)
+        expected = json.dumps(self.value, sort_keys=True, allow_nan=False)
+        return actual == expected
+
+
+_Expectation = Annotated[AtMost | Equals, Field(discriminator="operator")]
 
 
 class CheckOutcome(StrEnum):
@@ -104,7 +127,15 @@ class CheckResult(BaseModel):
     outcome: CheckOutcome
     result: EvaluatorResult[JsonValue]
     threshold: AtMost | None = None
+    expected_value: JsonValue = None
     error: str | None = None
+
+
+class _EvalSuiteInput(BaseModel):
+    """Carry an experiment task's check expectations into the child eval suite."""
+
+    source: AgentTurn
+    expectations: dict[str, _Expectation]
 
 
 class EvalSuiteResult(BaseModel):
@@ -253,7 +284,23 @@ def _suite_run(
     evaluators: dict[str, Evaluator[Any]],
     rules: dict[str, Callable[[Any], object]],
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
-    async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
+    async def run(
+        self: object, request: AgentTurn | _EvalSuiteInput
+    ) -> EvalSuiteResult:
+        effective_rules = rules
+        if isinstance(request, _EvalSuiteInput):
+            source = request.source
+            unknown_checks = request.expectations.keys() - rules.keys()
+            if unknown_checks:
+                names = ", ".join(sorted(unknown_checks))
+                raise ApplicationError(
+                    f"Task expectations reference unknown suite checks: {names}.",
+                    type="UnknownCheckExpectation",
+                    non_retryable=True,
+                )
+            effective_rules = {**rules, **request.expectations}
+        else:
+            source = request
         workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
@@ -270,8 +317,8 @@ def _suite_run(
         checks: dict[str, CheckResult] = {}
         observations: dict[str, EvaluatorResult[JsonValue]] = {}
         for name, outcome in zip(evaluators, outcomes, strict=True):
-            if name in rules:
-                checks[name] = _run_check(rules[name], outcome)
+            if name in effective_rules:
+                checks[name] = _run_check(effective_rules[name], outcome)
             else:
                 observations[name] = _serialize_result(outcome)
         verdict = _determine_suite_verdict(tuple(checks.values()))
@@ -285,7 +332,10 @@ def _suite_run(
 
     run.__qualname__ = f"{suite.__qualname__}.run"
     run.__module__ = suite.__module__
-    run.__annotations__ = {"source": AgentTurn, "return": EvalSuiteResult}
+    run.__annotations__ = {
+        "request": AgentTurn | _EvalSuiteInput,
+        "return": EvalSuiteResult,
+    }
     return workflow.run(run)
 
 
@@ -335,8 +385,13 @@ def _run_check(passes: Callable[[Any], object], result: EvaluatorResult[Any]) ->
     serialized = _serialize_result(result)
     if serialized.status == "error":
         outcome = CheckOutcome.ERROR
-    threshold = passes if isinstance(passes, AtMost) else None
-    return CheckResult(outcome=outcome, result=serialized, threshold=threshold, error=error)
+    return CheckResult(
+        outcome=outcome,
+        result=serialized,
+        threshold=passes if isinstance(passes, AtMost) else None,
+        expected_value=passes.value if isinstance(passes, Equals) else None,
+        error=error,
+    )
 
 
 def _serialize_result(result: EvaluatorResult[Any]) -> EvaluatorResult[JsonValue]:

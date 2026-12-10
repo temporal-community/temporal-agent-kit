@@ -53,7 +53,7 @@ describe("run_subagent_turn reads only its own reply from a shared child turn", 
         turn_id: "parent-turn-1",
         turn_number: 1,
         message_id: null,
-        tool_id: null,
+        running_tool_id: null,
         agent_id: "aaaaaa",
       },
     };
@@ -154,7 +154,7 @@ describe("run_subagent_turn sends idempotently and stops on cancellation", () =>
       turn_id: "parent-turn-1",
       turn_number: 1,
       message_id: null,
-      tool_id: null,
+      running_tool_id: null,
       agent_id: "aaaaaa",
     },
   };

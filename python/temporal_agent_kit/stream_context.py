@@ -32,7 +32,7 @@ class TurnStreamContext(BaseModel):
         "threads it without knowing it exists. ``None`` when the work belongs to no single "
         "message.",
     )
-    tool_id: str | None = Field(
+    running_tool_id: str | None = Field(
         default=None,
         description="The id of the running tool this activity was started from — stamped onto "
         "every ``model_interaction_started`` the activity publishes, so a model call made from "

@@ -27,7 +27,7 @@ const CONTEXT: TurnStreamContext = {
   turn_id: "t-1",
   turn_number: 1,
   message_id: null,
-  tool_id: null,
+  running_tool_id: null,
   agent_id: "agent-abc",
 };
 

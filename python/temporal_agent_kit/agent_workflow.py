@@ -544,7 +544,7 @@ def _with_lineage(event: AgentStreamItem, context: TurnStreamContext) -> AgentSt
     if not isinstance(event, ModelInteractionStarted) or event.parent_tool_id is not None:
         return event
 
-    return event.model_copy(update={"parent_tool_id": context.tool_id})
+    return event.model_copy(update={"parent_tool_id": context.running_tool_id})
 
 
 async def _apply_approval_policy(
@@ -3125,7 +3125,10 @@ class AgentWorkflowRunner:
         if ctx is None:
             return None
         return ctx.model_copy(
-            update={"message_id": _CURRENT_MESSAGE_ID.get(), "tool_id": _current_running_tool_id()}
+            update={
+                "message_id": _CURRENT_MESSAGE_ID.get(),
+                "running_tool_id": _current_running_tool_id(),
+            }
         )
 
     def _handle_close(self) -> None:

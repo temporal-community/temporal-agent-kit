@@ -8,7 +8,7 @@ export const TurnStreamContextSchema = z.object({
   turn_id: z.string(),
   turn_number: z.number().int(),
   message_id: z.string().nullable().default(null),
-  tool_id: z.string().nullable().default(null),
+  running_tool_id: z.string().nullable().default(null),
   agent_id: z.string(),
 });
 export type TurnStreamContext = z.output<typeof TurnStreamContextSchema>;
@@ -19,5 +19,5 @@ export function withLineage(
 ): AgentStreamItem {
   if (event.type !== "model_interaction_started" || event.parent_tool_id !== null) return event;
 
-  return { ...event, parent_tool_id: context.tool_id };
+  return { ...event, parent_tool_id: context.running_tool_id };
 }

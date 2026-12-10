@@ -263,7 +263,7 @@ export class AgentWorkflowRunner {
       turn_id: this.#currentTurnId,
       turn_number: this.#currentTurn,
       message_id: messageIdStore.getStore() ?? null,
-      tool_id: runningToolId(),
+      running_tool_id: runningToolId(),
       agent_id: this.agentId,
     };
   }

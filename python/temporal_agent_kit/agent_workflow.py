@@ -133,7 +133,7 @@ from temporal_agent_kit.agent_protocol import (
 from temporal_agent_kit.stream_context import TurnStreamContext
 from temporal_agent_kit.steering import ClaimedSteering, SteeringMessage
 
-# The model text deltas an agent drops with ``stream_model_deltas=False``. ``ToolProgressDelta`` is
+# The model text deltas an agent drops when ``stream_model_deltas`` resolves to ``False``. ``ToolProgressDelta`` is
 # a tool event, not model output, so it streams either way.
 _MODEL_DELTA_EVENTS = (ReplyDelta, ThoughtSummaryDelta, TextAnnotationDelta)
 
@@ -1994,7 +1994,7 @@ class AgentWorkflowRunner:
         auto_approval_criteria_default: AutoApprovalCriteria | None = None,
         auto_mode_evaluator: AutoModeEvaluator | None = None,
         close_after_idle_default: timedelta | None = None,
-        stream_model_deltas: bool = True,
+        stream_model_deltas_default: bool = True,
     ) -> None:
         """Construct the runner inside the agent's ``@agent.init``::
 
@@ -2026,13 +2026,14 @@ class AgentWorkflowRunner:
         message stops it. ``None`` or ``timedelta(0)`` never closes on idle. A caller's
         ``AgentConfig.close_after_idle`` overrides it, so a caller can also switch it off.
 
-        ``stream_model_deltas=False`` stops model activities from publishing ``reply_delta``,
-        ``thought_summary`` and ``text_annotation`` events. Each batch of deltas is a Signal, so in
+        ``stream_model_deltas_default=False`` stops model activities from publishing
+        ``reply_delta``, ``thought_summary`` and ``text_annotation`` events. Each batch of deltas is a Signal, so in
         a long session they can be most of the workflow History; without them a session runs many
         more turns before it reaches History limits. Clients still get the reply from
         ``message_handler_end.output`` when the handler returns, and every other event is
         unchanged, but there is no live typing, no thought summaries, no citations, and no model
-        text written between tool calls.
+        text written between tool calls. A caller's ``AgentConfig.stream_model_deltas`` overrides
+        it either way.
 
         The accepted messages are NOT configured here — they are
         discovered from the agent's ``@agent.accepts`` handler methods, which also declare
@@ -2092,7 +2093,11 @@ class AgentWorkflowRunner:
         _assert_async_auto_mode_evaluator(auto_mode_evaluator)
         _assert_auto_mode_has_an_evaluator(approval_policy, auto_mode_evaluator)
         self._auto_mode_evaluator = auto_mode_evaluator
-        self._stream_model_deltas = stream_model_deltas
+        self._stream_model_deltas: bool = (
+            config.stream_model_deltas
+            if config.stream_model_deltas is not None
+            else stream_model_deltas_default
+        )
         self._status = _WorkflowStatus(
             agent_id=self._agent_id,
             approval_policy=approval_policy,

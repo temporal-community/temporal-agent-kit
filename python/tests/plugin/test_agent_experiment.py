@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from itertools import product
 
 import pytest
@@ -191,6 +192,34 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     await Replayer(
         workflows=[AgentExperiment], data_converter=client.data_converter
     ).replay_workflow(history)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [({}, False), ({"stream_model_deltas": True}, True)],
+    ids=["off_by_default", "turned_on"],
+)
+async def test_trial_agents_stream_model_deltas_only_when_the_experiment_asks(
+    experiment_env, overrides, expected
+):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(**overrides),
+        id=f"stream-model-deltas-{expected}",
+        task_queue="experiments",
+    )
+    await handle.result()
+
+    history = await handle.fetch_history()
+    (agent_config,) = [
+        json.loads(attrs.input.payloads[0].data)
+        for event in history.events
+        if event.HasField("start_child_workflow_execution_initiated_event_attributes")
+        and (attrs := event.start_child_workflow_execution_initiated_event_attributes).workflow_type.name
+        == "ExperimentTestAgent"
+    ]
+    assert agent_config["stream_model_deltas"] is expected
 
 
 async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):

@@ -31,7 +31,7 @@ export interface TurnEventPublisher extends AsyncDisposable {
   flush(): Promise<void>;
 }
 
-// The model text deltas an agent drops with `streamModelDeltas: false`. tool_progress_delta is a
+// The model text deltas an agent drops when stream_model_deltas resolves to false. tool_progress_delta is a
 // tool event, not model output, so it streams either way.
 const MODEL_DELTA_TYPES: ReadonlySet<AgentStreamItem["type"]> = new Set([
   "reply_delta",

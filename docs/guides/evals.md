@@ -55,10 +55,9 @@ Their names must be unique among the Activities on that worker. To host several 
 one worker, pass their combined evaluator lists to the plugin. The plugin registers a
 shared evaluator once.
 
-After the agent finishes a turn, pass an `AgentTurn` with its Workflow ID, Run ID, and
-the turn number returned when the agent accepted the message. Run the suite with a
-Kit-configured client on the task queue where you registered it. A turn with one model
-call prints `1`.
+After the agent finishes a turn, use its Workflow ID and Run ID, plus the turn number
+returned when the agent accepted the message. Run the suite with a Kit-configured client
+on the task queue where you registered it. A turn with one model call prints `1`.
 Try an ordinary greeting, then a request that uses a tool, and compare the counts.
 
 ```python
@@ -139,12 +138,13 @@ for suite in (ShortAnswerEvals, SupportAnswerEvals):
     print(check.result.value, check.threshold.value, check.outcome.value)
 ```
 
-`AtMost` includes its operator and threshold in the returned check result.
-`Equals` compares the evaluator's JSON value with a reference. It ignores object key
-order and preserves array order. You can use either rule as `passes` in a suite check.
-A custom `passes` callable receives the typed evaluator value and returns a boolean.
-Treat that value as read-only. The callable runs as Workflow code and must be
-synchronous and deterministic.
+`AtMost` includes its operator and threshold in the returned check result. A custom
+`passes` callable receives the typed evaluator value and returns a boolean. Treat
+that value as read-only. The callable runs as Workflow code and must be synchronous
+and deterministic.
+
+Use `Equals` as a suite check's `passes` rule to compare the evaluator's value with
+an expected value. It supports primitives, lists, and objects with string keys.
 
 ### Check reply relevance in context
 
@@ -274,10 +274,8 @@ returns an invalid result, or cannot load, the Kit records `error_kind="executio
 and includes the exception type in the reason. Activity failures follow the Activity's
 retry policy before becoming results. The runner still returns the other evaluators' results.
 
-An execution error is final for that eval run. After deploying a fix, start a standalone
-suite again for the same `AgentTurn` while the source stream still retains it. To
-retry with a task's expectations, rerun the experiment with that task and its rules.
-This starts a fresh agent execution.
+An execution error is final for that eval run. After deploying a fix, start the suite
+again for the same `AgentTurn` while the source stream still retains it.
 
 Checks apply their rule only to completed evaluator results. If a rule raises, the
 check records the exception and preserves the evaluator's result. Skipped and errored

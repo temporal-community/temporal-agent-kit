@@ -1,0 +1,79 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+load("//bazel:binary.bzl", "agent_kit_module_binary")
+
+agent_kit_module_binary(
+    name = "run",
+    srcs = ["run.py"],
+    data = ["//bazel/temporal:cli"],
+    env = {"TEMPORAL_CLI_PATH": "$(rootpath //bazel/temporal:cli)"},
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":docker_tools",
+        ":evaluators",
+        ":workflow",
+        ":workspaces",
+        "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "evaluators",
+    srcs = ["evaluators.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":docker_tools",
+        ":workspaces",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "workflow",
+    srcs = ["workflow.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":docker_tools",
+        ":workspaces",
+        "//python/temporal_agent_kit:__init__",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "@pypi//claude_agent_sdk",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "docker_tools",
+    srcs = ["docker_tools.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:agent_workflow",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "workspaces",
+    srcs = ["workspaces.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":docker_tools",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)

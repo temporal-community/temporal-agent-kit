@@ -108,7 +108,12 @@ describe("a Gemini Interactions tool loop", () => {
         },
         { type: "turn_started" },
         { type: "message_handler_start" },
-        { type: "model_interaction_started", model_interaction_id: first, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: first,
+          model: MODEL,
+          parent_tool_id: null,
+        },
         { type: "reply_delta", model_interaction_id: first, text: "Let me " },
         { type: "reply_delta", model_interaction_id: first, text: "check." },
         {
@@ -137,7 +142,12 @@ describe("a Gemini Interactions tool loop", () => {
           tool_name: "get_weather",
           tool_output: "sunny in Paris",
         },
-        { type: "model_interaction_started", model_interaction_id: second, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: second,
+          model: MODEL,
+          parent_tool_id: null,
+        },
         { type: "reply_delta", model_interaction_id: second, text: "It is sunny " },
         { type: "reply_delta", model_interaction_id: second, text: "in Paris." },
         {

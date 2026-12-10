@@ -478,6 +478,10 @@ export interface ModelInteractionStarted {
    * The model the call was issued against (the requested id), when the producer knows it — None otherwise.
    */
   model: string | null;
+  /**
+   * The `tool_id` of the running tool that started this model call, or None for a model call made outside any tool. Set for you when the event is published: producers leave it None.
+   */
+  parent_tool_id: string | null;
 }
 /**
  * A model interaction to cancel.

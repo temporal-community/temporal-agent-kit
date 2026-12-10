@@ -21,7 +21,7 @@ from temporal_agent_kit.agent_protocol.events import (
 Handler = Literal["run_reject", "run_enqueue", "run_accept"]
 """The scripted agent's handlers, one per ``MidTurn`` mode."""
 
-ToolName = Literal["add", "lookup", "echo", "noop", "fail", "gated", "ask_client"]
+ToolName = Literal["add", "lookup", "echo", "noop", "fail", "gated", "ask_client", "call_model"]
 
 INTEGRATION_EVENT_TYPES = frozenset(
     {
@@ -44,26 +44,56 @@ class ToolCall(_Step):
     id: str
     name: ToolName
     args: dict[str, JsonValue] = {}
+    model_calls: list[ModelCall] = []
+
+    def events(self) -> list[AgentStreamItem]:
+        return [event for call in self.model_calls for event in call.events(parent_tool_id=self.id)]
 
 
-class ModelStep(_Step):
+class ModelCall(_Step):
     """One model interaction streaming ``reply`` and requesting ``tool_calls``, which then run."""
 
-    step: Literal["model"] = "model"
     id: str
     model: str = "scripted"
     reply: list[str] = []
     tool_calls: list[ToolCall] = []
     usage: TokenUsage | None = None
 
+    def interaction_events(self, parent_tool_id: str | None) -> list[AgentStreamItem]:
+        return [
+            ModelInteractionStarted(
+                model_interaction_id=self.id, model=self.model, parent_tool_id=parent_tool_id
+            ),
+            *(ReplyDelta(model_interaction_id=self.id, text=chunk) for chunk in self.reply),
+            *(
+                ToolRequested(
+                    model_interaction_id=self.id,
+                    tool_id=tc.id,
+                    tool_name=tc.name,
+                    tool_input=tc.args,
+                )
+                for tc in self.tool_calls
+            ),
+            ModelInteractionEnded(model_interaction_id=self.id, model=self.model, usage=self.usage),
+        ]
 
-class StandaloneToolCallStep(_Step):
+    def events(self, parent_tool_id: str | None) -> list[AgentStreamItem]:
+        return [
+            *self.interaction_events(parent_tool_id),
+            *(event for tc in self.tool_calls for event in tc.events()),
+        ]
+
+
+class ModelStep(ModelCall):
+    """One top-level model interaction step."""
+
+    step: Literal["model"] = "model"
+
+
+class StandaloneToolCallStep(ToolCall):
     """One standalone tool call the agent's code makes, outside any model interaction."""
 
     step: Literal["standalone_tool_call"] = "standalone_tool_call"
-    id: str
-    name: ToolName
-    args: dict[str, JsonValue] = {}
 
 
 class StateSetStep(_Step):
@@ -130,6 +160,10 @@ class Script(BaseModel):
     steps: list[Step]
 
 
+ToolCall.model_rebuild()
+ModelCall.model_rebuild()
+ModelStep.model_rebuild()
+StandaloneToolCallStep.model_rebuild()
 SubagentSendStep.model_rebuild()
 
 
@@ -145,24 +179,9 @@ def integration_events(script: Script) -> list[AgentStreamItem]:
     for step in script.steps:
         match step:
             case ModelStep():
-                events.append(ModelInteractionStarted(model_interaction_id=step.id, model=step.model))
-                events.extend(
-                    ReplyDelta(model_interaction_id=step.id, text=chunk) for chunk in step.reply
-                )
-                events.extend(
-                    ToolRequested(
-                        model_interaction_id=step.id,
-                        tool_id=call.id,
-                        tool_name=call.name,
-                        tool_input=call.args,
-                    )
-                    for call in step.tool_calls
-                )
-                events.append(
-                    ModelInteractionEnded(
-                        model_interaction_id=step.id, model=step.model, usage=step.usage
-                    )
-                )
+                events.extend(step.events(parent_tool_id=None))
+            case StandaloneToolCallStep():
+                events.extend(step.events())
             case RaiseStep():
                 break
             case _:

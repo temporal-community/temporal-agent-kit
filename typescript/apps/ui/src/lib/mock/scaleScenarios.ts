@@ -46,7 +46,7 @@ function longTranscript(turns: number, tail = 400): AgentSseFrame[] {
     out.push(frame("message_accepted", { type: "message_accepted", ...m(), handler, payload: { text: firstMessages[n % firstMessages.length] }, disposition: "opened" }));
     out.push(frame("turn_started", { type: "turn_started", ...m() }));
     out.push(frame("message_handler_start", { type: "message_handler_start", ...m() }));
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
     if (n % 50 === 0) {
       const tool = { tool_id: `tool-scale-${n}`, tool_name: "write_session_note", tool_input: { title: `Note ${n}` } };
       out.push(frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...m(), ...tool }));
@@ -101,7 +101,7 @@ function denseTurns(rounds: number): AgentSseFrame[] {
   const small = (n: number) => {
     out.push(frame("message_accepted", { type: "message_accepted", ...m(n), handler: "ask", payload: { text: firstMessages[n % firstMessages.length] }, disposition: "opened" }));
     out.push(frame("turn_started", { type: "turn_started", ...m(n) }));
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(n), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(n), model: "gpt-5.4-mini" }));
     out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(n, 2), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600), cancelled: false }));
     out.push(frame("turn_end", { type: "turn_end", ...m(n) }));
   };
@@ -109,7 +109,7 @@ function denseTurns(rounds: number): AgentSseFrame[] {
   out.push(frame("message_accepted", { type: "message_accepted", ...m(2), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }));
   out.push(frame("turn_started", { type: "turn_started", ...m(2) }));
   for (let r = 0; r < rounds; r += 1) {
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(2, 0.02), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(2, 0.02), model: "gpt-5.4-mini" }));
     out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(2, 0.3), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300), cancelled: false }));
     const ids = [0, 1, 2].map((k) => ({ tool_id: `dense-${r}-${k}`, tool_name: toolNames[(r + k) % toolNames.length] }));
     for (const tool of ids) out.push(frame("tool_start", { type: "tool_start", ...m(2, 0.01), ...tool, tool_input: {} }));
@@ -364,7 +364,7 @@ function replyScenario(stage: string): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(1, -40), handler: "ask", payload: { text: firstMessages[0] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(1, -40) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(1, -40), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(1, -40), model: "gpt-5.4-mini" }),
     frame("tool_start", { type: "tool_start", ...at(1, -39), tool_id: "t-0", tool_name: "search_docs", tool_input: { q: "local activity" } }),
     frame("tool_end", { type: "tool_end", ...at(1, -38), tool_id: "t-0", tool_name: "search_docs", tool_output: "3 hits" }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(1, -36), text: prose(1) }),
@@ -373,7 +373,7 @@ function replyScenario(stage: string): MockScenario {
     frame("turn_end", { type: "turn_end", ...at(1, -35.8) }),
     frame("message_accepted", { type: "message_accepted", ...at(2, 0), handler: "ask", payload: { text: firstMessages[1] }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(2, 0) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 0.2), model: "gpt-5.4-mini" })
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(2, 0.2), model: "gpt-5.4-mini" })
   ];
   const tools = stage === "tools50" ? 50 : stage === "thinking" ? 0 : 3;
   for (let i = 0; i < tools; i += 1) {
@@ -397,7 +397,7 @@ function replyScenario(stage: string): MockScenario {
     frames.push(frame("callback_requested", { type: "callback_requested", ...at(2, 2), ...tool, output_schema: { type: "string" } }));
   }
   if (["replying", "settled", "tools50"].includes(stage)) {
-    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 11), model: "gpt-5.4-mini" }));
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(2, 11), model: "gpt-5.4-mini" }));
     frames.push(frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(2, 12), text: prose(2).slice(0, 180) }));
   }
   if (stage === "settled" || stage === "tools50") {
@@ -439,7 +439,7 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
 
   const first = script("s-1", "board = read_trip_board()\nprint(board)");
   frames.push(
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 0.1), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(2, 0.1), model }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(2, 4.4), ...first }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 4.7), model, usage: usage(2100, 600, 0, 64), cancelled: false })
   );
@@ -454,7 +454,7 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
 
   const second = script("s-2", 'trip = open_trip({"description": "Paris, May"})\nflights = search_flights({"origin": "SFO", "destination": "CDG"})\nhotels = search_hotels({"city": "Paris", "nights": 4})');
   frames.push(
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 5.5), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(2, 5.5), model }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(2, 12.9), ...second }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 13.0), model, usage: usage(3100, 590, 0, 62), cancelled: false })
   );
@@ -486,7 +486,7 @@ function traceScenario(stage: "travel" | "failed"): MockScenario {
   gate(hotels, 15.3, "deny");
   frames.push(
     frame("tool_error", { type: "tool_error", ...at(2, 15.8), ...second, message: "Script raised FlightSearchTimeout" }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(2, 16), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(2, 16), model }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...at(2, 17), text: "Flight search timed out and the hotel booking was denied, so nothing is booked yet." }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(2, 17.2), model, usage: usage(3300, 120, 0, 0), cancelled: false }),
     frame("message_handler_end", { type: "message_handler_end", ...at(2, 17.2), output: { text: "Flight search timed out and the hotel booking was denied, so nothing is booked yet." } }),
@@ -748,7 +748,7 @@ function sessionsWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...m(0), handler: "ask", payload: { text: token }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...m(0.1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.2), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(0.2), model }),
     frame("tool_start", { type: "tool_start", ...m(1.4), ...tool, tool_input: { customer: "نور الهدى عبد الرحمن", 顧客: "王秀英", who: "👩🏽‍💻🧑‍🤝‍🧑 Priya", note: "<script>alert(1)</script> **bold**", token } }),
     frame("tool_error", { type: "tool_error", ...m(3_725), ...tool, message: `UpstreamTimeout ${token}` }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(3_726), model, usage: usage(9_876_543_210, 1_234_567_890, 456_789_012, 8_765_432_109), cancelled: false }),
@@ -910,7 +910,7 @@ function steeringScenario(): MockScenario {
     frame("message_accepted", { type: "message_accepted", ...ask(1), handler: "ask", payload: { text: "Find me flights from SFO to Paris in May" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...ask(1) }),
     frame("message_handler_start", { type: "message_handler_start", ...ask(1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...ask(1.2), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...ask(1.2), model }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...ask(2.4), model, usage: usage(1600, 80, 0, 0, 60), cancelled: false }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...ask(2.4), ...search }),
     frame("tool_start", { type: "tool_start", ...ask(2.5), ...search }),
@@ -920,7 +920,7 @@ function steeringScenario(): MockScenario {
     frame("message_handler_end", { type: "message_handler_end", ...steer("msg-steer-1", 3), output: { text: "Noted, passing that on." } }),
     frame("tool_end", { type: "tool_end", ...ask(4), ...search, tool_output: "3 nonstop flights, 11 with one stop" }),
     frame("steering_claimed", { type: "steering_claimed", ...ask(4), steering_ids: ["steering-1"], tool_id: search.tool_id }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...ask(4.1), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...ask(4.1), model }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...ask(5), text: reply }),
     frame("message_accepted", { type: "message_accepted", ...steer("msg-steer-2", 5.2), handler: "steer", payload: { text: "Window seat, please" }, disposition: "joined" }),
     frame("message_handler_start", { type: "message_handler_start", ...steer("msg-steer-2", 5.2) }),
@@ -1229,7 +1229,7 @@ function tokenScenario(unknown: boolean): MockScenario {
             : counts;
       const silent = unknown && c === 0 && (n === 3 || n === 5);
       const called = silent ? "relay-without-usage" : model;
-      frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.2), model: called }));
+      frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(0.2), model: called }));
       frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(big ? 6 : c === 2 ? 0 : 1.5), model: called, usage: silent ? null : spent, cancelled: false }));
     }
     if (n % 25 === 0 || (unknown && n === 4)) {
@@ -1270,7 +1270,7 @@ function usageScenario(variant: string): MockScenario | undefined {
     const k = n % shape.models.length;
     const model = shape.models[k]!;
     const f = shape.scale(k);
-    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(0.5), model }));
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(0.5), model }));
     frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(2 + (n % 3)), model, usage: usage(Math.round((300 + ((n * 37) % 500)) * f), Math.round(60 * f), 0, 0), cancelled: false }));
     if (shape.waits && n === 0) {
       const ask = { tool_id: "t-ask", tool_name: "ask_user", tool_input: { question: "Ship it?" } };
@@ -1353,7 +1353,7 @@ function timelineWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(0), handler: "ask", payload: { text: "Book flights for 10 people from Las Vegas to New York" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(0) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(0.1), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(0.1), model }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(8.1), model, usage: usage(2100, 600, 0, 64), cancelled: false }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...at(8.2), ...host }),
     frame("auto_approval_evaluation_started", { type: "auto_approval_evaluation_started", ...at(8.2), tool_id: host.tool_id, tool_name: host.tool_name, evaluation_id: "eval-host", evaluator: "jev_evaluator" }),
@@ -1413,7 +1413,7 @@ function timelineGap(): MockScenario {
   const script = { tool_id: "s-1", tool_name: "monty_run_script", tool_input: {} };
   const late = { tool_id: "s-2", tool_name: "monty_run_script", tool_input: {} };
   const call = (start: number, seconds: number): AgentSseFrame[] => [
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(start), model }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(start), model }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(start + seconds), model, usage: usage(1800, 400, 0, 32), cancelled: false })
   ];
   const tool = (t: typeof script, start: number, seconds: number): AgentSseFrame[] => [
@@ -1501,7 +1501,7 @@ function logsWorst(): MockScenario {
   const frames: AgentSseFrame[] = [
     frame("message_accepted", { type: "message_accepted", ...at(1), handler: "ask", payload: { text: "👩🏽‍💻 Priya: 王秀英 asked نور الهدى عبد الرحمن <script>alert(1)</script> **bold** # heading" }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...at(1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(1), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(1), model: "gpt-5.4-mini" }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1, 2), model: "gpt-5.4-mini", usage: usage(2100, 600, 0, 64), cancelled: false }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(1), ...host }),
     frame("tool_start", { type: "tool_start", ...at(1), ...host }),
@@ -1557,7 +1557,7 @@ function logsWorst(): MockScenario {
     );
     for (let r = 0; r < 8; r += 1) {
       frames.push(
-        frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(n), model: "gpt-5.4-mini" }),
+        frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(n), model: "gpt-5.4-mini" }),
         frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(n, 1.2), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300), cancelled: false }),
         ...call(n, tool(`lw-${n}-${r}`, toolNames[r % toolNames.length]!), "{}")
       );
@@ -1609,7 +1609,7 @@ function subagentScenario(data: string): MockScenario {
     const out = [
       frame("message_accepted", { type: "message_accepted", ...at(), handler: "research", payload: { text: `Look into ${key}` }, disposition: "opened" }),
       frame("turn_started", { type: "turn_started", ...at() }),
-      frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini" })
+      frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini" })
     ];
     if (fate === "running") return out;
     out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini", usage: usage(900, 60, 0, 300), cancelled: false }));
@@ -1679,7 +1679,7 @@ function subagentScenario(data: string): MockScenario {
   frames.push(
     frame("message_accepted", { type: "message_accepted", ...parent(), handler: "ask", payload: { text: "Fan this out to the research team." }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...parent() }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...parent(), model: "gpt-5.4-mini" })
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...parent(), model: "gpt-5.4-mini" })
   );
   for (const spec of specs) dispatch(spec, rootId);
   /* Paced tail: the parent keeps streaming for a few seconds, then the late child's stream reads. */
@@ -1705,7 +1705,7 @@ function run100k(settled = false): MockScenario {
     for (let r = 0; r < count; r += 1) {
       const model = models[(turn + r) % models.length]!;
       frames.push(
-        frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(), model }),
+        frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(), model }),
         frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...at(1 + (r % 4)), model, usage: usage(1200 + r * 10, 180, r % 3 ? 0 : 90, 400), cancelled: false })
       );
       for (const k of [0, 1]) {
@@ -1890,7 +1890,7 @@ function foldsBreakScenario(variant: string): MockScenario {
   ];
   const models = (model: string, size: number, opts: { usage?: [number, number] | null; end?: boolean } = {}) => {
     const ids = Array.from({ length: size }, () => `call-${(n += 1).toString(16).padStart(4, "0")}-9f8e7d6c-5b4a-4c3d-8e2f`);
-    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: id, ...at(0.01), model }));
+    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: id, ...at(0.01), model }));
     if (opts.end === false) return ids;
     for (const id of ids) {
       const [input, output] = opts.usage === null ? [0, 0] : (opts.usage ?? [1800, 60]);
@@ -1973,7 +1973,7 @@ function mixedModelsScenario(): MockScenario {
   ];
   const batch = (model: string, size: number, reported = true) => {
     const ids = Array.from({ length: size }, () => `mix-${(n += 1)}`);
-    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: id, ...at(0.02), model }));
+    for (const id of ids) frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: id, ...at(0.02), model }));
     for (const id of ids) {
       frames.push(
         frame("model_interaction_ended", {
@@ -2033,7 +2033,7 @@ function pipelineScenario(): MockScenario {
   codeTool("repos", "list_public_repositories", { org: "temporalio" }, [{ name: "temporalio/temporal" }, { name: "temporalio/sdk-python" }]);
 
   const started = (n: number) =>
-    frames.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: `pipe-${n}`, ...at(0.05), model: "jev-latest" }));
+    frames.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: `pipe-${n}`, ...at(0.05), model: "jev-latest" }));
   const ended = (n: number) =>
     frames.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: `pipe-${n}`, ...at(0.4), model: "jev-latest", usage: usage(3600 + (n % 7) * 20, 55, 0, 0), cancelled: false }));
   /* Two at a time: call n+2 starts when call n finishes, so no moment has every call idle. */
@@ -2089,11 +2089,11 @@ function ringStatesScenario(): MockScenario {
     frame("turn_started", { type: "turn_started", ...at(2) }),
     /* The plan call asks for the gated tools below; it ends before the parallel calls start, so
        they stay top-level rows instead of nesting under a parallel call. */
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-plan", ...at(2), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-plan", ...at(2), model: "gpt-5.4-mini" }),
     frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mi-plan", ...at(2, 0.4), model: "gpt-5.4-mini", usage: usage(900, 120, 0, 0), cancelled: false }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-waits", ...at(2), model: "gpt-5.4-mini" }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-thinks", ...at(2), model: "claude-sonnet-4-6" }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-done", ...at(2), model: "gemini-3.8-flash" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-waits", ...at(2), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-thinks", ...at(2), model: "claude-sonnet-4-6" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-done", ...at(2), model: "gemini-3.8-flash" }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mi-waits", ...at(2), tool_id: "ring-search", tool_name: longTool, tool_input: { from: "SFO", to: "HND" } }),
     frame("tool_start", { type: "tool_start", ...at(2), tool_id: "ring-search", tool_name: longTool, tool_input: { from: "SFO", to: "HND" } }),
     frame("thought_summary", { type: "thought_summary", model_interaction_id: "mi-thinks", ...at(2), delta: { delta: "Weighing Shibuya against Shinjuku for the Yamanote line…" } }),
@@ -2262,7 +2262,7 @@ function parallelModelsScenario(): MockScenario {
       for (const mod of spec.models) {
         frames.push(
           frame("model_interaction_started", {
-              type: "model_interaction_started", model_interaction_id: mod.id,
+              type: "model_interaction_started", parent_tool_id: null, model_interaction_id: mod.id,
               ...ownMeta(0.1),
               model: mod.model
             })
@@ -2389,9 +2389,9 @@ function parallelModelsScenario(): MockScenario {
       tool_name: "load_traveler_prefs",
       tool_output: { cabin: "economy", max_stops: 1, neighborhood: "Shibuya" }
     }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-flights", ...m(0.5), model: "gpt-5.4-mini" }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-hotels", ...m(0.5), model: "gpt-5.4-mini" }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mi-weather", ...m(0.5), model: "claude-sonnet-4-6" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-flights", ...m(0.5), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-hotels", ...m(0.5), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mi-weather", ...m(0.5), model: "claude-sonnet-4-6" }),
     frame("thought_summary", {
         type: "thought_summary", model_interaction_id: "mi-flights",
         ...m(0.5),

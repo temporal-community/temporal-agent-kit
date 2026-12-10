@@ -7,7 +7,16 @@ import { z } from "zod";
 export const HANDLERS = ["run_reject", "run_enqueue", "run_accept"] as const;
 export type Handler = (typeof HANDLERS)[number];
 
-export const TOOL_NAMES = ["add", "lookup", "echo", "noop", "fail", "gated", "ask_client"] as const;
+export const TOOL_NAMES = [
+  "add",
+  "lookup",
+  "echo",
+  "noop",
+  "fail",
+  "gated",
+  "ask_client",
+  "call_model",
+] as const;
 
 const count = z.number().int().nullable().default(null);
 const TokenUsage = z.object({
@@ -24,24 +33,30 @@ const ToolCall = z.strictObject({
   id: z.string(),
   name: z.enum(TOOL_NAMES),
   args: z.record(z.string(), z.json()).default({}),
+  get model_calls(): z.ZodDefault<z.ZodArray<typeof ModelCall>> {
+    return z.array(ModelCall).default([]);
+  },
 });
 
 /** One model interaction streaming `reply` and requesting `tool_calls`, which then run. */
-const ModelStep = z.strictObject({
-  step: z.literal("model"),
+export const ModelCall = z.strictObject({
   id: z.string(),
   model: z.string().default("scripted"),
   reply: z.array(z.string()).default([]),
-  tool_calls: z.array(ToolCall).default([]),
+  get tool_calls(): z.ZodDefault<z.ZodArray<typeof ToolCall>> {
+    return z.array(ToolCall).default([]);
+  },
   usage: TokenUsage.nullable().default(null),
+});
+export type ModelCall = z.output<typeof ModelCall>;
+
+const ModelStep = ModelCall.extend({
+  step: z.literal("model"),
 });
 
 /** One standalone tool call the agent's code makes, outside any model interaction. */
-const StandaloneToolCallStep = z.strictObject({
+const StandaloneToolCallStep = ToolCall.extend({
   step: z.literal("standalone_tool_call"),
-  id: z.string(),
-  name: z.enum(TOOL_NAMES),
-  args: z.record(z.string(), z.json()).default({}),
 });
 
 const StateSetStep = z.strictObject({

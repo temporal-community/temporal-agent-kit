@@ -60,8 +60,8 @@ const WORKFLOWS = fileURLToPath(new URL("./workflows.js", import.meta.url));
 const lookupServer = (): MCPServer => ({
   name: PROBE_MCP_SERVER,
   cacheToolsList: false,
-  async connect() {},
-  async close() {},
+  async connect() { },
+  async close() { },
   async listTools() {
     return [
       {
@@ -85,7 +85,7 @@ const lookupServer = (): MCPServer => ({
     Object.defineProperty(content, "isError", { value: true, enumerable: false });
     return content;
   },
-  async invalidateToolsCache() {},
+  async invalidateToolsCache() { },
 });
 
 type Activities = Record<string, (...args: never[]) => Promise<unknown>>;
@@ -471,7 +471,7 @@ describe("an Agents SDK turn on a dev server", () => {
         ...TURN_CLOSE,
       ]);
       const toolIds = events.flatMap((e) =>
-        "tool_id" in e.event ? [(e.event as { tool_id: string }).tool_id] : [],
+        e.event.type.startsWith("tool_") ? [(e.event as { tool_id: string }).tool_id] : [],
       );
       assert.deepStrictEqual(new Set(toolIds), new Set([WEATHER_CALL_ID]));
     },
@@ -505,7 +505,7 @@ describe("an Agents SDK turn on a dev server", () => {
       { type: "tool_end", tool_id: MCP_CALL_ID, tool_name: "lookup", tool_output: "found cats" },
     ]);
     const toolIds = events.flatMap((e) =>
-      "tool_id" in e.event ? [(e.event as { tool_id: string }).tool_id] : [],
+      e.event.type.startsWith("tool_") ? [(e.event as { tool_id: string }).tool_id] : [],
     );
     assert.deepStrictEqual(new Set(toolIds), new Set([MCP_CALL_ID]));
     assert.equal(events.at(-2)?.event.type, "message_handler_end");

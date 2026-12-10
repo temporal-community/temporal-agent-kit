@@ -9,6 +9,7 @@ import {
   type AgentStreamItem,
   type TurnStreamContext,
   validate,
+  withLineage,
 } from "@temporalio/agent-kit/agent-protocol";
 
 /** Each flush is one signal into the workflow: UI snappiness traded against history volume. */
@@ -45,7 +46,7 @@ export function publisherFromActivity(
         turn_number: context.turn_number,
         message_id: context.message_id,
         timestamp: Date.now() / 1000,
-        event,
+        event: withLineage(event, context),
       });
     },
     flush: () => client.flush(),

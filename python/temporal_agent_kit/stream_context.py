@@ -32,6 +32,15 @@ class TurnStreamContext(BaseModel):
         "threads it without knowing it exists. ``None`` when the work belongs to no single "
         "message.",
     )
+    tool_id: str | None = Field(
+        default=None,
+        description="The id of the running tool this activity was started from — stamped onto "
+        "every ``model_interaction_started`` the activity publishes, so a model call made from "
+        "inside a tool is attributable to that tool, not merely to the turn. Resolved "
+        "workflow-side from the ambient running tool when the carrier is built "
+        "(``AgentWorkflowRunner.current_stream_context``), so an activity threads it without "
+        "knowing it exists. ``None`` when the work runs outside any tool.",
+    )
     agent_id: str = Field(
         description="The short id of the agent that owns this turn — stamped onto every event the "
         "activity publishes (``AgentEvent.agent_id``). Threaded here because an activity can't "

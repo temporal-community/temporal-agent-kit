@@ -1,5 +1,5 @@
 {
-  "description": "The agent's code fetches data with a standalone tool call, outside any model interaction, then hands the result to the model to analyze; the standalone call publishes no tool_requested.",
+  "description": "The agent's code runs a standalone tool call, outside any outer model interaction, which itself issues a model call linked to that tool's tool_id; the standalone call publishes no tool_requested.",
   "actions": [
     {
       "action": "send",
@@ -8,18 +8,17 @@
         "steps": [
           {
             "step": "standalone_tool_call",
-            "id": "call-lookup",
-            "name": "lookup",
-            "args": {
-              "key": "orders"
-            }
-          },
-          {
-            "step": "model",
-            "id": "model-call-1",
-            "reply": [
-              "The orders entry exists ",
-              "and has 2 tags: a and b."
+            "id": "call-model",
+            "name": "call_model",
+            "args": {},
+            "model_calls": [
+              {
+                "id": "model-call-1",
+                "reply": [
+                  "A model call ",
+                  "made from inside a tool."
+                ]
+              }
             ]
           }
         ]

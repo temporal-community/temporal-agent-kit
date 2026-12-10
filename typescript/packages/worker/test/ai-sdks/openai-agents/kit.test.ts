@@ -31,6 +31,7 @@ const context = (turn_id: string): TurnStreamContext => ({
   turn_id,
   turn_number: 1,
   message_id: null,
+  tool_id: null,
   agent_id: "agent-abc",
 });
 
@@ -92,7 +93,12 @@ describe("OpenAIStreamObserver", () => {
       );
       const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
       assert.deepStrictEqual(out.events, [
-        { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: mi,
+          model: "gpt-5.1",
+          parent_tool_id: null,
+        },
         { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
         { type: "reply_delta", model_interaction_id: mi, text: "lo" },
         {
@@ -163,7 +169,12 @@ describe("OpenAIStreamObserver", () => {
     await observer.start();
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "gpt-5.1",
+        parent_tool_id: null,
+      },
     ]);
     observer.onEvent(textDelta("hi"));
     await observer.finish();
@@ -178,7 +189,12 @@ describe("OpenAIStreamObserver", () => {
     );
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: null },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: null,
+        parent_tool_id: null,
+      },
       { type: "model_interaction_ended", model_interaction_id: mi, model: null, usage: null, cancelled: false },
     ]);
   });
@@ -198,7 +214,12 @@ describe("OpenAIStreamObserver", () => {
     );
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "gpt-5.1",
+        parent_tool_id: null,
+      },
       { type: "reply_delta", model_interaction_id: mi, text: "partial" },
       { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage: null, cancelled: false },
     ]);

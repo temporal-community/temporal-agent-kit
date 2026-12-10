@@ -541,7 +541,12 @@ const EVENTS: AgentStreamItem[] = [
     tool_input: { city: "boston" },
   },
   { type: "tool_end", tool_id: "call_1", tool_name: "get_weather", tool_output: "72F sunny" },
-  { type: "model_interaction_started", model_interaction_id: "mi-1", model: "gpt-5.1" },
+  {
+    type: "model_interaction_started",
+    model_interaction_id: "mi-1",
+    model: "gpt-5.1",
+    parent_tool_id: null,
+  },
   {
     type: "model_interaction_ended",
     model_interaction_id: "mi-1",

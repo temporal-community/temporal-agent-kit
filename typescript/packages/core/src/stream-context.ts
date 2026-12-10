@@ -2,11 +2,22 @@
 // workflow, e.g. an activity (Python's stream_context.py).
 
 import { z } from "zod";
+import type { AgentStreamItem } from "./agent-protocol/events.ts";
 
 export const TurnStreamContextSchema = z.object({
   turn_id: z.string(),
   turn_number: z.number().int(),
   message_id: z.string().nullable().default(null),
+  tool_id: z.string().nullable().default(null),
   agent_id: z.string(),
 });
 export type TurnStreamContext = z.output<typeof TurnStreamContextSchema>;
+
+export function withLineage(
+  event: AgentStreamItem,
+  context: TurnStreamContext,
+): AgentStreamItem {
+  if (event.type !== "model_interaction_started" || event.parent_tool_id !== null) return event;
+
+  return { ...event, parent_tool_id: context.tool_id };
+}

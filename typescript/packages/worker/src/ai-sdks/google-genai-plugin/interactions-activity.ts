@@ -122,6 +122,7 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
       type: "model_interaction_started",
       model_interaction_id: this.#modelInteractionId,
       model: this.#model,
+      parent_tool_id: null,
     });
   }
 

@@ -214,6 +214,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(1, 3),
     model: "gemini-3.5-flash"
@@ -298,6 +299,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(1, 13),
     model: "gemini-3.5-flash"
@@ -382,6 +384,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(3, 40),
     model: "gemini-3.5-flash"
@@ -494,6 +497,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(3, 50),
     model: "gemini-3.5-flash"
@@ -576,6 +580,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(5, 76),
     model: "gemini-3.5-flash"
@@ -678,6 +683,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(5, 97),
     model: "gemini-3.5-flash"
@@ -779,6 +785,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(7, 133),
     model: "gemini-3.1-flash-lite"
@@ -911,6 +918,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(7, 140),
     model: "gemini-3.1-flash-lite"
@@ -956,6 +964,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(8, 161),
     model: "gemini-3.1-flash-lite"
@@ -1000,6 +1009,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(8, 170),
     model: "gemini-3.1-flash-lite"
@@ -1045,6 +1055,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(9, 189),
     model: "gemini-3.1-flash-lite"
@@ -1081,6 +1092,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(9, 195),
     model: "gemini-3.1-flash-lite"
@@ -1142,6 +1154,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(10, 217),
     model: "gemini-3.1-flash-lite"
@@ -1221,6 +1234,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(11, 241),
     model: "gemini-3.1-flash-lite"
@@ -1232,6 +1246,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(11, 246),
     model: "gemini-3.1-flash-lite"
@@ -1281,6 +1296,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(12, 269),
     model: "gemini-3.1-flash-lite"
@@ -1374,6 +1390,7 @@ const frames: AgentSseFrame[] = [
   }),
   frame("model_interaction_started", {
     type: "model_interaction_started",
+    parent_tool_id: null,
     model_interaction_id: "mock",
     ...meta(13, 301),
     model: "gemini-3.1-flash-lite"

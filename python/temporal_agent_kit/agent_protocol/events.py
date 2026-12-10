@@ -595,6 +595,12 @@ class ModelInteractionStarted(
         description="The model the call was issued against (the requested id), when the "
         "producer knows it — None otherwise.",
     )
+    parent_tool_id: str | None = Field(
+        default=None,
+        description="The ``tool_id`` of the running tool that started this model call, or None "
+        "for a model call made outside any tool. Set for you when the event is published: "
+        "producers leave it None.",
+    )
 
 
 class ModelInteractionEnded(

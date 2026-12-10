@@ -73,6 +73,7 @@ import {
   type ToolApprovalDecision,
   type ToolApprovalResult,
   type TurnStreamContext,
+  withLineage,
 } from "./agent-protocol/index.ts";
 import { StateRef, type StateEvent } from "./state/index.ts";
 import { ClaimedSteering, type SteeringMessage } from "./steering.ts";
@@ -133,6 +134,7 @@ export interface ToolCall {
   readonly runner: AgentWorkflowRunner;
   readonly toolId: string;
   readonly injections: Readonly<Record<string, unknown>>;
+  readonly running: boolean;
 }
 
 export const messageIdStore = new AsyncLocalStorage<string>();
@@ -144,6 +146,13 @@ export function currentToolCall(what: string): ToolCall {
   if (call === undefined)
     throw new Error(`${what} must be invoked via runner.runTool(...) within an active turn`);
   return call;
+}
+
+function runningToolId(): string | null {
+  const call = toolCallStore.getStore();
+  if (call === undefined || !call.running) return null;
+
+  return call.toolId;
 }
 
 export const AMBIENT = Symbol("ambient message id");
@@ -254,6 +263,7 @@ export class AgentWorkflowRunner {
       turn_id: this.#currentTurnId,
       turn_number: this.#currentTurn,
       message_id: messageIdStore.getStore() ?? null,
+      tool_id: runningToolId(),
       agent_id: this.agentId,
     };
   }
@@ -338,7 +348,7 @@ export class AgentWorkflowRunner {
   publish(event: AgentStreamItem): void {
     const ctx = this.currentStreamContext;
     if (ctx === null) throw new Error("publish() called with no active turn");
-    this.pub(ctx.turn_id, ctx.turn_number, event);
+    this.pub(ctx.turn_id, ctx.turn_number, withLineage(event, ctx));
   }
 
   /**
@@ -401,7 +411,7 @@ export class AgentWorkflowRunner {
     input: unknown,
     { injections = {} }: { injections?: Record<string, unknown> } = {},
   ): Promise<unknown> {
-    return toolCallStore.run({ runner: this, toolId: callId, injections }, () =>
+    return toolCallStore.run({ runner: this, toolId: callId, injections, running: false }, () =>
       tool.invoke(input),
     );
   }

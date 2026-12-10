@@ -80,6 +80,7 @@ from temporal_agent_kit.agent_protocol import (
     AgentStateSnapshot,
     AgentStatus,
     AgentStreamItem,
+    ModelInteractionStarted,
     AutoApprovalVerdict,
     AutoApprovalDecision,
     CallbackRequested,
@@ -404,10 +405,49 @@ _CURRENT_RUNNER: contextvars.ContextVar[AgentWorkflowRunner | None] = contextvar
     "agent_workflow_runner", default=None
 )
 
-# The id of the tool call currently being executed. Per-invocation (so the same tool
-# requested several times in one turn each gets its own id).
-_CURRENT_TOOL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "agent_tool_id", default=None
+class ToolState(StrEnum):
+    REQUESTED = "requested"
+    RUNNING = "running"
+    ENDED = "ended"
+    ERRORED = "errored"
+    CANCELLED = "cancelled"
+
+
+class CurrentTool:
+    def __init__(self, id: str, runner: AgentWorkflowRunner) -> None:
+        self.id = id
+        self.state = ToolState.REQUESTED
+        self._runner = runner
+
+    @property
+    def is_running(self) -> bool:
+        return self.state is ToolState.RUNNING
+
+    def start(self, tool_name: str, tool_input: dict[str, Any]) -> None:
+        self.state = ToolState.RUNNING
+        self._runner.publish(
+            ToolStartEvent(tool_id=self.id, tool_name=tool_name, tool_input=tool_input)
+        )
+
+    def end(self, tool_name: str, tool_output: JsonValue) -> None:
+        self.state = ToolState.ENDED
+        self._runner.publish(
+            ToolEndEvent(tool_id=self.id, tool_name=tool_name, tool_output=tool_output)
+        )
+
+    def error(self, tool_name: str, message: str) -> None:
+        self.state = ToolState.ERRORED
+        self._runner.publish(ToolErrorEvent(tool_id=self.id, tool_name=tool_name, message=message))
+
+    def cancel(self, tool_name: str) -> None:
+        self.state = ToolState.CANCELLED
+        self._runner.publish(ToolCancelled(tool_id=self.id, tool_name=tool_name, cancelled=True))
+
+
+# The tool call currently being executed. Per-invocation (so the same tool requested several
+# times in one turn each gets its own).
+_CURRENT_TOOL: contextvars.ContextVar[CurrentTool | None] = contextvars.ContextVar(
+    "agent_tool", default=None
 )
 
 # The id of the inbound message whose dispatch is running in THIS asyncio task — the ambient
@@ -463,17 +503,17 @@ def _current_tool_id() -> str:
     """Return the tool id of the in-flight tool call, or raise if there is none.
 
     Private harness helper backing :meth:`AgentToolContext.for_current_tool_id` — it
-    reads the ambient ``_CURRENT_TOOL_ID`` that ``run_tool`` sets for the duration of
+    reads the ambient ``_CURRENT_TOOL`` that ``run_tool`` sets for the duration of
     one tool invocation. Raises if called outside a ``run_tool`` invocation (i.e. when
     no tool call is currently being dispatched).
     """
-    tool_id = _CURRENT_TOOL_ID.get()
-    if tool_id is None:
+    tool = _CURRENT_TOOL.get()
+    if tool is None:
         raise RuntimeError(
             "no current tool id — _current_tool_id() must be called within a "
             "run_tool(...) invocation"
         )
-    return tool_id
+    return tool.id
 
 
 def _current_runner() -> AgentWorkflowRunner:
@@ -490,6 +530,21 @@ def _current_runner() -> AgentWorkflowRunner:
             "no current runner — _current_runner() must be called within a run_tool(...) invocation"
         )
     return runner
+
+
+def _current_running_tool_id() -> str | None:
+    tool = _CURRENT_TOOL.get()
+    if tool is None or not tool.is_running:
+        return None
+
+    return tool.id
+
+
+def _with_lineage(event: AgentStreamItem, context: TurnStreamContext) -> AgentStreamItem:
+    if not isinstance(event, ModelInteractionStarted) or event.parent_tool_id is not None:
+        return event
+
+    return event.model_copy(update={"parent_tool_id": context.tool_id})
 
 
 async def _apply_approval_policy(
@@ -1344,7 +1399,7 @@ class TurnEventPublisher:
         """
         self._events.publish(
             AgentEvent(
-                event=event,
+                event=_with_lineage(event, self._context),
                 agent_id=self._context.agent_id,
                 turn_id=self._context.turn_id,
                 turn_number=self._context.turn_number,
@@ -3069,7 +3124,9 @@ class AgentWorkflowRunner:
         ctx = self._status.current_stream_context
         if ctx is None:
             return None
-        return ctx.model_copy(update={"message_id": _CURRENT_MESSAGE_ID.get()})
+        return ctx.model_copy(
+            update={"message_id": _CURRENT_MESSAGE_ID.get(), "tool_id": _current_running_tool_id()}
+        )
 
     def _handle_close(self) -> None:
         self._close(CloseReason.REQUESTED)
@@ -3566,7 +3623,7 @@ class AgentWorkflowRunner:
         ctx = self.current_stream_context
         if ctx is None:
             raise RuntimeError("publish() called with no active turn")
-        self._pub(ctx.turn_id, ctx.turn_number, event)
+        self._pub(ctx.turn_id, ctx.turn_number, _with_lineage(event, ctx))
 
     # -- Activity-side publishing helper -----------------------------------
 
@@ -3670,7 +3727,7 @@ class AgentWorkflowRunner:
         Synchronous on purpose: with no ``await`` between reading and clearing the queue, two
         concurrent claimants on the workflow's event loop can never take the same message.
         """
-        if _CURRENT_TOOL_ID.get() is not None or not self._steering:
+        if _CURRENT_TOOL.get() is not None or not self._steering:
             return None
         claimed = ClaimedSteering(messages=tuple(self._steering))
         self._steering.clear()
@@ -3695,7 +3752,7 @@ class AgentWorkflowRunner:
         tool may be requested several times in one turn, each with its own id — which
         is why the id arrives here, per-invocation, rather than being baked into the
         tool when it is declared to the model. ``run_tool`` parks it in the ambient
-        ``_CURRENT_TOOL_ID`` for the duration of the call, scoped to this asyncio
+        ``_CURRENT_TOOL`` for the duration of the call, scoped to this asyncio
         Task's context (so concurrent calls, even of the same tool, never collide).
 
         ``injections`` supplies values for the tool's *injected* parameters (declared
@@ -3720,7 +3777,7 @@ class AgentWorkflowRunner:
         ``tool_start`` means "now executing."
         """
         runner_token = _CURRENT_RUNNER.set(self)
-        tool_id_token = _CURRENT_TOOL_ID.set(call_id)
+        tool_token = _CURRENT_TOOL.set(CurrentTool(call_id, self))
         injections_token = _CURRENT_TOOL_INJECTIONS.set(injections)
         closing = False
         try:
@@ -3735,7 +3792,7 @@ class AgentWorkflowRunner:
         finally:
             if not closing:
                 _CURRENT_TOOL_INJECTIONS.reset(injections_token)
-                _CURRENT_TOOL_ID.reset(tool_id_token)
+                _CURRENT_TOOL.reset(tool_token)
                 _CURRENT_RUNNER.reset(runner_token)
 
     # -- Internal -----------------------------------------------------------
@@ -4055,26 +4112,14 @@ def activity_tool_defn(
                     **config,
                 )
             except BaseException as e:
-                runner = _CURRENT_RUNNER.get()
-                if runner is None:
+                tool = _CURRENT_TOOL.get()
+                if tool is None:
                     raise
 
                 if is_cancelled_exception(e):
-                    runner._pub(
-                        tool_ctx.stream_context.turn_id,
-                        tool_ctx.stream_context.turn_number,
-                        ToolCancelled(tool_id=tool_ctx.tool_id, tool_name=tool_name, cancelled=True),
-                        message_id=tool_ctx.stream_context.message_id,
-                    )
+                    tool.cancel(tool_name)
                 elif isinstance(e, ActivityError):
-                    runner._pub(
-                        tool_ctx.stream_context.turn_id,
-                        tool_ctx.stream_context.turn_number,
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_exception_text(e)
-                        ),
-                        message_id=tool_ctx.stream_context.message_id,
-                    )
+                    tool.error(tool_name, _exception_text(e))
 
                 raise
 
@@ -4180,8 +4225,8 @@ def tool_defn(
                 raise RuntimeError(f"workflow tool {tool_name!r} was invoked outside a workflow")
             runner = _CURRENT_RUNNER.get()
             ctx = runner.current_stream_context if runner is not None else None
-            tool_id = _CURRENT_TOOL_ID.get()
-            if runner is None or ctx is None or tool_id is None:
+            tool = _CURRENT_TOOL.get()
+            if runner is None or ctx is None or tool is None:
                 raise RuntimeError(
                     f"workflow tool {tool_name!r} must be invoked via run_tool within "
                     f"an active turn"
@@ -4204,34 +4249,19 @@ def tool_defn(
                 auto_approval_criteria=auto_approval_criteria,
             )
 
-            runner._pub(
-                ctx.turn_id,
-                ctx.turn_number,
-                ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=model_input),
-            )
+            tool.start(tool_name, model_input)
             try:
                 result = await user_fn(*args, **inject_kwargs, **kwargs)
                 tool_output = _tool_output_json(tool_name, result)
             except BaseException as e:
                 if is_cancelled_exception(e):
-                    runner._pub(
-                        ctx.turn_id,
-                        ctx.turn_number,
-                        ToolCancelled(tool_id=tool_id, tool_name=tool_name, cancelled=True),
-                    )
+                    tool.cancel(tool_name)
                 elif isinstance(e, Exception):
-                    runner._pub(
-                        ctx.turn_id,
-                        ctx.turn_number,
-                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
-                    )
+                    tool.error(tool_name, str(e))
 
                 raise
-            runner._pub(
-                ctx.turn_id,
-                ctx.turn_number,
-                ToolEndEvent(tool_id=tool_id, tool_name=tool_name, tool_output=tool_output),
-            )
+
+            tool.end(tool_name, tool_output)
             return result
 
         _apply_model_facing_views(wrapper, user_fn, sig, tool_name)

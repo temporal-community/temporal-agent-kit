@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import uuid
 from datetime import timedelta
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import httpx2
 import pytest
+from pydantic_ai import Agent
+from pydantic_ai.durable_exec.temporal import AgentPlugin, PydanticAIPlugin
 from typesafe_sdk import AsyncTypeSafeClient, Choice, RetryPolicy, Score
 from temporalio import workflow
 from temporalio.client import Client
@@ -17,6 +20,46 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.typesafe import TypeSafePlugin
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
+from temporalio.contrib.workflow_streams import WorkflowStream
+
+from temporal_agent_kit import AgentWorkflowRunner, agent
+from temporal_agent_kit.agent import (
+    AutoApprovalContext,
+    AutoApprovalCriteria,
+    AutoApprovalCriteriaSet,
+    AutoApprovalDecision,
+    AutoApprovalVerdict,
+)
+from temporal_agent_kit.agent_client import AgentClient
+from temporal_agent_kit.agent_protocol import (
+    AgentConfig,
+    AgentEvent,
+    TextMessage,
+    TextReply,
+    ToolApprovalPolicy,
+)
+from temporal_agent_kit.agent_protocol.events import (
+    AgentStreamItem,
+    AutoApprovalEvaluationEnded,
+    AutoApprovalEvaluationStarted,
+    MessageHandlerEnd,
+    MessageHandlerStart,
+    ModelInteractionEnded,
+    ModelInteractionStarted,
+    ReplyDelta,
+    ToolApprovalRequested,
+    ToolApprovalResolved,
+    ToolEndEvent,
+    ToolRequested,
+    ToolStartEvent,
+    TurnEnded,
+    TurnStarted,
+)
+from temporal_agent_kit.ai_sdks.pydantic_ai import (
+    KitDeps,
+    TemporalAgentKitDurability,
+    build_kit_toolset,
+)
 from temporal_agent_kit.ai_sdks.typesafe import KitTypeSafe
 from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -174,3 +217,215 @@ async def test_typed_example_uses_real_harness_and_sandbox():
                             break
                 assert events.index("model_interaction_started") < events.index("model_interaction_ended")
                 await handle.cancel()
+
+
+SCOPE = {"scope": Choice(criteria={"low": "small fix", "high": "feature"})}
+
+
+@agent.tool_defn()
+async def classify(text: str) -> str:
+    """Classify the scope of an issue."""
+    runner = workflow.instance().runner
+    result = await KitTypeSafe(runner=runner).system_one(text, SCOPE)
+    return result.response.answers["scope"].choice
+
+
+@agent.tool_defn()
+async def noop() -> str:
+    """Do nothing."""
+    return "done"
+
+
+async def _typesafe_evaluator(ctx: AutoApprovalContext) -> AutoApprovalDecision:
+    await KitTypeSafe(runner=workflow.instance().runner).system_one(ctx.tool_name, SCOPE)
+    return AutoApprovalDecision(AutoApprovalVerdict.APPROVE, reason="approved")
+
+
+_TOOL_AGENT = Agent(
+    "test",
+    name="typesafe-tool-agent",
+    deps_type=KitDeps,
+    toolsets=[build_kit_toolset([classify], id="classify-tools")],
+    capabilities=[TemporalAgentKitDurability()],
+)
+
+
+@agent.defn
+class ToolCallsTypeSafeAgent:
+    @agent.init
+    def __init__(self, config: AgentConfig) -> None:
+        self.runner = AgentWorkflowRunner(
+            config,
+            stream=WorkflowStream(),
+            approval_policy_default=ToolApprovalPolicy.dangerously_skip_all(),
+        )
+
+    @agent.accepts()
+    async def go(self, message: TextMessage) -> TextReply:
+        """Run the classify tool via a Pydantic AI agent."""
+        result = await _TOOL_AGENT.run(message.text, deps=KitDeps(runner=self.runner))
+        return TextReply(text=str(result.output))
+
+
+@agent.defn
+class TypeSafeEvaluatorAgent:
+    @agent.init
+    def __init__(self, config: AgentConfig) -> None:
+        self.runner = AgentWorkflowRunner(
+            config,
+            stream=WorkflowStream(),
+            approval_policy_default=ToolApprovalPolicy.auto_mode(),
+            auto_approval_criteria_default=AutoApprovalCriteria(
+                sets={"all": AutoApprovalCriteriaSet(effect="Does nothing.")}, default="all"
+            ),
+            auto_mode_evaluator=_typesafe_evaluator,
+        )
+
+    @agent.accepts()
+    async def go(self, message: TextMessage) -> TextReply:
+        """Run the noop tool, approved by a TypeSafe evaluator."""
+        return TextReply(text=await self.runner.run_tool("call-noop", noop))
+
+
+@asynccontextmanager
+async def _scope_provider():
+    def transport(request):
+        body = response()
+        body["answers"].pop("size")
+        return httpx2.Response(200, json=body, request=request)
+
+    async with client_for(transport) as provider:
+        yield provider
+
+
+async def _collect_events(stream) -> list[AgentStreamItem]:
+    events: list[AgentStreamItem] = []
+    async with asyncio.timeout(10):
+        async for item in stream:
+            if isinstance(item, AgentEvent):
+                events.append(item.event)
+
+    return events
+
+
+async def test_model_call_in_a_tool_names_the_tool():
+    async with _scope_provider() as provider:
+        async with await WorkflowEnvironment.start_local() as env:
+            client = Client(
+                env.client.service_client,
+                plugins=[
+                    TypeSafePlugin(provider),
+                    PydanticAIPlugin(),
+                    AgentKitPlugin(large_payload_offload=None),
+                ],
+            )
+            queue = str(uuid.uuid4())
+            async with Worker(
+                client,
+                task_queue=queue,
+                workflows=[ToolCallsTypeSafeAgent],
+                plugins=[AgentPlugin(_TOOL_AGENT)],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ):
+                handle = await client.start_workflow(
+                    ToolCallsTypeSafeAgent.run, AgentConfig(), id=queue, task_queue=queue
+                )
+                agent_client = AgentClient(client, handle.id)
+                stream = await agent_client.send_message(
+                    "go", {"text": "Fix typo"}, on_item=lambda item, _: item
+                )
+                events = await _collect_events(stream)
+                await handle.cancel()
+
+    tool_id = next(e.tool_id for e in events if isinstance(e, ToolRequested))
+    outer, nested, final = (
+        e.model_interaction_id for e in events if isinstance(e, ModelInteractionStarted)
+    )
+    assert [e for e in events if not isinstance(e, ReplyDelta)] == [
+        TurnStarted(),
+        MessageHandlerStart(),
+        ModelInteractionStarted(model_interaction_id=outer, model="test", parent_tool_id=None),
+        ToolRequested(
+            model_interaction_id=outer,
+            tool_id=tool_id,
+            tool_name="classify",
+            tool_input={"text": "a"},
+        ),
+        ModelInteractionEnded.model_construct(
+            model_interaction_id=outer, model="test", usage=ANY, cancelled=False
+        ),
+        ToolStartEvent(tool_id=tool_id, tool_name="classify", tool_input={"text": "a"}),
+        ModelInteractionStarted(model_interaction_id=nested, model=None, parent_tool_id=tool_id),
+        ModelInteractionEnded.model_construct(
+            model_interaction_id=nested, model=None, usage=ANY, cancelled=False
+        ),
+        ToolEndEvent(tool_id=tool_id, tool_name="classify", tool_output="low"),
+        ModelInteractionStarted(model_interaction_id=final, model="test", parent_tool_id=None),
+        ModelInteractionEnded.model_construct(
+            model_interaction_id=final, model="test", usage=ANY, cancelled=False
+        ),
+        MessageHandlerEnd(output={"text": '{"classify":"low"}'}),
+        TurnEnded(),
+    ]
+
+
+async def test_model_call_in_an_approval_evaluator_names_no_tool():
+    async with _scope_provider() as provider:
+        async with await WorkflowEnvironment.start_local() as env:
+            client = Client(
+                env.client.service_client,
+                plugins=[TypeSafePlugin(provider), AgentKitPlugin(large_payload_offload=None)],
+            )
+            queue = str(uuid.uuid4())
+            async with Worker(
+                client,
+                task_queue=queue,
+                workflows=[TypeSafeEvaluatorAgent],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ):
+                handle = await client.start_workflow(
+                    TypeSafeEvaluatorAgent.run, AgentConfig(), id=queue, task_queue=queue
+                )
+                agent_client = AgentClient(client, handle.id)
+                stream = await agent_client.send_message(
+                    "go", {"text": "Fix typo"}, on_item=lambda item, _: item
+                )
+                events = await _collect_events(stream)
+                await handle.cancel()
+
+    (interaction,) = (
+        e.model_interaction_id for e in events if isinstance(e, ModelInteractionStarted)
+    )
+    assert events == [
+        TurnStarted(),
+        MessageHandlerStart(),
+        ToolApprovalRequested(tool_id="call-noop", tool_name="noop", tool_input={}),
+        AutoApprovalEvaluationStarted.model_construct(
+            tool_id="call-noop",
+            tool_name="noop",
+            evaluation_id=ANY,
+            evaluator=ANY,
+        ),
+        ModelInteractionStarted(model_interaction_id=interaction, model=None, parent_tool_id=None),
+        ModelInteractionEnded.model_construct(
+            model_interaction_id=interaction, model=None, usage=ANY, cancelled=False
+        ),
+        AutoApprovalEvaluationEnded.model_construct(
+            tool_id="call-noop",
+            tool_name="noop",
+            evaluation_id=ANY,
+            evaluator=ANY,
+            verdict=AutoApprovalVerdict.APPROVE,
+            reason="approved",
+            details={},
+            cancelled=False,
+            applied=True,
+        ),
+        ToolApprovalResolved(
+            tool_id="call-noop", tool_name="noop", approved=True, reason="approved", remember=False
+        ),
+        ToolStartEvent(tool_id="call-noop", tool_name="noop", tool_input={}),
+        ToolEndEvent(tool_id="call-noop", tool_name="noop", tool_output="done"),
+        MessageHandlerEnd(output={"text": "done"}),
+        TurnEnded(),
+    ]

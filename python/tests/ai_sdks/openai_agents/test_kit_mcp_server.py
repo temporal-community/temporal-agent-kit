@@ -28,7 +28,7 @@ from temporal_agent_kit.agent_protocol import (
 from temporal_agent_kit.agent_workflow import (
     AgentWorkflowRunner,
     ToolApprovalDenied,
-    _CURRENT_TOOL_ID,
+    _CURRENT_TOOL,
 )
 
 CALL_ID = "call_abc123"
@@ -162,7 +162,7 @@ def gate_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
                 "tool_input": tool_input,
                 "inherently_safe": inherently_safe,
                 "auto_approval_criteria": auto_approval_criteria,
-                "ambient_tool_id": _CURRENT_TOOL_ID.get(),
+                "ambient_tool_id": _CURRENT_TOOL.get().id,
             }
         )
 

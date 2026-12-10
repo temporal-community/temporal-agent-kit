@@ -5,7 +5,7 @@
 {"agent_id": "agent-1", "event": {"ops": [{"op": "add", "path": "/values/a", "value": "1"}], "state_id": "entries", "type": "state_patch", "version": 1}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"ops": [{"op": "add", "path": "/values/b", "value": "2"}], "state_id": "entries", "type": "state_patch", "version": 2}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"ops": [{"op": "remove", "path": "/values/a"}], "state_id": "entries", "type": "state_patch", "version": 3}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "parent_tool_id": null, "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "Done.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "Done."}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}

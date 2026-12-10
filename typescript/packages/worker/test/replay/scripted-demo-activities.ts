@@ -70,7 +70,12 @@ export const scriptedDemoActivities = {
     const step = decide(prompt, round, results);
     await using pub = publisherFromActivity(streamContext);
     const model_interaction_id = randomUUID();
-    pub.publish({ type: "model_interaction_started", model_interaction_id, model: "scripted-1" });
+    pub.publish({
+      type: "model_interaction_started",
+      model_interaction_id,
+      model: "scripted-1",
+      parent_tool_id: null,
+    });
     for (const word of step.text.split(/(\s+)/)) {
       if (!word) continue;
       pub.publish({ type: "reply_delta", model_interaction_id, text: word });

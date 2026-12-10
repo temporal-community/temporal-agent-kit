@@ -468,6 +468,7 @@ turn_end: {}
 
 model_interaction_started: {
   model: string | null
+  parent_tool_id: string | null
 }
 
 model_interaction_ended: {

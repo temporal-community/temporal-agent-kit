@@ -27,6 +27,7 @@ const CONTEXT: TurnStreamContext = {
   turn_id: "t-1",
   turn_number: 1,
   message_id: null,
+  tool_id: null,
   agent_id: "agent-abc",
 };
 
@@ -81,7 +82,12 @@ describe("StrandsStreamObserver", () => {
 
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "claude",
+        parent_tool_id: null,
+      },
       { type: "thought_summary", model_interaction_id: mi, delta: { text: "Thinking" } },
       { type: "thought_summary", model_interaction_id: mi, delta: { signature: "sig" } },
       { type: "reply_delta", model_interaction_id: mi, text: "Hello" },
@@ -164,7 +170,12 @@ describe("StrandsStreamObserver", () => {
     );
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "claude",
+        parent_tool_id: null,
+      },
       { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
       { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null, cancelled: false },
     ]);

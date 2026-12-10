@@ -6,7 +6,7 @@
 #     INSIDE its activity, carrying the call id run_tool parked for it;
 #   * a WORKFLOW tool (@agent.tool_defn) publishes the same lifecycle in-process;
 #   * each invocation's events carry the per-call tool_id (the same tool run twice
-#     gets two distinct ids), proving the ambient _CURRENT_TOOL_ID is per-call.
+#     gets two distinct ids), proving the ambient _CURRENT_TOOL is per-call.
 #
 # Run with: uv run pytest harness/test_agent_tool.py -v
 

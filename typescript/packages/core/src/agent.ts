@@ -35,6 +35,7 @@ import {
 import {
   AgentWorkflowRunner,
   currentToolCall,
+  toolCallStore,
   type HandlerDecl,
   type HandlerImpl,
 } from "./agent-workflow.ts";
@@ -224,7 +225,9 @@ function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
       let result: unknown;
       let toolOutput: JsonValue;
       try {
-        result = await body(input, values, toolId, runner);
+        result = await toolCallStore.run({ runner, toolId, injections, running: true }, () =>
+          body(input, values, toolId, runner),
+        );
         toolOutput = toolOutputJson(options.name, result);
       } catch (e) {
         if (isCancellation(e))

@@ -93,7 +93,12 @@ describe("the interactions activity's stream translation", () => {
 
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "gemini-test",
+        parent_tool_id: null,
+      },
       {
         type: "thought_summary",
         model_interaction_id: mi,
@@ -154,7 +159,12 @@ describe("the interactions activity's stream translation", () => {
     );
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "gemini-test",
+        parent_tool_id: null,
+      },
       { type: "reply_delta", model_interaction_id: mi, text: "Hi" },
       {
         type: "model_interaction_ended",

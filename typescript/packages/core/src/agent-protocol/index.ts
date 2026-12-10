@@ -5,4 +5,8 @@ export * from "./events.ts";
 export * from "./agent-interface.ts";
 export * from "./subagent-interface.ts";
 export * from "./schema.ts";
-export { TurnStreamContextSchema, type TurnStreamContext } from "../stream-context.ts";
+export {
+  TurnStreamContextSchema,
+  type TurnStreamContext,
+  withLineage,
+} from "../stream-context.ts";

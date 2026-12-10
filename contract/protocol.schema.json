@@ -993,12 +993,26 @@
           "default": null,
           "description": "The model the call was issued against (the requested id), when the producer knows it — None otherwise.",
           "title": "Model"
+        },
+        "parent_tool_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The ``tool_id`` of the running tool that started this model call, or None for a model call made outside any tool. Set for you when the event is published: producers leave it None.",
+          "title": "Parent Tool Id"
         }
       },
       "required": [
         "type",
         "model_interaction_id",
-        "model"
+        "model",
+        "parent_tool_id"
       ],
       "title": "ModelInteractionStarted",
       "type": "object"

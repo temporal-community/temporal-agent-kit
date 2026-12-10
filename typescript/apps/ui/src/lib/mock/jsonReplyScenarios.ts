@@ -48,7 +48,7 @@ function turn(n: number, ask: string, replies: Reply[], handler = "clean"): Agen
     out.push(frame("message_accepted", { type: "message_accepted", ...m(), handler, payload: { text: ask }, disposition: "opened" }));
     if (index === 0) out.push(frame("turn_started", { type: "turn_started", ...m() }));
     out.push(frame("message_handler_start", { type: "message_handler_start", ...m() }));
-    out.push(frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
+    out.push(frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini" }));
     const text = reply.stream ?? "";
     const size = reply.chunk ?? 48;
     for (let at = 0; at < text.length; at += size) {
@@ -157,6 +157,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     frame("turn_started", { type: "turn_started", ...meta(1, 0) }),
     frame("model_interaction_started", {
       type: "model_interaction_started",
+      parent_tool_id: null,
       model_interaction_id: "mock",
       ...meta(1, 1),
       model: "gpt-5.4-mini"
@@ -269,7 +270,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
   function usageTurn(n: number): AgentSseFrame[] {
     const m = (d = 0.5) => ({ ...meta(n, (clock += d)), message_id: `msg-${n}-0` });
     const call = (model: string, spent: TokenUsage | null, took = 2, started = true) => [
-      ...(started ? [frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model })] : []),
+      ...(started ? [frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...m(), model })] : []),
       frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(took), model, usage: spent, cancelled: false })
     ];
     return [
@@ -391,7 +392,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
       version: 0,
       value: { kind: "file_tree", mount: "/workspace", description: "Scratch space for **drafts**; `README.md` is kept.", directories: [], files: { "README.md": { content: "# Offsite\n\n- **Where:** Lisbon\n- *When:* May", size: 40 } } }
     }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...at(), model: "gpt-5.4-mini" }),
     frame("thought_summary", {
       type: "thought_summary",
       model_interaction_id: "mock",
@@ -429,7 +430,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     frame("message_accepted", { type: "message_accepted", ...longAt(1), handler: "ask", payload: { text: pastedScript }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...longAt(1) }),
     frame("message_handler_start", { type: "message_handler_start", ...longAt(1) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...longAt(1), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...longAt(1), model: "gpt-5.4-mini" }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
     frame("tool_start", { type: "tool_start", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
     frame("tool_end", { type: "tool_end", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_output: toolOutput }),
@@ -440,7 +441,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     frame("message_accepted", { type: "message_accepted", ...longAt(2), handler: "ask", payload: { text: "Keep streaming this reply." }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...longAt(2) }),
     frame("message_handler_start", { type: "message_handler_start", ...longAt(2) }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...longAt(2), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...longAt(2), model: "gpt-5.4-mini" }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...longAt(2), text: longMarkdown.slice(0, 8_000) })
   ]);
 
@@ -526,7 +527,7 @@ export function codeModeScenario(): MockScenario {
     frame("message_accepted", { type: "message_accepted", ...cm(), handler: "ask", payload: { text: "Run the batch." }, disposition: "opened" }),
     frame("turn_started", { type: "turn_started", ...cm() }),
     frame("message_handler_start", { type: "message_handler_start", ...cm() }),
-    frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...cm(), model: "gpt-5.4-mini" }),
+    frame("model_interaction_started", { type: "model_interaction_started", parent_tool_id: null, model_interaction_id: "mock", ...cm(), model: "gpt-5.4-mini" }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...cm(), tool_id: "cm-host", tool_name: "run_temporal_code", tool_input: { script: hostScript } }),
     frame("tool_start", { type: "tool_start", ...cm(), tool_id: "cm-host", tool_name: "run_temporal_code", tool_input: { script: hostScript } }),
     ...children

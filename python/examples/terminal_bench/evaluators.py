@@ -15,19 +15,12 @@ from temporalio.common import RetryPolicy
     ),
 )
 async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[float]:
-    error = next(
-        (
-            item.event.message
-            for item in evaluation.turn_events.source_events.all
-            if isinstance(item.event, MessageHandlerError)
-        ),
-        None,
-    )
+    errors = evaluation.turn_events.source_events.of_type(MessageHandlerError).errors
     local = workspaces.current_benchmark.get()
     workspace = local.workspaces.get(evaluation.turn_id)
     try:
-        if error is not None:
-            return EvaluatorResult(status="error", reasoning=error)
+        if errors:
+            return EvaluatorResult(status="error", reasoning=errors[0])
         if workspace is None:
             return EvaluatorResult(
                 status="error", reasoning="No local trial for this turn."

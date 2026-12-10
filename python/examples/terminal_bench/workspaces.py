@@ -32,7 +32,6 @@ TASKS = (
     "cargo-flight-dispatch",
     "coq-block-bound",
     "distributed-dedup",
-    "freight-dispatch-shift",
     "mp-checkpoint-consolidation",
     "ontology-kg-querying",
     "production-planning",
@@ -53,7 +52,6 @@ class Workspace:
     name: str
     config: dict
     container: str | None = None
-    compose: tuple[str, ...] = ()
 
 
 async def build_image(task: Path, folder: str, timeout: float) -> str:
@@ -66,50 +64,6 @@ async def start_workspace(workspace: Workspace) -> None:
     config = workspace.config["environment"]
     build_timeout = config["build_timeout_sec"]
     cpus, memory = str(config["cpus"]), f"{config['memory_mb']}m"
-    environment = workspace.task / "environment"
-    compose_file = environment / "docker-compose.yaml"
-    if compose_file.is_file():
-        override = workspace.logs / "compose.json"
-        override.write_text(
-            json.dumps(
-                {
-                    "services": {
-                        "main": {
-                            "entrypoint": ["/bin/sleep", "infinity"],
-                            "cpus": float(cpus),
-                            "mem_limit": memory,
-                            "security_opt": ["no-new-privileges:true"],
-                        }
-                    },
-                    "networks": {"default": {"internal": True}},
-                }
-            )
-        )
-        workspace.compose = (
-            "compose",
-            "--project-name",
-            workspace.name,
-            "--project-directory",
-            str(environment),
-            "-f",
-            str(compose_file),
-            "-f",
-            str(override),
-        )
-        await docker(
-            *workspace.compose,
-            "up",
-            "--detach",
-            "--build",
-            "--wait",
-            timeout=build_timeout,
-        )
-        _, container, _ = await docker(*workspace.compose, "ps", "--quiet", "main")
-        workspace.container = container.strip()
-        if not workspace.container:
-            raise RuntimeError("Docker Compose did not start the task container.")
-        return
-
     image = await build_image(workspace.task, "environment", build_timeout)
     workspace.container = workspace.name
     await docker(
@@ -133,9 +87,7 @@ async def start_workspace(workspace: Workspace) -> None:
 
 
 async def remove_workspace(workspace: Workspace) -> None:
-    if workspace.compose:
-        await docker(*workspace.compose, "down", "--volumes", check=False)
-    elif workspace.container:
+    if workspace.container:
         await docker("rm", "--force", workspace.container, check=False)
 
 

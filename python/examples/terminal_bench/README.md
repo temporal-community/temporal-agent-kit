@@ -1,8 +1,9 @@
 # Terminal-Bench agent experiment
 
-Compare Claude model variants on ten published Terminal-Bench 4.1 tasks. The
-[agent workflow](workflow.py) uses `AgentKitClaudeSDKClient` and an
-[Activity tool](docker_tools.py) to run commands in each task's Docker workspace.
+Compare Claude model variants on nine published Terminal-Bench 4.1 tasks. The
+[agent workflow](workflow.py) uses `AgentKitClaudeSDKClient` to run Claude Code on the
+worker host. An [Activity tool](docker_tools.py) runs the agent's commands in each
+trial's Docker workspace.
 Agent Kit records model interactions and tool calls on the turn. After the
 agent workflow closes, the [eval suite](evaluators.py) copies each task's
 declared artifacts to the same absolute paths in a fresh, offline verifier container.
@@ -15,10 +16,9 @@ git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal
 bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --plan
 ```
 
-For a live run, start Docker with the Compose plugin available. Set
-`ANTHROPIC_BASE_URL` to the base URL of the Anthropic-compatible endpoint and
-`ANTHROPIC_AUTH_TOKEN` to its bearer token. The runner starts its own local
-Temporal dev server and worker.
+For a live run, start Docker. Set `ANTHROPIC_BASE_URL` to the base URL of the
+Anthropic-compatible endpoint and `ANTHROPIC_AUTH_TOKEN` to its bearer token. The
+runner starts its own local Temporal dev server and worker.
 
 ```sh
 bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench

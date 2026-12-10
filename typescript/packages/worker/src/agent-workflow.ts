@@ -31,7 +31,18 @@ export interface TurnEventPublisher extends AsyncDisposable {
   flush(): Promise<void>;
 }
 
-/** Publish envelopes for `context`'s turn from inside an activity: `await using pub = ...`. */
+// The model text deltas an agent drops with `streamModelDeltas: false`. tool_progress_delta is a
+// tool event, not model output, so it streams either way.
+const MODEL_DELTA_TYPES: ReadonlySet<AgentStreamItem["type"]> = new Set([
+  "reply_delta",
+  "thought_summary",
+  "text_annotation",
+]);
+
+/**
+ * Publish envelopes for `context`'s turn from inside an activity: `await using pub = ...`. Drops
+ * model text deltas, before they reach the stream client, when the agent turned them off.
+ */
 export function publisherFromActivity(
   context: TurnStreamContext,
   { batchInterval = DEFAULT_PUBLISH_BATCH_INTERVAL }: { batchInterval?: Duration } = {},
@@ -40,6 +51,8 @@ export function publisherFromActivity(
   const topic = client.topic<AgentEvent>(TURN_EVENTS_TOPIC);
   return {
     publish(event) {
+      // `=== false`, not `!`: an activity may receive the context unparsed, without the field.
+      if (context.stream_model_deltas === false && MODEL_DELTA_TYPES.has(event.type)) return;
       topic.publish({
         agent_id: context.agent_id,
         turn_id: context.turn_id,

@@ -8,5 +8,8 @@ export const TurnStreamContextSchema = z.object({
   turn_number: z.number().int(),
   message_id: z.string().nullable().default(null),
   agent_id: z.string(),
+  // Whether the activity publishes model text deltas; the runner's streamModelDeltas option. True
+  // by default so a payload written before this field existed keeps streaming.
+  stream_model_deltas: z.boolean().default(true),
 });
 export type TurnStreamContext = z.output<typeof TurnStreamContextSchema>;

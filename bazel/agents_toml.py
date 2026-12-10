@@ -2,9 +2,9 @@
 
     agents_toml <spec.json> <out.toml>
 
-The spec lists each agent's registry fields and its schema document. Each entry's
-``workflow_type`` is the workflow its schema describes, and its ``schema`` is that document's
-file name, which the registry's update target writes beside agents.toml.
+The spec lists each agent's and eval suite's registry fields and its schema document. Each
+entry's ``workflow_type`` is the workflow its schema describes, and its ``schema`` is that
+document's file name, which the registry's update target writes beside agents.toml.
 """
 
 from __future__ import annotations
@@ -41,6 +41,18 @@ def main(spec_path: Path, out_path: Path) -> None:
             f"label = {_string(agent['label'])}",
             f"schema = {_string(agent['schema'])}",
             f"description = {_multiline(agent['description'])}",
+        ]
+    for suite in spec["eval_suites"]:
+        document = json.loads(Path(suite["schema_path"]).read_text())
+        lines += [
+            "",
+            "[[eval_suites]]",
+            f"key = {_string(suite['key'])}",
+            f"workflow_type = {_string(document['eval_suite'])}",
+            f"task_queue = {_string(suite['task_queue'])}",
+            f"label = {_string(suite['label'])}",
+            f"schema = {_string(suite['schema'])}",
+            f"description = {_multiline(suite['description'])}",
         ]
     out_path.write_text("\n".join(lines) + "\n")
 

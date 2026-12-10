@@ -75,3 +75,64 @@ def test_duplicate_keys_in_one_registry_are_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="The agent key 'hello' is given twice"):
         load_agent_registry(path)
+
+
+SUITE_ENTRY = """
+[[eval_suites]]
+key = "hello-evals"
+workflow_type = "HelloEvals"
+task_queue = "hello"
+label = "Hello evals"
+schema = "HelloEvals.schema.json"
+description = "Judges a hello."
+"""
+
+SUITE_SCHEMA = {
+    "eval_suite": "HelloEvals",
+    "source": "hello:HelloEvals",
+    "checks": ["replied"],
+    "observations": ["length"],
+}
+
+
+def test_a_registry_lists_eval_suites_with_their_evaluators_beside_agents(tmp_path: Path) -> None:
+    (tmp_path / "HelloEvals.schema.json").write_text(json.dumps(SUITE_SCHEMA))
+    text = ENTRY + SUITE_ENTRY
+
+    jsonschema.validate(tomllib.loads(text), REGISTRY_SCHEMA)
+    registry = load_agent_registry(_registry(tmp_path, text))
+    assert [agent.key for agent in registry.agents] == ["hello"]
+    (suite,) = registry.eval_suites
+    assert (suite.key, suite.workflow_type, suite.checks, suite.observations) == (
+        "hello-evals",
+        "HelloEvals",
+        ["replied"],
+        ["length"],
+    )
+
+
+def test_a_registry_of_only_eval_suites_is_valid(tmp_path: Path) -> None:
+    (tmp_path / "HelloEvals.schema.json").write_text(json.dumps(SUITE_SCHEMA))
+
+    jsonschema.validate(tomllib.loads(SUITE_ENTRY), REGISTRY_SCHEMA)
+    assert not load_agent_registry(_registry(tmp_path, SUITE_ENTRY)).agents
+
+
+def test_an_eval_suite_needs_its_schema(tmp_path: Path) -> None:
+    text = SUITE_ENTRY.replace('schema = "HelloEvals.schema.json"\n', "")
+    path = _registry(tmp_path, text)
+
+    with pytest.raises(ValueError, match=str(path)):
+        load_agent_registry(path)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(tomllib.loads(text), REGISTRY_SCHEMA)
+
+
+def test_an_eval_suite_cannot_share_an_agents_workflow_type(tmp_path: Path) -> None:
+    (tmp_path / "HelloEvals.schema.json").write_text(
+        json.dumps(SUITE_SCHEMA | {"eval_suite": "HelloAgent"})
+    )
+    text = ENTRY + SUITE_ENTRY.replace('workflow_type = "HelloEvals"', 'workflow_type = "HelloAgent"')
+
+    with pytest.raises(ValueError, match="already registered as the agent 'hello'"):
+        load_agent_registry(_registry(tmp_path, text))

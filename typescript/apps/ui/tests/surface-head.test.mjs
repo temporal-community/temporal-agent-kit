@@ -61,7 +61,7 @@ describe("the shared header row", () => {
   it("is the top bar's row too, with quiet icon buttons and no boxed chips", () => {
     assert.ok(bar, "the top bar takes .surface-head");
     assert.doesNotMatch(rule(minimap, ".minimap"), /\b(height|padding|border-bottom|background):/);
-    assert.match(lead, /<button\s+type="button"\s+class=\{\["head-button session-drawer-trigger"[^>]*aria-label="Sessions"[^>]*aria-pressed=[^>]*aria-expanded=[^>]*aria-controls="session-manager-drawer"/);
+    assert.match(lead, /<button\s+type="button"\s+class=\{\["head-button session-drawer-trigger"[^>]*aria-label=\{atEvals \? "Eval runs" : "Sessions"\}[^>]*aria-pressed=[^>]*aria-expanded=[^>]*aria-controls="session-manager-drawer"/);
     assert.match(launcher, /<button\s+type="button"\s+class="head-button session-new"\s+aria-label="New session"/);
     assert.match(launcher, /<a\s+class="head-button session-temporal"[^>]*aria-label="Open in Temporal Web UI"/);
     assert.match(launcher, /class="head-name session-anchor"[\s\S]*class="kicker head-kind session-name"/);

@@ -1,5 +1,5 @@
 load("@aspect_rules_py//py:defs.bzl", "py_library")
-load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry", "agent_kit_eval_suite")
 load("//bazel:binary.bzl", "agent_kit_module_binary")
 
 agent_kit_module_binary(
@@ -46,15 +46,29 @@ stream (reply_delta / tool_requested / tool_start / tool_end / model_interaction
     deps = [":workflow"],
 )
 
-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
-# `bazel run //python/examples/openai_hello:agents_update` rewrites them.
+agent_kit_eval_suite(
+    name = "OpenAIHelloEvals",
+    description = """
+Judges one turn of an OpenAI Hello session. Checks that the reply uses earlier context and
+stays within 40 words; observes failed tool calls, input tokens, and the request's type.""",
+    key = "openai-hello-evals",
+    label = "OpenAI Hello evals",
+    suite = "examples.openai_hello.evaluators:OpenAIHelloEvals",
+    task_queue = "openai-hello",
+    deps = [":evaluators"],
+)
+
+# agents.toml and its agents' and eval suites' schema documents. `bazel test` fails when one is
+# out of date; `bazel run //python/examples/openai_hello:agents_update` rewrites them.
 agent_kit_agent_registry(
     name = "agents",
     srcs = [
         "OpenAIHelloAgent.schema.json",
+        "OpenAIHelloEvals.schema.json",
         "agents.toml",
     ],
     agents = [":OpenAIHelloAgent"],
+    eval_suites = [":OpenAIHelloEvals"],
     visibility = ["//python/tests/web:__pkg__"],
 )
 

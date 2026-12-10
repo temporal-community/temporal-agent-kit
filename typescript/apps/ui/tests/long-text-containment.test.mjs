@@ -55,12 +55,13 @@ describe("long text stays inside its container", () => {
   });
 
   it("shrinks a dropdown to its box whatever its longest option, the chevron kept in view", () => {
-    /* A native select is as wide as its longest option: a 2,000-char enum value, or a 300-char
-       agent name in the drawer's filter, would push the box and its chevron past the pane. */
+    /* A 2,000-char enum value, or a 300-char agent name in the drawer's filter, must not push the
+       box and its chevron past the pane, nor a list option past the list. */
     const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
     assert.match(rule(css, ".field,\n.form-control"), /min-width: 0;/);
-    assert.match(rule(css, ".field > :is(input, select)"), /flex: 1;\s*min-width: 0;/);
-    assert.match(rule(css, ".field.select > select"), /text-overflow: ellipsis;\s*white-space: nowrap;/);
+    assert.match(rule(css, ".field > :is(input, select, .select-button)"), /flex: 1;\s*min-width: 0;/);
+    assert.match(rule(css, ".select-value"), /overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/);
+    assert.match(rule(css, ".select-option-label"), /min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/);
     assert.match(rule(css, ".select-chevron"), /position: absolute;\s*inset-inline-end: var\(--gap-md\);/);
   });
 

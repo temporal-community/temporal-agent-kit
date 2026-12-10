@@ -10,6 +10,17 @@ js_library(
 )
 
 js_library(
+    name = "Breadcrumbs",
+    srcs = ["Breadcrumbs.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:Copyable",
+        "//typescript/apps/ui/src/lib/components/primitives:placeMenu",
+    ],
+)
+
+js_library(
     name = "PaneMinimap",
     srcs = ["PaneMinimap.svelte"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
@@ -86,6 +97,15 @@ vitest_test(
 )
 
 # One target per test file, depending on what it imports and the files it reads by path.
+vitest_test(
+    name = "Breadcrumbs_test",
+    src = "Breadcrumbs.test.mjs",
+    deps = [
+        ":Breadcrumbs",
+        "//typescript/apps/ui:node_modules/svelte",
+    ],
+)
+
 vitest_test(
     name = "chatTitle_test",
     src = "chatTitle.test.mjs",

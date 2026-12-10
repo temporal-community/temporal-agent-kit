@@ -213,8 +213,12 @@ during a rolling deploy the two releases poll the same queue at once.
   from the history, which for this workflow is "the last accepted snapshot".
 - **Its data stays compatible across one release.** `VersionedSnapshot` and the Update's input
   are pydantic models that a release reads in the previous release's shape (new fields have
-  defaults) and that ignore fields they do not know, so the previous release reads the new
-  shape during a rolling deploy.
+  defaults).
+- **An older release never runs a newer revision's registry.** Its models would drop the fields
+  they do not know, and a write or continue-as-new would then store the registry without them. So
+  its worker fails a newer run's workflow tasks, which wait for a worker at that revision, and a
+  query it is sent fails instead of answering without them. A release that bumps the revision
+  needs the older servers stopped before it starts, and cannot be rolled back past the bump.
 - **It continues as new when its code changes.** `REGISTRY_WORKFLOW_REVISION` is an integer
   bumped with any change to the workflow's code or the models it holds, and the workflow's input
   records the revision that started its run. Entering the store sends an
@@ -225,7 +229,7 @@ during a rolling deploy the two releases poll the same queue at once.
   the run back. After it, a release replays only history written by its own revision or the one
   before it. The workflow also continues as new when Temporal suggests it.
 - **CI replays the previous revision's history.** A history recorded at each revision is checked
-  in beside the tests (`registry_workflow_revision_1.history.json`) and replayed with Temporal's
+  in beside the tests (`registry_workflow_revision_<N>.history.json`) and replayed with Temporal's
   `Replayer` against the current code, so an incompatible change fails the build, not a deploy.
   Bumping the revision records the next one: `bazel test //python/tests/web:test_registry_workflow
   --test_env=AGENT_KIT_RECORD_REGISTRY_HISTORY=1 --test_filter=test_record_the_current_revisions_history`

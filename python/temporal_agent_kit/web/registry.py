@@ -1,11 +1,12 @@
-"""The agent registry's formats: ``agents.toml`` files, registrations, and the server's view.
+"""The registry's formats: ``agents.toml`` files, registrations, and the server's view.
 
-A client registers agents by sending :class:`AgentRegistration` objects, each carrying its
-schema document itself. An ``agents.toml`` file is one way to write them down:
-:func:`load_registrations` reads one and inlines the schema files its entries name. The server
-checks each registration with :func:`registered_agent` before it reaches the registry store, and
-reads the stored registry through :func:`registry_view`, which puts each task queue under this
-process's ``TASK_QUEUE_PREFIX``.
+The registry holds agents and eval suites. A client registers agents by sending
+:class:`AgentRegistration` objects and eval suites by sending :class:`EvalSuiteRegistration`
+objects, each carrying its schema document itself. An ``agents.toml`` file is one way to write
+both down: :func:`load_registrations` reads one and inlines the schema files its entries name. The
+server checks each registration with :func:`registered_agent` or :func:`registered_eval_suite`
+before it reaches the registry store, and reads the stored registry through :func:`registry_view`,
+which puts each task queue under this process's ``TASK_QUEUE_PREFIX``.
 """
 
 from __future__ import annotations
@@ -23,15 +24,17 @@ from pydantic import (
     JsonValue,
     StringConstraints,
     ValidationError,
+    model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 
 from temporal_agent_kit.agent_schema import agent_init_data_schema_from_document
 from temporal_agent_kit.utils.task_queue import task_queue_name
-from temporal_agent_kit.web.registry_changes import registered
+from temporal_agent_kit.web.registry_changes import registered, registered_eval_suites
 from temporal_agent_kit.web.registry_store import (
     AgentStart,
     RegisteredAgent,
+    RegisteredEvalSuite,
     RegistrySnapshot,
 )
 
@@ -54,10 +57,29 @@ class AgentDescriptor:
 
 
 @dataclass
+class EvalSuiteDescriptor:
+    """One eval suite in the server's view of its registry."""
+
+    key: str
+    workflow_type: str
+    # Under this process's TASK_QUEUE_PREFIX, as the suite's workers poll it.
+    task_queue: str
+    label: str
+    description: str
+    # Evaluator names by role, in declaration order.
+    checks: list[str]
+    observations: list[str]
+    # A retired suite cannot be started, but its runs are still listed.
+    retired: bool = False
+
+
+@dataclass
 class AgentRegistry:
-    """The agents a server launches and lists sessions of, as one request reads them."""
+    """The agents a server launches and lists sessions of, and the eval suites it runs and lists
+    runs of, as one request reads them."""
 
     agents: list[AgentDescriptor] = field(default_factory=list)
+    eval_suites: list[EvalSuiteDescriptor] = field(default_factory=list)
 
     def by_workflow_type(self, workflow_type: str) -> AgentDescriptor | None:
         return next(
@@ -67,6 +89,14 @@ class AgentRegistry:
 
     def by_key(self, key: str) -> AgentDescriptor | None:
         return next((agent for agent in self.agents if agent.key == key), None)
+
+    def eval_suite(self, key: str) -> EvalSuiteDescriptor | None:
+        return next((suite for suite in self.eval_suites if suite.key == key), None)
+
+    def eval_suite_of_type(self, workflow_type: str) -> EvalSuiteDescriptor | None:
+        return next(
+            (suite for suite in self.eval_suites if suite.workflow_type == workflow_type), None
+        )
 
 
 def registry_view(snapshot: RegistrySnapshot) -> AgentRegistry:
@@ -84,7 +114,20 @@ def registry_view(snapshot: RegistrySnapshot) -> AgentRegistry:
                 retired=agent.retired,
             )
             for agent in sorted(snapshot.agents.values(), key=lambda agent: agent.key)
-        ]
+        ],
+        eval_suites=[
+            EvalSuiteDescriptor(
+                key=suite.key,
+                workflow_type=suite.workflow_type,
+                task_queue=task_queue_name(suite.task_queue),
+                label=suite.label,
+                description=suite.description,
+                checks=list(suite.checks),
+                observations=list(suite.observations),
+                retired=suite.retired,
+            )
+            for suite in sorted(snapshot.eval_suites.values(), key=lambda suite: suite.key)
+        ],
     )
 
 
@@ -112,8 +155,27 @@ class AgentRegistration(BaseModel):
     )
 
 
+class EvalSuiteRegistration(BaseModel):
+    """One eval suite to register, as a client sends it to ``POST /api/eval-suites``."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: _Required = Field(description="Unique among the registry's eval suites.")
+    workflow_type: _Required = Field(description="The suite's workflow type.")
+    task_queue: _Required = Field(
+        description="The task queue the suite's worker polls, without TASK_QUEUE_PREFIX."
+    )
+    label: _Required = Field(description="The name the UI shows.")
+    description: _Required = Field(description="What the suite evaluates, for the UI.")
+    schema_document: dict[str, JsonValue] = Field(
+        alias="schema",
+        description="The suite's schema document (`temporal-agent-kit schema` on the suite "
+        "class). Its checks and observations name the suite's evaluators.",
+    )
+
+
 class InvalidRegistration(ValueError):
-    """A registration whose contents do not describe an agent."""
+    """A registration whose contents do not describe what it registers."""
 
 
 def registered_agent(registration: AgentRegistration) -> RegisteredAgent:
@@ -149,6 +211,45 @@ def registered_agent(registration: AgentRegistration) -> RegisteredAgent:
     )
 
 
+def registered_eval_suite(registration: EvalSuiteRegistration) -> RegisteredEvalSuite:
+    """``registration`` as the registry stores it, with its evaluators read from its schema
+    document.
+
+    Raises :class:`InvalidRegistration` when the schema document describes another workflow or
+    does not list its checks and observations.
+    """
+    document = registration.schema_document
+    if document.get("eval_suite") != registration.workflow_type:
+        raise InvalidRegistration(
+            f"{registration.key!r}: the schema document describes the eval suite "
+            f"{document.get('eval_suite')!r}, but the registration's workflow_type is "
+            f"{registration.workflow_type!r}."
+        )
+    checks = _names(document.get("checks"))
+    observations = _names(document.get("observations"))
+    if checks is None or observations is None:
+        raise InvalidRegistration(
+            f"{registration.key!r}: the schema document's checks and observations must be "
+            "lists of evaluator names."
+        )
+    return RegisteredEvalSuite(
+        key=registration.key,
+        workflow_type=registration.workflow_type,
+        task_queue=registration.task_queue,
+        label=registration.label,
+        description=" ".join(registration.description.split()),
+        schema_document=document,
+        checks=checks,
+        observations=observations,
+    )
+
+
+def _names(value: JsonValue) -> list[str] | None:
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        return None
+    return [name for name in value if isinstance(name, str)]
+
+
 def registration_of(agent: RegisteredAgent) -> AgentRegistration:
     """The registration that registers ``agent`` again as it is."""
     return AgentRegistration(
@@ -158,6 +259,18 @@ def registration_of(agent: RegisteredAgent) -> AgentRegistration:
         label=agent.label,
         description=agent.description,
         schema_document=agent.schema_document,
+    )
+
+
+def eval_suite_registration_of(suite: RegisteredEvalSuite) -> EvalSuiteRegistration:
+    """The registration that registers ``suite`` again as it is."""
+    return EvalSuiteRegistration(
+        key=suite.key,
+        workflow_type=suite.workflow_type,
+        task_queue=suite.task_queue,
+        label=suite.label,
+        description=suite.description,
+        schema_document=suite.schema_document,
     )
 
 
@@ -183,10 +296,51 @@ class AgentRegistryEntry(BaseModel):
     )
 
 
-class AgentRegistryFile(BaseModel):
-    """An ``agents.toml`` registry: agents to register with ``temporal-agent-kit``."""
+class EvalSuiteRegistryEntry(BaseModel):
+    """One ``[[eval_suites]]`` entry of an ``agents.toml`` registry: an eval suite to run."""
 
-    agents: list[AgentRegistryEntry] = Field(min_length=1)
+    key: _Required = Field(description="Unique among the registry's eval suites.")
+    workflow_type: _Required = Field(description="The suite's workflow type.")
+    task_queue: _Required = Field(description="The task queue the suite's worker polls.")
+    label: _Required = Field(description="The name the UI shows.")
+    description: _Required = Field(description="What the suite evaluates, for the UI.")
+    schema_path: _Required = Field(
+        alias="schema",
+        description="The suite's schema document (`temporal-agent-kit schema` on the suite "
+        "class), relative to this file.",
+    )
+
+
+class AgentRegistryFile(BaseModel):
+    """An ``agents.toml`` registry: agents and eval suites to register with
+    ``temporal-agent-kit``."""
+
+    # At least one of the two lists is nonempty, in JSON Schema as in the validator below.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "anyOf": [
+                {"required": ["agents"], "properties": {"agents": {"minItems": 1}}},
+                {"required": ["eval_suites"], "properties": {"eval_suites": {"minItems": 1}}},
+            ]
+        }
+    )
+
+    agents: list[AgentRegistryEntry] = Field(default_factory=list)
+    eval_suites: list[EvalSuiteRegistryEntry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _registers_something(self) -> AgentRegistryFile:
+        if not self.agents and not self.eval_suites:
+            raise ValueError("a registry lists at least one agent or eval suite")
+        return self
+
+
+@dataclass
+class Registrations:
+    """What an ``agents.toml`` file registers."""
+
+    agents: list[AgentRegistration] = field(default_factory=list)
+    eval_suites: list[EvalSuiteRegistration] = field(default_factory=list)
 
 
 def registry_schema() -> dict[str, Any]:
@@ -199,7 +353,7 @@ def dump_registry_schema() -> str:
     return json.dumps(registry_schema(), indent=2, ensure_ascii=False) + "\n"
 
 
-def load_registrations(path: Path) -> list[AgentRegistration]:
+def load_registrations(path: Path) -> Registrations:
     """The registrations an ``agents.toml`` file describes, each with the schema document its
     ``schema`` names (relative to the file) read in.
 
@@ -212,29 +366,44 @@ def load_registrations(path: Path) -> list[AgentRegistration]:
         registry = AgentRegistryFile.model_validate(raw)
     except ValidationError as e:
         raise ValueError(f"Agent registry {path} is invalid:\n{e}") from e
-    return [
-        AgentRegistration(
-            key=entry.key,
-            workflow_type=entry.workflow_type,
-            task_queue=entry.task_queue,
-            label=entry.label,
-            description=entry.description,
-            schema_document=(
-                None
-                if entry.schema_path is None
-                else _schema_document(path.parent / entry.schema_path)
-            ),
-        )
-        for entry in registry.agents
-    ]
+    return Registrations(
+        agents=[
+            AgentRegistration(
+                key=entry.key,
+                workflow_type=entry.workflow_type,
+                task_queue=entry.task_queue,
+                label=entry.label,
+                description=entry.description,
+                schema_document=(
+                    None
+                    if entry.schema_path is None
+                    else _schema_document(path.parent / entry.schema_path)
+                ),
+            )
+            for entry in registry.agents
+        ],
+        eval_suites=[
+            EvalSuiteRegistration(
+                key=entry.key,
+                workflow_type=entry.workflow_type,
+                task_queue=entry.task_queue,
+                label=entry.label,
+                description=entry.description,
+                schema_document=_schema_document(path.parent / entry.schema_path),
+            )
+            for entry in registry.eval_suites
+        ],
+    )
 
 
 def load_agent_registry(path: Path) -> AgentRegistry:
     """The registry the ``agents.toml`` file at ``path`` registers on its own, as this server
     would read it. Raises ``ValueError`` for a file the registry's rules refuse."""
-    agents = [registered_agent(registration) for registration in load_registrations(path)]
+    registrations = load_registrations(path)
+    agents = [registered_agent(registration) for registration in registrations.agents]
+    suites = [registered_eval_suite(registration) for registration in registrations.eval_suites]
     try:
-        snapshot = registered(RegistrySnapshot(), agents)
+        snapshot = registered_eval_suites(registered(RegistrySnapshot(), agents), suites)
     except ValueError as e:
         raise ValueError(f"Agent registry {path} is invalid: {e}") from e
     return registry_view(snapshot)

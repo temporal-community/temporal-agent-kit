@@ -31,6 +31,7 @@ js_library(
         "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
         "//typescript/apps/ui/src/lib/components/primitives:resizeKeys",
         "//typescript/apps/ui/src/lib/panes:PaneLinkNotice",
+        "//typescript/apps/ui/src/lib/panes:Breadcrumbs",
         "//typescript/apps/ui/src/lib/panes:PaneMinimap",
         "//typescript/apps/ui/src/lib/panes:PaneRail",
         "//typescript/apps/ui/src/lib/panes:registry",
@@ -44,11 +45,10 @@ js_library(
         "//typescript/apps/ui/src/lib/state:quickSwitch",
         "//typescript/apps/ui/src/lib/state:replayHotkeys",
         "//typescript/apps/ui/src/lib/state:sessionHistory",
-        "//typescript/apps/ui/src/prototypes/evals:NewRunForm",
-        "//typescript/apps/ui/src/prototypes/evals:RunsPane",
-        "//typescript/apps/ui/src/prototypes/evals:ScoresPane",
-        "//typescript/apps/ui/src/prototypes/evals:SuitesPane",
-        "//typescript/apps/ui/src/prototypes/evals:evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/components/evals:EvalSuitesDialog",
+        "//typescript/apps/ui/src/lib/components/evals:RunsPane",
+        "//typescript/apps/ui/src/lib/components/evals:ScoresPane",
+        "//typescript/apps/ui/src/lib/state:evalRuns.svelte",
     ],
 )
 
@@ -119,7 +119,6 @@ js_library(
         "//typescript/apps/ui/src/lib/mock:scaleScenarios",
         "//typescript/apps/ui/src/lib/mock:skillSyncScenario",
         "//typescript/apps/ui/src/lib/state:agentRunStorage",
-        "//typescript/apps/ui/src/prototypes/evals:Harness",
     ],
 )
 

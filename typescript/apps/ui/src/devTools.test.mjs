@@ -34,7 +34,9 @@ describe("the dev tools button", () => {
     assert.match(body, /<header class="surface-head[^"]*">\s*<h2 class="head-name[^"]*"><span class="kicker head-kind[^"]*">Dev tools<\/span>/);
     assert.match(body, /<button[^>]*class="[^"]*icon-button[^"]*"[^>]*aria-label="Hide dev tools"/, "Hide is the shared IconButton");
     assert.match(body, /<input[^>]*placeholder="Search 3 scenarios"[^>]*aria-label="Search scenarios"[^>]*role="combobox"/, "a search field over the list");
-    assert.match(body, /<select aria-label="Group">\s*<option value="" selected="">All groups<\/option>/, "the group menu is the shared Select");
+    const group = body.match(/<button[^>]*aria-label="Group"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+    assert.match(group, /role="combobox"/, "the group menu is the shared Select");
+    assert.match(group, /<span class="select-value">All groups<\/span>/);
     assert.match(body, /role="listbox" aria-label="Scenarios"/);
     assert.match(body, /<span aria-hidden="true" class="chip [^"]*">\s*11 agents<\/span>/, "the badge is a Chip");
     assert.match(body, /aria-label="Dev tools, 11 agents" aria-expanded="true"/);

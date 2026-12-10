@@ -67,11 +67,19 @@ export interface AgentApi {
   okfGraph(request: OKFGraphRequest): Promise<OKFGraph>;
   /** The registered eval suites, each with its evaluators. */
   listEvalSuites(): Promise<EvalSuitesResponse>;
+  /** Register every eval suite, or none; each schema is required. Returns those registered. */
+  registerEvalSuites(suites: AgentRegistration[]): Promise<EvalSuitesResponse>;
+  /** The eval suite as it was registered, so registering it again restores it. */
+  evalSuiteRegistration(key: string): Promise<AgentRegistration>;
+  /** Stop a suite starting new runs; its runs stay listed. */
+  retireEvalSuite(key: string): Promise<void>;
+  /** Remove a suite from the registry; its runs leave the run list. */
+  deleteEvalSuite(key: string): Promise<void>;
   /** Start a suite on one turn of a session; the run lists as running until it returns. */
   startEvalRun(request: StartEvalRunRequest): Promise<EvalRunSummary>;
-  /** One page of evals, newest first, optionally one session's: the first page without a
+  /** One page of eval runs, newest first, whoever started them: the first page without a
       token, else the one it names. */
-  listEvalRuns(options?: { sessionId?: WorkflowId; pageToken?: string }): Promise<EvalRunsPage>;
+  listEvalRuns(options?: { pageToken?: string }): Promise<EvalRunsPage>;
   /** One run with its result or failure; null when it is not a run of a registered suite. */
-  getEvalRun(workflowId: WorkflowId): Promise<EvalRunDetail | null>;
+  getEvalRun(workflowId: WorkflowId, runId?: string): Promise<EvalRunDetail | null>;
 }

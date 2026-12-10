@@ -1134,3 +1134,13 @@ vitest_test(
         ":transcript",
     ],
 )
+
+js_library(
+    name = "evalRuns.svelte",
+    srcs = ["evalRuns.svelte.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
+    ],
+)

@@ -285,6 +285,35 @@ The suite determines its verdict from the checks, in this order.
 - `pass` if at least one check passes and none fail or error.
 - `unscored` if every check skipped or the suite has no checks.
 
+### Run eval suites from the console
+
+Register a suite with the Agent Kit server to run it from the console. Write its schema document
+from the suite class, and add an `[[eval_suites]]` entry beside your agents in `agents.toml`.
+
+```bash
+uv run temporal-agent-kit schema my_app.evals:ModelCallEvals -o ModelCallEvals.schema.json
+```
+
+```toml
+[[eval_suites]]
+key = "model-call-evals"
+workflow_type = "ModelCallEvals"
+task_queue = "my-agent-task-queue"
+label = "Model call evals"
+description = "Counts the model calls in a turn."
+schema = "ModelCallEvals.schema.json"
+```
+
+The schema document lists the suite's checks and observations by evaluator name. `serve` and
+`temporal-agent-kit agents add` register the file's suites with its agents, and
+`temporal-agent-kit eval-suites` lists, retires and deletes them.
+
+The console's eval panes list the registered suites and every run of them, including runs your
+own code or an experiment starts. Each suite run records the turn it evaluates in its memo, and
+its verdict when it completes, so a listed run shows its session, turn and verdict without reading
+its history. The server lists every run,
+newest first, but cannot list the runs of one session.
+
 ## Run an agent experiment
 
 Use `AgentExperiment` to compare agent configurations on the same inputs. A **trial** runs

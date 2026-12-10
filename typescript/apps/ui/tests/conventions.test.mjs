@@ -41,6 +41,7 @@ const HTML_ALLOWED = [
 const HREF_ALLOWED = [
   { file: "lib/components/agent/TranscriptPanel.svelte", expr: "link.url", why: "comes from citationLinks, which runs safeHref" },
   { file: "lib/components/chat/SessionControls.svelte", expr: "temporalHref", why: "temporalWorkflowUrl: an http(s) base plus an encoded workflow id" },
+  { file: "lib/components/evals/ScoresPane.svelte", expr: "sessionHref(run.session.workflowId)", why: "this console's own ?v=agents&s= query with an encoded workflow id" },
   { file: "lib/components/chat/HomeView.svelte", expr: "RELEASES", why: "a fixed releases URL" },
   { file: "lib/components/chat/HomeView.svelte", expr: "sdk.quickstart", why: "a fixed quickstart URL the view builds from its own DOCS constant" },
   { file: "lib/components/chat/HomeView.svelte", expr: "item.packageUrl", why: "a fixed package registry URL from the view's own SDKS list" },
@@ -95,9 +96,7 @@ const cssRules = (css) =>
    "Search…") and every select. Each sits directly in a .field (app.css), which owns the box. */
 const FIELD_CONTROL = /<(input|select)\b([^>]*)>/g;
 const isFieldControl = (tag, attrs) => tag === "select" || /type="search"|(?:placeholder|aria-label)="Search/.test(attrs);
-const FIELD_ALLOWED = [
-  { file: "lib/components/primitives/Select.svelte", why: "the shared dropdown; its root element is the .field" }
-];
+const FIELD_ALLOWED = [];
 const OWN_BOX = /(?:^|;)\s*(?:height|border(?:-width|-color)?|box-shadow|outline)\s*:\s*(?!0\s*;|none\s*;|0$|none$)/;
 
 /* Fields that carry prose an agent, a model or a person wrote, so they may hold markdown. In markup
@@ -129,6 +128,7 @@ const HOVER_LAYOUT_PROPERTY = /\b(transform|(?:min-|max-)?height|padding(?:-[\w-
 /* Literal times in styles that are a loop's own cycle, not a UI moment's duration. */
 const DURATION_ALLOWED = [
   { file: "lib/components/chat/SessionControls.svelte", literal: "800ms", why: "the refresh button's spinner cycle" },
+  { file: "lib/components/evals/RunsPane.svelte", literal: "800ms", why: "the refresh button's spinner cycle, as the sessions list's" },
   { file: "DevTools.svelte", literal: "800ms", why: "the dev tools mark's turn while Vite applies a change" },
   { file: "DevTools.svelte", literal: "1600ms", why: "the dev tools mark's two-beat pulse on hover" },
   { file: "lib/components/primitives/StateGlyph.svelte", literal: "1s", why: "the running glyph's spinner cycle" },
@@ -368,7 +368,7 @@ describe("console conventions", () => {
   it("draws every search and filter field in a pane with the shared .field", async () => {
     const css = await readFile(join(root, "app.css"), "utf8");
     assert.match(ruleOf(css, ".field,\n.form-control") ?? "", /height: var\(--control-height\);[\s\S]*border: 1px solid var\(--border\);/, "app.css lost the .field box");
-    assert.match(css, /\.field:has\(> :is\(input, select\):focus-visible\),\s*\.form-control:focus-visible \{\s*outline: 2px solid var\(--focus-ring\);/, "app.css lost the .field focus ring");
+    assert.match(css, /\.field:has\(> :is\(input, select, \.select-button\):focus-visible\),\s*\.form-control:focus-visible \{\s*outline: 2px solid var\(--focus-ring\);/, "app.css lost the .field focus ring");
     const offenders = [];
     const used = new Set();
     for (const { file, text } of sources.filter(({ file }) => file.endsWith(".svelte"))) {

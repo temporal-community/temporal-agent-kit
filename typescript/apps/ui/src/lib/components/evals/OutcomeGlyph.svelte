@@ -5,7 +5,7 @@
      single problem keeps its own hue, as the ring keeps the evaluators'. */
   import { STATUS_TONES } from "$lib/components/primitives/StatusChip.svelte";
   import RingRollup from "./RingRollup.svelte";
-  import { GLYPH_HUE, GLYPHS, type Outcome } from "./evalRuns.svelte";
+  import { GLYPH_HUE, GLYPHS, type Outcome } from "$lib/state/evalRuns.svelte";
 
   let { outcome }: { outcome: Outcome } = $props();
 </script>

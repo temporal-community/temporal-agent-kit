@@ -20,7 +20,7 @@ from temporalio.exceptions import (
     is_cancelled_exception,
 )
 
-from temporal_agent_kit.agent_protocol import AgentEvent
+from temporal_agent_kit.agent_protocol import AGENT_KIT_MEMO_PREFIX, AgentEvent
 from temporal_agent_kit.evals.agent_events import AgentEvents
 from temporal_agent_kit.evals.evaluators import (
     Evaluator,
@@ -34,13 +34,28 @@ from temporal_agent_kit.evals.trajectory_activities import (
 )
 
 __all__ = [
+    "EVAL_SOURCE_MEMO",
+    "EVAL_VERDICT_MEMO",
     "AtMost",
     "Check",
     "CheckOutcome",
     "CheckResult",
     "EvalSuiteResult",
     "eval_suite_defn",
+    "eval_suite_schema",
+    "is_eval_suite",
 ]
+
+EVAL_SOURCE_MEMO = f"{AGENT_KIT_MEMO_PREFIX}eval_source"
+"""The memo key under which every suite run records the ``AgentTurn`` it evaluates, so a
+visibility listing shows each run's source without reading its history."""
+
+EVAL_VERDICT_MEMO = f"{AGENT_KIT_MEMO_PREFIX}eval_verdict"
+"""The memo key under which a suite run records its verdict as it completes, so a visibility
+listing shows each finished run's verdict without reading its result."""
+
+# The attribute @agent.eval_suite_defn sets on a suite class: its evaluator names by role.
+_SUITE_DECLARATION = "__agent_kit_eval_suite__"
 
 _RETRY = RetryPolicy(maximum_attempts=3)
 _SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
@@ -175,10 +190,55 @@ def eval_suite_defn(
             named_evaluators[evaluator_name] = evaluator
 
         suite.evaluators = tuple(named_evaluators.values())  # type: ignore[attr-defined]
+        setattr(
+            suite,
+            _SUITE_DECLARATION,
+            _SuiteDeclaration(
+                checks=tuple(named_checks),
+                observations=tuple(name for name in named_evaluators if name not in named_checks),
+            ),
+        )
         suite.run = _suite_run(suite, named_evaluators, named_checks)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
     return decorate(cls) if cls is not None else decorate
+
+
+@dataclass(frozen=True)
+class _SuiteDeclaration:
+    checks: tuple[str, ...]
+    observations: tuple[str, ...]
+
+
+def is_eval_suite(cls: type) -> bool:
+    """Whether ``cls`` was declared with ``@agent.eval_suite_defn``."""
+    return isinstance(vars(cls).get(_SUITE_DECLARATION), _SuiteDeclaration)
+
+
+def eval_suite_schema(cls: type) -> dict[str, Any]:
+    """The suite class ``cls`` as a JSON-serializable document, the eval suite's counterpart of
+    an agent's schema document::
+
+        {
+          "eval_suite": "OpenAIHelloEvals",              # the workflow type name
+          "source": "examples.openai_hello.evaluators:OpenAIHelloEvals",
+          "checks": ["full_context_understanding", "reply_word_count"],
+          "observations": ["count_failed_tools", "total_input_tokens", "request_type"],
+        }
+
+    ``checks`` and ``observations`` are evaluator names in declaration order, the keys of the
+    suite result's mappings. Raises ``ValueError`` for a class that is not an eval suite.
+    """
+    declaration = vars(cls).get(_SUITE_DECLARATION)
+    definition = workflow._Definition.from_class(cls)
+    if not isinstance(declaration, _SuiteDeclaration) or definition is None:
+        raise ValueError(f"{cls.__qualname__} is not an @agent.eval_suite_defn class")
+    return {
+        "eval_suite": definition.name,
+        "source": f"{cls.__module__}:{cls.__qualname__}",
+        "checks": list(declaration.checks),
+        "observations": list(declaration.observations),
+    }
 
 
 def _suite_members(suite: type, attribute: str) -> Sequence[Any]:
@@ -194,6 +254,7 @@ def _suite_run(
     rules: dict[str, Callable[[Any], object]],
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, source: AgentTurn) -> EvalSuiteResult:
+        workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             source,
@@ -213,11 +274,13 @@ def _suite_run(
                 checks[name] = _run_check(rules[name], outcome)
             else:
                 observations[name] = _serialize_result(outcome)
+        verdict = _determine_suite_verdict(tuple(checks.values()))
+        workflow.upsert_memo({EVAL_VERDICT_MEMO: verdict})
         return EvalSuiteResult(
             source=source,
             checks=checks,
             observations=observations,
-            verdict=_determine_suite_verdict(tuple(checks.values())),
+            verdict=verdict,
         )
 
     run.__qualname__ = f"{suite.__qualname__}.run"

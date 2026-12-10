@@ -17,21 +17,24 @@ const app = readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
 describe("the console with no session open", () => {
   it("shows it whenever no session is open, except while boot opens a linked one", () => {
     assert.match(app, /const linkedAtLoad = readUrlSessionId\(\) != null;/);
-    assert.match(app, /const home = \$derived\(!run\.session && !\(booting && linkedAtLoad\)\);/);
+    assert.match(app, /const listing = \$derived\(!run\.session && !\(booting && linkedAtLoad\)\);/);
+    assert.match(app, /const place = \$derived<Place>\(listing \? chosenPlace : "agents"\);/, "a session open is always in agents");
+    assert.match(app, /const home = \$derived\(place === "home"\);/);
+    assert.match(app, /const atEvals = \$derived\(place === "evals"\);/);
   });
 
   /* Not a copy of the desk: the one rail, drawer and transport row draw the home stacks with
      no session open, so every behavior and every fix reaches both. A fixed stack only hides
      close and pin. */
   it("draws the home panes on the session desk's own rail, drawer and transport row", () => {
-    assert.match(app, /const deskStack = \$derived\(home \? homeStack : stack\);/);
-    assert.match(app, /const deskDrawer = \$derived\(home \? homeDrawer : drawer\);/);
+    assert.match(app, /const deskStack = \$derived\(home \? homeStack : atEvals \? evalsStack : listing \? vacantStack : stack\);/);
+    assert.match(app, /const deskDrawer = \$derived\(home \? homeDrawer : atEvals \? evalsDrawer : listing \? vacantDrawer : drawer\);/);
     assert.match(app, /<PaneRail\s+bind:this=\{rail\}\s+stack=\{deskStack\}/);
     assert.match(app, /\{#if deskDrawer\.groups\.length > 0\}\s*<section class="drawer"[\s\S]*?stack=\{deskDrawer\}/);
     assert.equal(app.match(/^\s*<PaneRail$/gm)?.length, 2, "one rail and one drawer, whichever desk is up");
     assert.match(
       app,
-      /\{#if home\}[\s\S]*?<HomeView part="status" \{\.\.\.homeProps\} \{drawerOpen\} onToggleDrawer=\{homeDrawer\.groups\.length > 0 \? toggleDrawer : undefined\} \/>\s*\{:else\}\s*<StepController/,
+      /\{#if listing\}[\s\S]*?<HomeView part="status" \{\.\.\.homeProps\} \{drawerOpen\} onToggleDrawer=\{deskDrawer\.groups\.length > 0 \? toggleDrawer : undefined\} \/>\s*\{:else\}\s*<StepController/,
       "the status line stands in the transport's row and carries its drawer switch"
     );
     for (const use of ["drawerOpen = $derived(deskDrawer", "const holding = deskDrawer.groups", "deskDrawer.foldAll(", "deskStack.exitBleed()", "class:has-drawer={deskDrawer"]) {
@@ -39,23 +42,23 @@ describe("the console with no session open", () => {
     }
     assert.match(
       app,
-      /initial: \[\s*\[\{ \.\.\.makePane\(\{ kind: "setup" \}\), split: true \}, \{ \.\.\.makePane\(\{ kind: "releases" \}\), split: true \}\],\s*\[\{ \.\.\.makePane\(\{ kind: "bay" \}\), split: true \}, \{ \.\.\.makePane\(\{ kind: "capabilities" \}\), split: true \}\]\s*\],\s*fixed: true/,
-      "setup over releases, then the bay over features"
+      /initial: \[\s*\[\{ \.\.\.makePane\(\{ kind: "setup" \}\), split: true \}, \{ \.\.\.makePane\(\{ kind: "releases" \}\), split: true \}\],\s*\[\{ \.\.\.makePane\(\{ kind: "bay" \}\), split: true \}, \{ \.\.\.makePane\(\{ kind: "suiteBay" \}\), split: true \}\],\s*\[makePane\(\{ kind: "capabilities" \}\)\]\s*\],\s*fixed: true/,
+      "setup over releases, then the bay over the eval suites, then features"
     );
     const kinds = readFileSync(new URL("../src/lib/panes/registry.ts", import.meta.url), "utf8");
     assert.match(kinds, /capabilities: \{[^}]*flexible: true/, "features stretches over spare room, as the state flow does");
     assert.doesNotMatch(kinds, /\bbrief: \{/, "no brief: the home desk is built from the rail's own panes");
     assert.doesNotMatch(kinds, /bay: \{[^}]*flexible: true/);
     assert.match(app, /createPaneStack\(\{ initial: \[\], single: true, fixed: true, peer: homeStack \}\)/, "releases opens on demand, not in the drawer");
-    assert.match(app, /onToggleDrawer=\{homeDrawer\.groups\.length > 0 \? toggleDrawer : undefined\}/);
+    assert.match(app, /onToggleDrawer=\{deskDrawer\.groups\.length > 0 \? toggleDrawer : undefined\}/);
     assert.match(app, /onStart: startSession,/);
     assert.match(
       app,
-      /for \(const kind of \["capabilities", "bay", "releases", "setup"\] as const\) \{\s*if \(!homeStack\.has\(kind\) && !homeDrawer\.has\(kind\)\) homeStack\.openPane\(\{ kind \}\);/,
+      /const HOME_PANES = \["capabilities", "bay", "suiteBay", "releases", "setup"\] as const;[\s\S]*?for \(const kind of HOME_PANES\) \{\s*if \(!homeStack\.has\(kind\) && !homeDrawer\.has\(kind\)\) homeStack\.openPane\(\{ kind \}\);/,
       "a saved home layout missing a pane gets it back"
     );
     const registry = readFileSync(new URL("../src/lib/panes/registry.ts", import.meta.url), "utf8");
-    assert.match(registry, /PANE_KINDS = \(Object\.keys\(PANE_META\) as PaneKind\[\]\)\.filter\(\(kind\) => !PANE_META\[kind\]\.home\)/, "a session's launcher never offers a home pane");
+    assert.match(registry, /PANE_KINDS = \(Object\.keys\(PANE_META\) as PaneKind\[\]\)\.filter\(\(kind\) => !PANE_META\[kind\]\.desk\)/, "a session's launcher never offers a home or Evals pane");
   });
 
   /* Every row and count is the server's: nothing in the view names an agent or a session. */
@@ -125,7 +128,7 @@ describe("the console with no session open", () => {
     const kinds = readFileSync(new URL("../src/lib/panes/registry.ts", import.meta.url), "utf8");
     assert.doesNotMatch(kinds, /\bsessions: \{/, "no sessions pane: the sidebar lists them");
     assert.match(app, /sessionManagerParam == null \? readUrlSessionId\(\) == null : sessionManagerParam === "1"/, "the sidebar opens with no session to show");
-    assert.match(app, /if \(open === home\) url\.searchParams\.delete\("sm"\);\s*else url\.searchParams\.set\("sm", open \? "1" : "0"\);/, "a link carries the sidebar only where it differs from its desk's default");
+    assert.match(app, /if \(open === listing\) url\.searchParams\.delete\("sm"\);\s*else url\.searchParams\.set\("sm", open \? "1" : "0"\);/, "a link carries the sidebar only where it differs from its desk's default");
     assert.match(app, /\$effect\(\(\) => persistSessionManager\(sessionManagerHeld\)\);/, "and keeps saying so as the desk changes");
   });
 
@@ -187,9 +190,10 @@ describe("the console with no session open", () => {
      returns to the window, never on a timer, and a session open can always be left for them without
      ending it. */
   it("refreshes the session list on the home desk when the reader returns, and leads back to it with Home", () => {
-    assert.match(app, /if \(!home \|\| booting\) return;[\s\S]*?if \(!document\.hidden\) void run\.ensureSessionsEnriched\(\);[\s\S]*?addEventListener\("focus", refresh\)/);
+    assert.match(app, /if \(!listing \|\| booting\) return;[\s\S]*?if \(!document\.hidden\) void run\.ensureSessionsEnriched\(\);[\s\S]*?addEventListener\("focus", refresh\)/);
     assert.doesNotMatch(app, /setInterval\(/, "no list is read on a timer");
-    assert.match(app, /<PaneMinimap[\s\S]*?onHome=\{\(\) => run\.closeSessionView\(\)\}\s*atHome=\{home\}/, "the Temporal mark leads home");
+    assert.match(app, /<PaneMinimap[\s\S]*?onHome=\{\(\) => goTo\("home"\)\}\s*atHome=\{home\}/, "the Temporal mark leads home, from agents and evals too");
+    assert.match(app, /function goTo\(next: Place\): void \{\s*if \(next !== "agents"\) run\.closeSessionView\(\);\s*chosenPlace = next;/, "leaving agents leaves its session running");
     assert.doesNotMatch(app, /aria-label="Home"/, "no separate Home button beside it");
     const minimap = readFileSync(new URL("../src/lib/panes/PaneMinimap.svelte", import.meta.url), "utf8");
     assert.match(minimap, /\{#if onHome\}\s*<!--[\s\S]*?-->\s*<button\s+type="button"\s+class="brand-home"\s+aria-label="Home"\s+aria-current=\{atHome \? "page" : undefined\}[\s\S]*?onclick=\{onHome\}\s*>\s*\{@render mark\(\)\}/);
@@ -199,8 +203,8 @@ describe("the console with no session open", () => {
      home desk like any other, and drops what only a session has: its views, the replay
      shortcuts, and a Temporal link to "unknown-session". */
   it("strips the header to what applies before a session starts", () => {
-    assert.match(app, /<PaneMinimap[\s\S]*?canLaunch=\{!home\}/);
-    assert.match(app, /\{#snippet trail\(\)\}[\s\S]*?\{#if !home\}\s*<button[\s\S]*?Replay keyboard shortcuts/);
+    assert.match(app, /<PaneMinimap[\s\S]*?canLaunch=\{!listing\}/);
+    assert.match(app, /\{#snippet trail\(\)\}[\s\S]*?\{#if !listing\}\s*<button[\s\S]*?Replay keyboard shortcuts/);
     assert.doesNotMatch(app, /sessionId=\{run\.runInfo\.sessionId\}\s*connecting/, "the header and list must not be handed the placeholder id");
     const minimap = readFileSync(new URL("../src/lib/panes/PaneMinimap.svelte", import.meta.url), "utf8");
     assert.match(minimap, /<div class="minimap-trail">\s*<div\s+class="ticks"/, "the pane map is drawn for every desk");

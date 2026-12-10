@@ -12,8 +12,7 @@ export type PaneKind =
   | "setup"
   | "releases"
   | "capabilities"
-  | "evalSuites"
-  | "evalRuns"
+  | "suiteBay"
   | "evalScores";
 
 export interface PaneMeta {
@@ -57,10 +56,10 @@ export interface PaneMeta {
    */
   optIn?: boolean;
   /**
-   * A pane of the console's home, the desk with no session open. A session's desk never
-   * offers one in its launcher or opens one from a link: they describe no run.
+   * The desk with no session open that this pane belongs to: Home, or Evals. A session's desk
+   * never offers one in its launcher or opens one from a link: they describe no run.
    */
-  home?: boolean;
+  desk?: "home" | "evals";
 }
 
 /*
@@ -170,7 +169,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     minSize: 360,
     content: "viewport",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   setup: {
     kindLabel: "Setup",
@@ -180,7 +179,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     narrowSize: 464,
     content: "document",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   releases: {
     kindLabel: "Releases",
@@ -190,7 +189,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     narrowSize: 464,
     content: "viewport",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   capabilities: {
     kindLabel: "Features",
@@ -201,13 +200,20 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     /* The column that stretches over spare room on the home desk. */
     flexible: true,
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
-  /* Prototype: the eval panes, on the desk `?mock=evals` mounts. */
-  evalSuites: { kindLabel: "Eval suites", accent: "--accent", defaultSize: 360, minSize: 280, content: "viewport", titleNames: "kind", home: true },
-  /* Wide enough, inside its insets, for every column, the suite included; narrower windows drop the suite first. */
-  evalRuns: { kindLabel: "Eval runs", accent: "--accent", defaultSize: 600, minSize: 320, narrowSize: 440, content: "viewport", titleNames: "kind", home: true },
-  evalScores: { kindLabel: "Eval results", accent: "--accent", defaultSize: 420, minSize: 340, content: "document", titleNames: "subject", home: true }
+  /* The registered eval suites on Home, as the bay lists agents: what is registered, not how. */
+  suiteBay: {
+    kindLabel: "Eval suites",
+    accent: "--accent",
+    defaultSize: 600,
+    minSize: 360,
+    content: "viewport",
+    titleNames: "kind",
+    desk: "home"
+  },
+  /* The evals desk: the results of the run picked in its sidebar's list of runs. */
+  evalScores: { kindLabel: "Eval results", accent: "--accent", defaultSize: 420, minSize: 340, content: "document", flexible: true, titleNames: "subject", desk: "evals" }
 };
 
 /**
@@ -219,7 +225,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
  * nothing else, so "root" had stopped distinguishing anything. Derived from
  * PANE_META rather than restated, so a new kind is in both by existing.
  */
-export const PANE_KINDS = (Object.keys(PANE_META) as PaneKind[]).filter((kind) => !PANE_META[kind].home);
+export const PANE_KINDS = (Object.keys(PANE_META) as PaneKind[]).filter((kind) => !PANE_META[kind].desk);
 
 /** A folded label. Wide enough for a sideways kind and a status pixel. */
 export const SPINE_SIZE = 42;
@@ -240,7 +246,9 @@ const SINGLETON_KINDS = new Set<PaneKind>([
   "bay",
   "setup",
   "releases",
-  "capabilities"
+  "capabilities",
+  "suiteBay",
+  "evalScores"
 ]);
 
 export function isSingletonKind(kind: PaneKind): boolean {

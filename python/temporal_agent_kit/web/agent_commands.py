@@ -1,4 +1,5 @@
-"""``temporal-agent-kit agents``: register, list, retire and delete a running server's agents.
+"""``temporal-agent-kit agents`` and ``eval-suites``: register, list, retire and delete a running
+server's agents and eval suites.
 
 Each command is one call to the server's HTTP API, the same one the console uses, so the server
 applies its registry's rules and its ``TASK_QUEUE_PREFIX`` to the CLI's requests as to anyone's.
@@ -14,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from pydantic import JsonValue
 
-from temporal_agent_kit.web.registry import load_registrations
+from temporal_agent_kit.web.registry import load_agent_registry, load_registrations
 
 DEFAULT_SERVER = "http://localhost:8000"
 _TIMEOUT_SECONDS = 30
@@ -24,22 +25,41 @@ class AgentCommandError(Exception):
     """A request the server refused or could not be reached for."""
 
 
-def add_agents(path: Path, server: str = DEFAULT_SERVER) -> list[str]:
-    """Register every agent in the ``agents.toml`` at ``path``, all or none, and return their
-    keys."""
+def add_registry(path: Path, server: str = DEFAULT_SERVER) -> list[str]:
+    """Register the agents of the ``agents.toml`` at ``path``, all or none, then its eval suites,
+    all or none, and return their keys.
+
+    The file is checked on its own first, so one the registry's rules refuse registers nothing.
+    The server can still refuse the suites after taking the agents, when one conflicts with what
+    it already holds.
+    """
+    load_agent_registry(path)
     registrations = load_registrations(path)
-    body = {
-        "agents": [
-            registration.model_dump(mode="json", by_alias=True) for registration in registrations
-        ]
-    }
-    reply = _request(server, "POST", "/api/agents", body)
-    return [agent["key"] for agent in _agents(reply)]
+    keys: list[str] = []
+    if registrations.agents:
+        body: dict[str, JsonValue] = {
+            "agents": [
+                registration.model_dump(mode="json", by_alias=True)
+                for registration in registrations.agents
+            ]
+        }
+        reply = _request(server, "POST", "/api/agents", body)
+        keys += [str(agent["key"]) for agent in _entries(reply, "agents")]
+    if registrations.eval_suites:
+        body = {
+            "eval_suites": [
+                registration.model_dump(mode="json", by_alias=True)
+                for registration in registrations.eval_suites
+            ]
+        }
+        reply = _request(server, "POST", "/api/eval-suites", body)
+        keys += [str(suite["key"]) for suite in _entries(reply, "eval_suites")]
+    return keys
 
 
 def list_agents(server: str = DEFAULT_SERVER) -> list[dict[str, JsonValue]]:
     """Every agent the server's registry holds, retired ones included."""
-    return _agents(_request(server, "GET", "/api/agents"))
+    return _entries(_request(server, "GET", "/api/agents"), "agents")
 
 
 def retire_agent(key: str, server: str = DEFAULT_SERVER) -> None:
@@ -50,18 +70,38 @@ def delete_agent(key: str, server: str = DEFAULT_SERVER) -> None:
     _request(server, "DELETE", f"/api/agents/{quote(key, safe='')}")
 
 
+def list_eval_suites(server: str = DEFAULT_SERVER) -> list[dict[str, JsonValue]]:
+    """Every eval suite the server's registry holds, retired ones included."""
+    return _entries(_request(server, "GET", "/api/eval-suites"), "eval_suites")
+
+
+def retire_eval_suite(key: str, server: str = DEFAULT_SERVER) -> None:
+    _request(server, "POST", f"/api/eval-suites/{quote(key, safe='')}/retire")
+
+
+def delete_eval_suite(key: str, server: str = DEFAULT_SERVER) -> None:
+    _request(server, "DELETE", f"/api/eval-suites/{quote(key, safe='')}")
+
+
 def format_agents(agents: list[dict[str, JsonValue]]) -> str:
     """One line per agent: its key, state, workflow type and task queue."""
-    if not agents:
-        return "No agents are registered."
+    return _format(agents) if agents else "No agents are registered."
+
+
+def format_eval_suites(suites: list[dict[str, JsonValue]]) -> str:
+    """One line per eval suite: its key, state, workflow type and task queue."""
+    return _format(suites) if suites else "No eval suites are registered."
+
+
+def _format(entries: list[dict[str, JsonValue]]) -> str:
     rows = [
         (
-            str(agent["key"]),
-            "retired" if agent.get("retired") else "active",
-            str(agent["workflow_type"]),
-            str(agent["task_queue"]),
+            str(entry["key"]),
+            "retired" if entry.get("retired") else "active",
+            str(entry["workflow_type"]),
+            str(entry["task_queue"]),
         )
-        for agent in agents
+        for entry in entries
     ]
     widths = [max(len(row[i]) for row in rows) for i in range(3)]
     return "\n".join(
@@ -70,10 +110,11 @@ def format_agents(agents: list[dict[str, JsonValue]]) -> str:
     )
 
 
-def _agents(reply: JsonValue) -> list[dict[str, JsonValue]]:
-    if not isinstance(reply, dict) or not isinstance(reply.get("agents"), list):
-        raise AgentCommandError(f"The server's reply is not an agent list: {reply!r}")
-    return [agent for agent in reply["agents"] if isinstance(agent, dict)]
+def _entries(reply: JsonValue, field: str) -> list[dict[str, JsonValue]]:
+    entries = reply.get(field) if isinstance(reply, dict) else None
+    if not isinstance(entries, list):
+        raise AgentCommandError(f"The server's reply has no {field} list: {reply!r}")
+    return [entry for entry in entries if isinstance(entry, dict)]
 
 
 def _request(

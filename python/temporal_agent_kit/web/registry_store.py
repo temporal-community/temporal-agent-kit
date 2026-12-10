@@ -1,4 +1,5 @@
-"""Where the server keeps its agent registry: a versioned document behind a pluggable store.
+"""Where the server keeps its registry of agents and eval suites: a versioned document behind a
+pluggable store.
 
 The registry is one document, :class:`RegistrySnapshot`. A store keeps it under a version and
 replaces it only if the version has not moved since it was read; the rules for changing it live
@@ -49,10 +50,28 @@ class RegisteredAgent(BaseModel):
     retired: bool = False
 
 
+class RegisteredEvalSuite(BaseModel):
+    """One eval suite in the registry, as it was registered."""
+
+    key: str
+    workflow_type: str
+    # Without TASK_QUEUE_PREFIX, as for an agent.
+    task_queue: str
+    label: str
+    description: str
+    # The suite's schema document (`temporal-agent-kit schema` on the suite class).
+    schema_document: dict[str, JsonValue]
+    # Evaluator names by role, read from ``schema_document`` when the suite was registered.
+    checks: list[str]
+    observations: list[str]
+    retired: bool = False
+
+
 class RegistrySnapshot(BaseModel):
-    """The whole registry: every agent type, by key."""
+    """The whole registry: every agent type and every eval suite, each by key."""
 
     agents: dict[str, RegisteredAgent] = Field(default_factory=dict)
+    eval_suites: dict[str, RegisteredEvalSuite] = Field(default_factory=dict)
 
     @classmethod
     def of(cls, agents: Iterable[RegisteredAgent]) -> RegistrySnapshot:

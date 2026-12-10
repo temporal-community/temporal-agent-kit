@@ -11,16 +11,17 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from temporalio.client import WorkflowExecutionStatus, WorkflowHistory
+from temporalio.client import WorkflowExecutionStatus, WorkflowHistory, WorkflowQueryFailedError
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
 from temporalio.service import RPCError, RPCStatusCode
-from temporalio.worker import Replayer
+from temporalio.worker import Replayer, Worker
 
-from temporal_agent_kit.web import registry_workflow
+from temporal_agent_kit.web import registry_revision
 from temporal_agent_kit.web.registry_changes import change_registry, registered
 from temporal_agent_kit.web.registry_store import (
     RegisteredAgent,
+    RegisteredEvalSuite,
     RegistrySnapshot,
     StaleRegistry,
     VersionedSnapshot,
@@ -31,9 +32,9 @@ from temporal_agent_kit.web.registry_workflow import (
     workflow_registry_store,
 )
 
-# A history of the registry workflow at REGISTRY_WORKFLOW_REVISION 1: two writes, then a
-# continue-as-new to revision 2. A later revision of the workflow must still replay it.
-REVISION_1_HISTORY = Path(__file__).parent / "registry_workflow_revision_1.history.json"
+# Histories of the registry workflow at each REGISTRY_WORKFLOW_REVISION: two writes, then a
+# continue-as-new to the next revision. A later revision of the workflow must still replay them.
+RECORDED_HISTORIES = sorted(Path(__file__).parent.glob("registry_workflow_revision_*.history.json"))
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -60,6 +61,19 @@ def _agent(key: str) -> RegisteredAgent:
         task_queue=f"{key}-queue",
         label=key.title(),
         description=f"The {key} agent.",
+    )
+
+
+def _suite(key: str) -> RegisteredEvalSuite:
+    return RegisteredEvalSuite(
+        key=key,
+        workflow_type=f"{key.title()}Evals",
+        task_queue=f"{key}-queue",
+        label=key.title(),
+        description=f"The {key} suite.",
+        schema_document={"eval_suite": f"{key.title()}Evals", "checks": ["c"], "observations": []},
+        checks=["c"],
+        observations=[],
     )
 
 
@@ -130,7 +144,9 @@ async def test_a_newer_revision_continues_the_registry_as_new_with_its_document(
         await store.write(RegistrySnapshot.of([_agent("a")]), 0)
     first_run = (await env.client.get_workflow_handle(registry_id).describe()).run_id
 
-    monkeypatch.setattr(registry_workflow, "REGISTRY_WORKFLOW_REVISION", 2)
+    monkeypatch.setattr(
+        registry_revision, "REGISTRY_WORKFLOW_REVISION", registry_revision.REGISTRY_WORKFLOW_REVISION + 1
+    )
     async with workflow_registry_store(env.client) as store:
         async with asyncio.timeout(10):
             while (await env.client.get_workflow_handle(registry_id).describe()).run_id == first_run:
@@ -145,26 +161,33 @@ async def test_a_newer_revision_continues_the_registry_as_new_with_its_document(
         assert (await env.client.get_workflow_handle(registry_id).describe()).run_id == second_run
 
 
-async def test_an_older_revision_does_not_move_the_registry_back(
+async def test_an_older_revision_neither_reads_nor_moves_a_newer_registry(
     env: WorkflowEnvironment, prefix: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An older server's models would drop the fields a newer revision added, so its worker fails
+    the newer run's tasks instead of answering, writing or continuing it as new without them."""
     registry_id = f"{prefix}-agent-kit-registry"
-    monkeypatch.setattr(registry_workflow, "REGISTRY_WORKFLOW_REVISION", 3)
+    current = registry_revision.REGISTRY_WORKFLOW_REVISION
+    monkeypatch.setattr(registry_revision, "REGISTRY_WORKFLOW_REVISION", current + 1)
     async with workflow_registry_store(env.client) as store:
         await store.write(RegistrySnapshot.of([_agent("a")]), 0)
-    run = (await env.client.get_workflow_handle(registry_id).describe()).run_id
+    handle = env.client.get_workflow_handle(registry_id)
+    run = (await handle.describe()).run_id
 
-    monkeypatch.setattr(registry_workflow, "REGISTRY_WORKFLOW_REVISION", 2)
-    async with workflow_registry_store(env.client) as store:
-        assert list((await store.read()).snapshot.agents) == ["a"]
+    monkeypatch.setattr(registry_revision, "REGISTRY_WORKFLOW_REVISION", current)
+    async with Worker(env.client, task_queue=registry_id, workflows=[AgentRegistryWorkflow]):
+        with pytest.raises(WorkflowQueryFailedError, match="newer than this server's"):
+            async with asyncio.timeout(10):
+                await handle.query(AgentRegistryWorkflow.read)
 
-    assert (await env.client.get_workflow_handle(registry_id).describe()).run_id == run
+    described = await handle.describe()
+    assert described.run_id == run
+    assert described.status == WorkflowExecutionStatus.RUNNING
 
 
-async def test_the_recorded_revision_1_history_replays() -> None:
-    history = WorkflowHistory.from_json(
-        "agent-kit-registry", REVISION_1_HISTORY.read_text()
-    )
+@pytest.mark.parametrize("recorded", RECORDED_HISTORIES, ids=lambda path: path.name)
+async def test_every_recorded_revisions_history_replays(recorded: Path) -> None:
+    history = WorkflowHistory.from_json("agent-kit-registry", recorded.read_text())
     await Replayer(
         workflows=[AgentRegistryWorkflow], data_converter=pydantic_data_converter
     ).replay_workflow(history)
@@ -177,13 +200,18 @@ async def test_record_the_current_revisions_history(
     test's undeclared outputs. Runs only with ``--test_env=AGENT_KIT_RECORD_REGISTRY_HISTORY=1``."""
     if not os.environ.get("AGENT_KIT_RECORD_REGISTRY_HISTORY"):
         pytest.skip("Set AGENT_KIT_RECORD_REGISTRY_HISTORY=1 to record the history.")
-    revision = registry_workflow.REGISTRY_WORKFLOW_REVISION
+    revision = registry_revision.REGISTRY_WORKFLOW_REVISION
     registry_id = f"{prefix}-agent-kit-registry"
     async with workflow_registry_store(env.client) as store:
         await store.write(RegistrySnapshot.of([_agent("a")]), 0)
-        await store.write(RegistrySnapshot.of([_agent("a"), _agent("b")]), 1)
+        await store.write(
+            RegistrySnapshot(
+                agents={"a": _agent("a"), "b": _agent("b")}, eval_suites={"s": _suite("s")}
+            ),
+            1,
+        )
         first_run = (await env.client.get_workflow_handle(registry_id).describe()).run_id
-        monkeypatch.setattr(registry_workflow, "REGISTRY_WORKFLOW_REVISION", revision + 1)
+        monkeypatch.setattr(registry_revision, "REGISTRY_WORKFLOW_REVISION", revision + 1)
         await store.ensure_revision()
         handle = env.client.get_workflow_handle(registry_id, run_id=first_run)
         async with asyncio.timeout(10):

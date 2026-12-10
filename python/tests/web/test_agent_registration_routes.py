@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from temporal_agent_kit.web import AgentRegistration, create_agent_kit_app
+from temporal_agent_kit.web import AgentRegistration, Registrations, create_agent_kit_app
 from temporal_agent_kit.web import app as app_module
 from temporal_agent_kit.web.memory_registry_store import (
     InMemoryRegistryStore,
@@ -194,7 +194,9 @@ async def test_startup_registrations_are_in_the_registry_once_the_app_starts(
     store = InMemoryRegistryStore(RegistrySnapshot.of([]))
     app = create_agent_kit_app(
         registry_store=in_memory_registry_store(store),
-        registrations=[AgentRegistration.model_validate(_registration(schema=SCHEMA))],
+        registrations=Registrations(
+            agents=[AgentRegistration.model_validate(_registration(schema=SCHEMA))]
+        ),
     )
 
     async with app.router.lifespan_context(app):
@@ -208,10 +210,12 @@ def test_startup_registrations_the_rules_refuse_fail_before_the_app_is_built() -
     with pytest.raises(RegistryConflict):
         create_agent_kit_app(
             registry_store=in_memory_registry_store(),
-            registrations=[
-                AgentRegistration.model_validate(_registration("a", workflow_type="Same")),
-                AgentRegistration.model_validate(_registration("b", workflow_type="Same")),
-            ],
+            registrations=Registrations(
+                agents=[
+                    AgentRegistration.model_validate(_registration("a", workflow_type="Same")),
+                    AgentRegistration.model_validate(_registration("b", workflow_type="Same")),
+                ]
+            ),
         )
 
 

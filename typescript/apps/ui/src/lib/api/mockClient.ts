@@ -403,20 +403,36 @@ export class MockAgentApi implements AgentApi {
     };
   }
 
-  /* No suites or runs: the eval panes' own fixtures are at `?mock=evals`. */
+  /* No eval suites or runs. */
   async listEvalSuites(): Promise<EvalSuitesResponse> {
     return { eval_suites: [] };
+  }
+
+  async registerEvalSuites(_suites: AgentRegistration[]): Promise<EvalSuitesResponse> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async evalSuiteRegistration(key: string): Promise<AgentRegistration> {
+    throw new Error(`No eval suite ${key} is registered.`);
+  }
+
+  async retireEvalSuite(key: string): Promise<void> {
+    throw new Error(`No eval suite ${key} is registered.`);
+  }
+
+  async deleteEvalSuite(key: string): Promise<void> {
+    throw new Error(`No eval suite ${key} is registered.`);
   }
 
   async startEvalRun(_request: StartEvalRunRequest): Promise<EvalRunSummary> {
     throw new Error("This fixture registers no eval suites.");
   }
 
-  async listEvalRuns(_options?: { sessionId?: WorkflowId; pageToken?: string }): Promise<EvalRunsPage> {
+  async listEvalRuns(_options?: { pageToken?: string }): Promise<EvalRunsPage> {
     return { evals: [], next_page_token: null };
   }
 
-  async getEvalRun(_workflowId: WorkflowId): Promise<EvalRunDetail | null> {
+  async getEvalRun(_workflowId: WorkflowId, _runId?: string): Promise<EvalRunDetail | null> {
     return null;
   }
 }

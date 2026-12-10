@@ -16,7 +16,7 @@ from temporal_agent_kit.web import agent_commands, create_agent_kit_app
 from temporal_agent_kit.web import app as app_module
 from temporal_agent_kit.web.agent_commands import (
     AgentCommandError,
-    add_agents,
+    add_registry,
     delete_agent,
     format_agents,
     list_agents,
@@ -108,15 +108,39 @@ def registry_file(tmp_path: Path) -> Path:
 async def test_add_registers_a_files_agents_with_their_schema_documents(
     store: InMemoryRegistryStore, registry_file: Path
 ) -> None:
-    assert add_agents(registry_file, SERVER) == ["briefed", "plain"]
+    assert add_registry(registry_file, SERVER) == ["briefed", "plain"]
 
     stored = (await store.read()).snapshot.agents
     assert stored["briefed"].schema_document == SCHEMA
     assert stored["plain"].schema_document is None
 
 
+def test_a_file_the_registry_refuses_registers_nothing(
+    store: InMemoryRegistryStore, registry_file: Path
+) -> None:
+    """A suite of an agent's workflow type is refused before the agents are sent."""
+    suite_schema = {"eval_suite": "PlainAgent", "checks": [], "observations": []}
+    (registry_file.parent / "schemas" / "PlainAgent.evals.json").write_text(json.dumps(suite_schema))
+    registry_file.write_text(
+        REGISTRY
+        + """
+[[eval_suites]]
+key = "plain-evals"
+workflow_type = "PlainAgent"
+task_queue = "plain-queue"
+label = "Plain evals"
+schema = "schemas/PlainAgent.evals.json"
+description = "Scores nothing."
+"""
+    )
+
+    with pytest.raises(ValueError, match="PlainAgent"):
+        add_registry(registry_file, SERVER)
+    assert list_agents(SERVER) == []
+
+
 def test_list_retire_and_delete(store: InMemoryRegistryStore, registry_file: Path) -> None:
-    add_agents(registry_file, SERVER)
+    add_registry(registry_file, SERVER)
 
     retire_agent("plain", SERVER)
     listed: dict[str, Any] = {agent["key"]: agent for agent in list_agents(SERVER)}

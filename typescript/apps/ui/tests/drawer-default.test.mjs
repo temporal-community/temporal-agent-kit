@@ -14,7 +14,7 @@ describe("the bottom drawer default", () => {
   afterEach(() => delete globalThis.window);
 
   it("opens the workflow timeline", () => {
-    assert.match(app, /deskDrawer\.groups\.length === 0 && !home\) deskDrawer\.openPane\(\{ kind: "timeline" \}\)/);
+    assert.match(app, /deskDrawer\.groups\.length === 0 && !listing\) deskDrawer\.openPane\(\{ kind: "timeline" \}\)/);
   });
 
   it("uses the transport overview for either lone trace", () => {

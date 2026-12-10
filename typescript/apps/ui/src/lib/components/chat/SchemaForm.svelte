@@ -257,7 +257,7 @@
         options={field.required ? (field.choices ?? []) : [{ value: "", label: "(unset)" }, ...(field.choices ?? [])]}
         placeholder={field.required ? "Choose…" : undefined}
         value={String(values[field.name] ?? "")}
-        onchange={(event) => (values[field.name] = event.currentTarget.value)}
+        onchange={(picked) => (values[field.name] = picked)}
       />
     {:else if field.kind === "textarea" || field.kind === "json"}
       <textarea
@@ -309,7 +309,7 @@
                 options={field.item.choices ?? []}
                 placeholder="Choose…"
                 value={String(entry ?? "")}
-                onchange={(event) => setItem(field, index, event.currentTarget.value)}
+                onchange={(picked) => setItem(field, index, picked)}
               />
             {:else}
               <input

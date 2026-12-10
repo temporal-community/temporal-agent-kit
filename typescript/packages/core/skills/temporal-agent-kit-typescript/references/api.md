@@ -99,6 +99,22 @@ agent-kit-codegen agent.schema.json -o Agent.ts
 The code generator is distributed as `@temporalio/agent-kit-codegen`. Regenerate and commit
 client types after changing handlers, state, or init data. Never patch generated types manually.
 
+## Evaluate turns
+
+`GET /api/eval-suites` lists the registered eval suites, each with its checks and observations by
+evaluator name and its worker poller status. `POST /api/evals` starts a suite on a session's
+current run, evaluating it up to and including `turn_number`:
+
+```bash
+curl --fail-with-body http://localhost:8000/api/evals \
+  -H 'Content-Type: application/json' \
+  -d '{"suite":"openai-hello-evals","session_id":"the-workflow-id","turn_number":1}'
+```
+
+`GET /api/evals` lists the registered suites' runs a page at a time, newest first, whoever started
+them, each with the turn it evaluates as `source` and, once it completes, the suite's `verdict`. `GET /api/evals/{workflow_id}` returns one run
+with its `EvalSuiteResult` once it completes, or its error's type and message when it fails.
+
 ## Registry and deployment
 
 `agents.toml` declares a key, workflow type, task queue, label, description, and optional schema
@@ -108,6 +124,8 @@ never imports your agent implementation. It keeps its registry in a Temporal wor
 console) adds to while it runs; registering a key again replaces it. A retired agent starts no
 sessions but its sessions stay listed; a deleted one leaves the registry and its sessions leave the
 list. The server lists only sessions of its registry's workflow types on their task queues.
+`[[eval_suites]]` entries register eval suites the same way, with a required schema written from
+the suite class; `POST /api/eval-suites` registers them while the server runs.
 
 The built-in local payload store is for processes sharing a host/filesystem. For a multi-host
 deployment, configure a shared offload store consistently across clients, workers, and server.

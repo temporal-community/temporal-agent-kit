@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -37,6 +36,13 @@ from temporal_agent_kit.web.agent_starts import (
     InvalidStartData,
     validated_start_data,
 )
+from temporal_agent_kit.web.evals import (
+    EvalSuiteRetired,
+    UnknownSession,
+    get_eval_run,
+    list_eval_runs,
+    start_eval_run,
+)
 from temporal_agent_kit.web.file_view import (
     FileViewError,
     FileViewRequest,
@@ -49,8 +55,13 @@ from temporal_agent_kit.web.registry import (
     AgentDescriptor,
     AgentRegistration,
     AgentRegistry,
+    EvalSuiteDescriptor,
+    EvalSuiteRegistration,
     InvalidRegistration,
+    Registrations,
+    eval_suite_registration_of,
     registered_agent,
+    registered_eval_suite,
     registration_of,
     registry_view,
 )
@@ -58,10 +69,14 @@ from temporal_agent_kit.web.registry_changes import (
     RegistryBusy,
     RegistryConflict,
     UnknownAgent,
+    UnknownEvalSuite,
     change_registry,
     deleted,
+    deleted_eval_suite,
     registered,
+    registered_eval_suites,
     retired,
+    retired_eval_suite,
 )
 from temporal_agent_kit.web.registry_store import (
     AgentRegistryStore,
@@ -89,6 +104,24 @@ class RegisterAgentsRequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agents: list[AgentRegistration] = Field(min_length=1)
+
+
+class RegisterEvalSuitesRequestBody(BaseModel):
+    """Eval suites to register together: all of them or none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    eval_suites: list[EvalSuiteRegistration] = Field(min_length=1)
+
+
+class StartEvalRunRequestBody(BaseModel):
+    """A suite by key, to run on a session's current run up to and including a turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    suite: str
+    session_id: str
+    turn_number: int = Field(ge=1)
 
 
 class CreateSessionRequestBody(BaseModel):
@@ -139,7 +172,7 @@ class CallbackResultRequestBody(BaseModel):
 def create_agent_kit_app(
     *,
     registry_store: RegistryStoreFactory = workflow_registry_store,
-    registrations: Sequence[AgentRegistration] = (),
+    registrations: Registrations | None = None,
     static_dir: Path | str | None = None,
     index_file: str = "index.html",
     states_file: str | None = None,
@@ -151,8 +184,9 @@ def create_agent_kit_app(
         registry_store: Builds the store the server keeps its agent registry in, from its
             Temporal client. The default keeps it in a Temporal workflow, served by a worker
             inside this app.
-        registrations: Agents to register when the app starts, all of them or none, as
-            ``POST /api/agents`` registers them. A refused registration fails the startup.
+        registrations: Agents and eval suites to register when the app starts, all of them or
+            none, as ``POST /api/agents`` and ``POST /api/eval-suites`` register them. A refused
+            registration fails the startup.
         static_dir: Optional directory containing static UI assets. When omitted,
             the packaged Vite UI is served if it is present in the installed package.
         index_file: File in ``static_dir`` served from ``/``.
@@ -184,13 +218,19 @@ def create_agent_kit_app(
 
         async with registry_store(app.state.temporal) as store:
             app.state.registry_store = store
-            if startup_agents:
-                await change_registry(store, lambda snapshot: registered(snapshot, startup_agents))
+            if startup_agents or startup_suites:
+                await change_registry(store, register_at_startup)
             yield
 
     # Checked before the app is built, so a bad registration is reported before anything starts.
-    startup_agents = [registered_agent(registration) for registration in registrations]
-    registered(RegistrySnapshot(), startup_agents)
+    startup = registrations or Registrations()
+    startup_agents = [registered_agent(registration) for registration in startup.agents]
+    startup_suites = [registered_eval_suite(registration) for registration in startup.eval_suites]
+
+    def register_at_startup(snapshot: RegistrySnapshot) -> RegistrySnapshot:
+        return registered_eval_suites(registered(snapshot, startup_agents), startup_suites)
+
+    register_at_startup(RegistrySnapshot())
 
     async def current_registry() -> AgentRegistry:
         store: AgentRegistryStore = app.state.registry_store
@@ -286,6 +326,119 @@ def create_agent_kit_app(
         """Remove ``key`` from the registry. Its sessions leave the session list."""
         await change_registry(app.state.registry_store, lambda current: deleted(current, key))
         return JSONResponse(content={"ok": True}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/eval-suites")
+    async def list_eval_suites():
+        """The registered eval suites, each with its evaluators by role and whether a worker is
+        polling its queue. ``no-store``, as ``GET /api/agents`` is."""
+        suites = (await current_registry()).eval_suites
+        workers = await describe_task_queue_workers(
+            app.state.temporal,
+            (suite.task_queue for suite in suites),
+        )
+        content = {
+            "eval_suites": [
+                {
+                    **asdict(suite),
+                    "worker": asdict(workers.for_task_queue(suite.task_queue)),
+                }
+                for suite in suites
+            ]
+        }
+        return JSONResponse(content=content, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/eval-suites/{key}/registration")
+    async def eval_suite_registration(key: str):
+        """``key`` as it was registered, so sending it to ``POST /api/eval-suites`` registers it
+        again."""
+        store: AgentRegistryStore = app.state.registry_store
+        suite = (await store.read()).snapshot.eval_suites.get(key)
+        if suite is None:
+            raise UnknownEvalSuite(key)
+        return JSONResponse(
+            content=eval_suite_registration_of(suite).model_dump(mode="json", by_alias=True),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/eval-suites")
+    async def register_eval_suites(req: RegisterEvalSuitesRequestBody):
+        """Register every eval suite in the body, or none of them. A registered key is replaced
+        and made active again."""
+        suites = [registered_eval_suite(registration) for registration in req.eval_suites]
+        snapshot = await change_registry(
+            app.state.registry_store, lambda current: registered_eval_suites(current, suites)
+        )
+        keys = {suite.key for suite in suites}
+        view = registry_view(snapshot)
+        return JSONResponse(
+            content={"eval_suites": [asdict(s) for s in view.eval_suites if s.key in keys]},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/eval-suites/{key}/retire")
+    async def retire_eval_suite(key: str):
+        """Stop offering ``key`` for new runs. Its runs stay listed."""
+        await change_registry(
+            app.state.registry_store, lambda current: retired_eval_suite(current, key)
+        )
+        return JSONResponse(content={"ok": True}, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/eval-suites/{key}")
+    async def delete_eval_suite(key: str):
+        """Remove ``key`` from the registry. Its runs leave the run list."""
+        await change_registry(
+            app.state.registry_store, lambda current: deleted_eval_suite(current, key)
+        )
+        return JSONResponse(content={"ok": True}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/evals")
+    async def list_eval_runs_route(
+        page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+        page_token: str | None = None,
+    ):
+        """One page of the registered suites' runs, newest first, whoever started them. Pass
+        ``next_page_token`` back as ``page_token`` for the next; it is ``null`` on the last
+        page."""
+        page = await list_eval_runs(
+            app.state.temporal,
+            await current_registry(),
+            page_size=page_size,
+            page_token=page_token,
+        )
+        return JSONResponse(
+            content=page.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/evals")
+    async def start_eval_run_route(req: StartEvalRunRequestBody):
+        """Start a registered suite on a session's current run, up to and including a turn."""
+        registry = await current_registry()
+        suite: EvalSuiteDescriptor | None = registry.eval_suite(req.suite)
+        if suite is None:
+            raise UnknownEvalSuite(req.suite)
+        run = await start_eval_run(
+            app.state.temporal,
+            registry,
+            suite,
+            session_id=req.session_id,
+            turn_number=req.turn_number,
+        )
+        return JSONResponse(
+            content=run.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/api/evals/{workflow_id}")
+    async def get_eval_run_route(workflow_id: str, run_id: str | None = None):
+        """One run with its result once it completes, or why it failed: ``run_id``'s, or the
+        workflow ID's latest run."""
+        detail = await get_eval_run(
+            app.state.temporal, await current_registry(), workflow_id, run_id
+        )
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"No eval run {workflow_id!r}.")
+        return JSONResponse(
+            content=detail.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/sessions")
     async def list_sessions_route(
@@ -489,6 +642,24 @@ def create_agent_kit_app(
     async def unknown_agent_handler(request, exc):
         return JSONResponse(
             status_code=404, content={"error": "unknown_agent", "message": str(exc)}
+        )
+
+    @app.exception_handler(UnknownEvalSuite)
+    async def unknown_eval_suite_handler(request, exc):
+        return JSONResponse(
+            status_code=404, content={"error": "unknown_eval_suite", "message": str(exc)}
+        )
+
+    @app.exception_handler(UnknownSession)
+    async def unknown_session_handler(request, exc):
+        return JSONResponse(
+            status_code=404, content={"error": "unknown_session", "message": str(exc)}
+        )
+
+    @app.exception_handler(EvalSuiteRetired)
+    async def eval_suite_retired_handler(request, exc):
+        return JSONResponse(
+            status_code=409, content={"error": "eval_suite_retired", "message": str(exc)}
         )
 
     @app.exception_handler(InvalidRegistration)

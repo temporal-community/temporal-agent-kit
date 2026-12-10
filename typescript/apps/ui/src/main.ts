@@ -49,12 +49,7 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).has("mock")) {
   }
 }
 
-const evalsPrototype = import.meta.env.DEV && new URLSearchParams(location.search).get("mock") === "evals";
-if (evalsPrototype) {
-  mount((await import("./prototypes/evals/Harness.svelte")).default, { target });
-} else {
-  mount(App, { target, props: { api } });
-}
+mount(App, { target, props: { api } });
 
 /* Dev-only: the live server and the `?mock=` fixtures to switch between, in the dev tools
    button's panel. On every dev page, so the way back to a fixture is always there. */

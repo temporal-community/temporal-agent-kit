@@ -1,8 +1,5 @@
 <script lang="ts" module>
   import { keptColumns } from "$lib/state/keptColumns";
-  import type { EvaluatorResult } from "./evalRuns.svelte";
-
-  export type Score = { name: string; result: EvaluatorResult };
 
   /* Kept across reloads, as the Agent Bay keeps its columns. */
   const SCORE_COLUMNS = keptColumns("temporal-agent-ui.eval-scores-columns");
@@ -12,8 +9,7 @@
   /* A suite run's `EvalSuiteResult`: a Reading for the counts, then the evaluators in the
      console's DataTable, the way Eval suites lists suites. An evaluator with more to say opens it
      under its own row, as a Logs row does. Drawn by each result's shape; nothing reads an
-     evaluator's name, and pass or fail is only ever the evaluator's or the suite's own verdict. */
-  import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
+     evaluator's name, and pass or fail is only ever a check's outcome or the suite's verdict. */
   import DataTable, { type DataColumn } from "$lib/components/primitives/DataTable.svelte";
   import EmptyState from "$lib/components/primitives/EmptyState.svelte";
   import Reading from "$lib/components/primitives/Reading.svelte";
@@ -21,39 +17,58 @@
   import StatusChip from "$lib/components/primitives/StatusChip.svelte";
   import { formatDuration, formatElapsedDuration } from "$lib/state/replayLog";
   import { sessionAge } from "$lib/state/sessionHistory";
-  import { ChevronRight, FlaskConical, Timer } from "@lucide/svelte";
-  import type { Attachment } from "svelte/attachments";
+  import { ChevronRight, FlaskConical, Plus, Timer } from "@lucide/svelte";
+  import Chip from "$lib/components/primitives/Chip.svelte";
   import { SvelteSet } from "svelte/reactivity";
   import Breakable from "./Breakable.svelte";
   import OutcomeGlyph from "./OutcomeGlyph.svelte";
   import VerdictChip from "./VerdictChip.svelte";
-  import { countsOf, evals, GLYPH_HUE, GLYPHS, glyphFor, rollup, scoreWord } from "./evalRuns.svelte";
+  import { countsOf, evals, GLYPH_HUE, GLYPHS, glyphFor, rollup, scoresOf, scoreWord, type Score } from "$lib/state/evalRuns.svelte";
   import type { AgentApi } from "$lib/api/client";
   import { onMount } from "svelte";
 
-  let { api }: { api?: AgentApi } = $props();
+  /* `onNewRun` starts one, where the desk starts runs: its empty state offers it. `onOpenSession`
+     opens the evaluated session in agents. */
+  let { api, onNewRun, onOpenSession }: { api?: AgentApi; onNewRun?: () => void; onOpenSession?: (sessionId: string) => void } = $props();
+
+  /* The session's own link, so a new tab or window opens it too; a plain click opens it here. */
+  const sessionHref = (sessionId: string) => `?v=agents&s=${encodeURIComponent(sessionId)}`;
+  function openSession(event: MouseEvent, sessionId: string): void {
+    if (!onOpenSession || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpenSession(sessionId);
+  }
   onMount(() => {
     if (api) void evals.connect(api);
+  });
+  /* A finished run's result is read when it is opened, not with the list. */
+  $effect(() => {
+    const run = evals.current;
+    if (run && !run.detailed && run.status !== "running") void evals.loadResult(run.id);
   });
 
   const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
   const took = (ms: number) => (ms < 10_000 ? formatElapsedDuration(ms) : formatDuration(ms / 1000));
 
-  /** A value's reading: "87.5 / 100" when its range counts up from zero, else the value and its
-      bounds. None when there's no value, as a verdict-only result has none. */
-  function reading(r: EvaluatorResult): string | undefined {
-    if (r.status !== "completed" || r.value === null) return undefined;
-    if (typeof r.value !== "number") return r.value;
-    if (!r.value_range) return num(r.value);
-    const [lo, hi] = r.value_range;
-    return lo === 0 ? `${num(r.value)} / ${num(hi)}` : `${num(r.value)} (${num(lo)} to ${num(hi)})`;
+  /** A value is structured when it is an evaluator's model rather than a number, word or flag:
+      the row shows it compact and opens it whole. */
+  const structured = (v: unknown): v is object => typeof v === "object" && v !== null;
+
+  /** A value's reading: a number with its check's limit when it has one, a word as it is, and a
+      structured value as compact JSON. None when the result has no value. */
+  function reading(sc: Score): string | undefined {
+    const v = sc.result.value;
+    if (sc.result.status !== "completed" || v === null) return undefined;
+    if (typeof v === "number") return sc.check?.threshold ? `${num(v)} (max ${num(sc.check.threshold.value)})` : num(v);
+    if (typeof v === "string") return v;
+    return JSON.stringify(v);
   }
 
   const firstLine = (text: string | null) => text?.split("\n").find((line) => line.trim()) ?? "";
 
   const COLUMNS: DataColumn<Score>[] = [
     { id: "evaluator", header: "Evaluator", value: (s) => s.name, cell: evaluatorCell, rowHeader: true, size: 224, minSize: 140 },
-    { id: "result", header: "Result", value: (s) => reading(s.result) ?? scoreWord(s.result), cell: resultCell, size: 128, minSize: 88 },
+    { id: "result", header: "Result", value: (s) => reading(s) ?? scoreWord(s), cell: resultCell, size: 128, minSize: 88 },
     { id: "note", header: "Note", value: (s) => firstLine(s.result.reasoning), cell: noteCell, sortable: false }
   ];
 
@@ -61,48 +76,27 @@
      report, in the glyph and hue the table draws it with. A state with none is left out, as
      Latency leaves out a kind that never ran, so a red cross never stands beside a zero. */
   const capital = (word: string) => word[0].toUpperCase() + word.slice(1);
-  function readingFor(results: EvaluatorResult[], tookMs: number): Metric[] {
+  function readingFor(scores: Score[], tookMs: number): Metric[] {
     return [
       { label: "Duration", value: took(tookMs), tone: "strong", icon: Timer, hue: "--text-3" },
-      ...countsOf(results).map((c): Metric => ({ label: capital(c.word), value: num(c.count), icon: GLYPHS[c.glyph], hue: GLYPH_HUE[c.glyph] }))
+      ...countsOf(scores).map((c): Metric => ({ label: capital(c.word), value: num(c.count), icon: GLYPHS[c.glyph], hue: GLYPH_HUE[c.glyph] }))
     ];
-  }
-
-  /* The run whose scored turn is shown whole; another run starts short. */
-  let turnOpen = $state("");
-  /* Whether the short turn cuts anything: the request past its line, or the reply past its two.
-     Measured, as LongContent measures, again when the text or the pane's width changes. */
-  let turnCut = $state(false);
-  function measureTurn(text: string): Attachment<HTMLElement> {
-    void text;
-    return (node) => {
-      const read = () => {
-        if (node.classList.contains("open")) return;
-        const req = node.querySelector<HTMLElement>(".req");
-        const rep = node.querySelector<HTMLElement>(".rep");
-        turnCut = Boolean((req && req.scrollWidth > req.clientWidth) || (rep && rep.scrollHeight > rep.clientHeight + 1));
-      };
-      read();
-      const observer = new ResizeObserver(read);
-      observer.observe(node);
-      return () => observer.disconnect();
-    };
   }
 
   /* Open evaluators, by run and name, so another run starts with none open and a run keeps its own. */
   const open = new SvelteSet<string>();
   const toggle = (key: string) => (open.has(key) ? open.delete(key) : open.add(key));
-  /* A row opens when it has more than its line shows: reasoning, details, or a label too long for its cell. */
-  const hasDetails = (r: EvaluatorResult) => r.details != null && Object.keys(r.details).length > 0;
-  const opens = (sc: Score) => Boolean(sc.result.reasoning?.trim()) || typeof sc.result.value === "string" || hasDetails(sc.result);
+  /* A row opens when it has more than its line shows: reasoning, a structured value, its rule's
+     error, or a label too long for its cell. */
+  const opens = (sc: Score) =>
+    Boolean(sc.result.reasoning?.trim()) || typeof sc.result.value === "string" || structured(sc.result.value) || Boolean(sc.check?.error);
 </script>
 
 {#if evals.current}
   {@const run = evals.current}
-  {@const turn = run.session.turns.find((t) => t.number === run.turn)}
-  {@const entries = run.result ? Object.entries(run.result.results) : []}
+  {@const scores = run.result ? scoresOf(run.result) : []}
   {@const age = sessionAge(run.startedAt / 1000, Date.now())}
-  {@const outcome = run.status === "completed" && run.result ? rollup(run.result.results) : null}
+  {@const outcome = run.status === "completed" && run.result ? rollup(scores) : null}
   <div class="scores">
     <div class="pad">
       <header>
@@ -121,48 +115,28 @@
         <p class="sub">Turn {run.turn} · <span title={age.long}>{age.short === "now" ? "just now" : `${age.short} ago`}</span></p>
       </header>
 
-      <!-- What the scores judge, before them: the request on one line, the reply clamped. -->
-      <!-- Only a turn whose text is known: a live session's turns are numbers until its
-           transcript is read. -->
-      {#if turn?.request}
-        {@const whole = turnOpen === run.id}
-        <!-- Short by default, so the scores stay near the top; a disclosure, as an evaluator row is,
-             so the whole turn is a click or Enter away at any zoom, not only a pointer's tip. -->
-        {@const opens = whole || turnCut}
-        <!-- Only a turn that is cut short opens: a caret on one that is already whole promises
-             more than there is. -->
-        <section class={["turn", whole && "open"]} aria-label="Evaluated turn" {@attach measureTurn(turn.request + turn.reply)}>
-          {#snippet lines()}
-            <span class="turn-head">
-              <span class="kicker">Evaluated turn</span>
-              {#if opens}<span class="trace-glyph"><ChevronRight class="disclosure-chevron" size={13} aria-hidden="true" /></span>{/if}
-            </span>
-            <span class={["req", !whole && "fade-end"]} dir="auto">{markdownToText(turn.request)}</span>
-            {#if turn.reply}<span class="rep" dir="auto">{turn.reply}</span>{/if}
-          {/snippet}
-          {#if opens}
-            <button type="button" class="turn-line disclosure" aria-expanded={whole} onclick={() => (turnOpen = whole ? "" : run.id)}>{@render lines()}</button>
-          {:else}
-            <div class="turn-line">{@render lines()}</div>
-          {/if}
-        </section>
-      {/if}
-
-      {#if run.status === "running"}
+      {#if run.readError}
+        <div class="failure" role="alert">
+          <p>Couldn't read this run: {run.readError}</p>
+          <Chip size="sm" fill="quiet" onclick={() => void evals.retryResult(run.id)}>Try again</Chip>
+        </div>
+      {:else if run.status === "running"}
         <p class="waiting" aria-live="polite">The suite reports its results when it finishes.</p>
-      {:else if run.status === "failed"}
+      {:else if !run.detailed}
+        <p class="waiting" aria-live="polite">Loading its results…</p>
+      {:else if run.status === "failed" || run.failure}
+        <!-- A completed run carries a failure too when its result is one this server can't read. -->
         <p class="failure" role="alert">
           {#if run.failure}<span class="failure-type mono">{run.failure.type}</span>{run.failure.message}{:else}The suite failed before reporting results.{/if}
         </p>
       {:else}
         <Reading
           label="Evaluators"
-          headline={readingFor(entries.map(([, r]) => r), run.tookMs ?? 0)}
+          headline={readingFor(scores, run.tookMs ?? 0)}
         />
       {/if}
     </div>
-    {#if run.status === "completed" && entries.length}
-      {@const scores = entries.map(([name, result]) => ({ name, result }))}
+    {#if run.status === "completed" && scores.length}
       <!-- Draw the glyphs in once, only when this run finished while the page watched it. -->
       {@const settle = run.finishedAt !== undefined && Date.now() - run.finishedAt < 1_000}
       <div class={["table", settle && "settle"]}>
@@ -184,19 +158,33 @@
     {/if}
 
     <dl class="pad ids">
-      <div><dt class="kicker">Eval run</dt><dd>{run.id}</dd></div>
-      <div><dt class="kicker">Session</dt><dd>{run.session.workflowId}</dd></div>
+      <div><dt class="kicker">Eval run</dt><dd>{run.workflowId}</dd></div>
+      <div><dt class="kicker">Eval run ID</dt><dd>{run.id}</dd></div>
+      <div>
+        <dt class="kicker">Session</dt>
+        <dd>
+          {#if run.session.workflowId}
+            <a class="session-link" href={sessionHref(run.session.workflowId)} onclick={(event) => openSession(event, run.session.workflowId)}>{run.session.workflowId}</a>
+          {:else}Unknown{/if}
+        </dd>
+      </div>
       {#if run.session.runId || run.result}<div><dt class="kicker">Session run</dt><dd>{run.session.runId || run.result?.source.run_id}</dd></div>{/if}
     </dl>
   </div>
 {:else}
-  <EmptyState title="No results to show" icon={FlaskConical}>
-    <p>Run a suite on a turn, or pick a run.</p>
+  <EmptyState title="No eval run open" icon={FlaskConical}>
+    <p>Pick a run in the sidebar, or start a new one.</p>
+    {#if onNewRun}
+      <Chip fill="solid" tone="accent" onclick={onNewRun}>
+        {#snippet lead()}<Plus size={13} aria-hidden="true" />{/snippet}
+        New eval run
+      </Chip>
+    {/if}
   </EmptyState>
 {/if}
 
 {#snippet evaluatorCell(sc: Score)}
-  {@const glyph = glyphFor(sc.result)}
+  {@const glyph = glyphFor(sc)}
   <span class={["evaluator", `g-${glyph}`]}>
     <!-- The trace's glyph cell: the shared .disclosure rules swap the glyph for the caret on hover
          and keep the caret, turned down, while the row is open. -->
@@ -216,23 +204,25 @@
 {/snippet}
 
 {#snippet scoreDetails(sc: Score)}
-  <!-- What the row's line cuts short: the whole label, the whole reasoning, and any details,
-       drawn as the JSON they are, since the console can't know their shape. -->
+  <!-- What the row's line cuts short: the whole label, the whole reasoning, a structured value
+       drawn as the JSON it is, since the console can't know its shape, and the error a check's
+       own rule raised. -->
   <div class="details">
     {#if typeof sc.result.value === "string"}<p class="value mono">{sc.result.value}</p>{/if}
     {#if sc.result.reasoning}<p class="reason" dir="auto">{sc.result.reasoning}</p>{/if}
-    {#if hasDetails(sc.result)}<pre class="json mono">{JSON.stringify(sc.result.details, null, 2)}</pre>{/if}
+    {#if structured(sc.result.value)}<pre class="json mono">{JSON.stringify(sc.result.value, null, 2)}</pre>{/if}
+    {#if sc.check?.error}<p class="reason mono">{sc.check.error}</p>{/if}
   </div>
 {/snippet}
 
 {#snippet resultCell(sc: Score)}
-  {@const figure = reading(sc.result)}
-  {@const word = scoreWord(sc.result)}
-  <!-- The value when there is one; the verdict beside it in its hue, so a value never stands
-       for pass or fail on its own; else the state in words. -->
+  {@const figure = reading(sc)}
+  {@const word = scoreWord(sc)}
+  <!-- The value when there is one; a check's outcome beside it in its hue, so a value never
+       stands for pass or fail on its own; else the state in words. -->
   <span class="title result fade-end">
     {#if figure !== undefined}<span class="mono figure">{figure}</span>{/if}
-    {#if figure === undefined || sc.result.verdict}<span class={["status", `g-${glyphFor(sc.result)}`]}>{word}</span>{/if}
+    {#if figure === undefined || sc.check}<span class={["status", `g-${glyphFor(sc)}`]}>{word}</span>{/if}
   </span>
 {/snippet}
 
@@ -441,63 +431,8 @@
     overflow-wrap: anywhere;
   }
 
-  /* Tinted as a selected row is: the tint from the pane's inset, the text on the gutter. */
-  .turn {
-    margin-inline: calc(var(--pane-inset) - var(--gutter));
-    background: var(--surface-2);
-  }
-
-  .turn-line {
-    display: grid;
-    gap: var(--gap-xs);
-    width: 100%;
-    padding: var(--gap-md) calc(var(--gutter) - var(--pane-inset));
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-align: start;
-  }
-
-  /* Inside the box: its edge is the pane's inset, where an outward ring is clipped. */
-  .turn-line:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
-  }
-
-  .turn-head {
-    display: flex;
-    gap: var(--gap-sm);
-    align-items: center;
-  }
-
-  .req,
-  .rep {
-    display: block;
-    font-size: var(--font-md);
-    overflow-wrap: anywhere;
-  }
-
-  .turn:not(.open) .req {
-    overflow: hidden;
-    white-space: nowrap;
-  }
-
-  /* Two lines until opened, as the Agent Bay clamps a description. */
-  .turn:not(.open) .rep {
-    display: -webkit-box;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  .req {
-    color: var(--text-1);
-  }
-
-  .rep {
-    color: var(--text-3);
+  .failure p {
+    margin: 0 0 var(--gap-sm);
   }
 
   .ids {
@@ -512,5 +447,17 @@
     font-family: var(--font-mono);
     font-size: var(--font-sm);
     overflow-wrap: anywhere;
+  }
+
+  .session-link {
+    color: var(--text-2);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  @media (hover: hover) {
+    .session-link:hover {
+      color: var(--text-1);
+    }
   }
 </style>

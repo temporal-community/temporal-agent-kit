@@ -11,6 +11,8 @@ from temporal_agent_kit.evals.agent_experiment import (
     WorkflowExecution,
 )
 from temporal_agent_kit.evals.eval_workflow import (
+    EVAL_SOURCE_MEMO,
+    EVAL_VERDICT_MEMO,
     AtMost,
     Check,
     CheckOutcome,
@@ -21,6 +23,8 @@ from temporal_agent_kit.evals.evaluators import EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 
 __all__ = [
+    "EVAL_SOURCE_MEMO",
+    "EVAL_VERDICT_MEMO",
     "AgentEvents",
     "AgentExperiment",
     "AgentExperimentInput",

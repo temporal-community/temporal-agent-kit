@@ -1,6 +1,18 @@
 <script lang="ts" module>
   import { BookOpen, LayoutGrid, LayoutList, MessageCircle, Rows3, Rows4, Scale } from "@lucide/svelte";
   import { keptColumns } from "$lib/state/keptColumns";
+  import type { AgentWorker } from "$lib/api/types";
+
+  /** A registered eval suite as Home lists it: that it exists, not what it holds. */
+  export interface HomeSuite {
+    key: string;
+    name: string;
+    description?: string;
+    taskQueue?: string;
+    worker?: AgentWorker;
+    retired?: boolean;
+  }
+
   export const REPO = "https://github.com/temporal-community/temporal-agent-kit";
   export const RELEASES = `${REPO}/releases`;
 
@@ -89,6 +101,7 @@
   /* The bay's columns in the order and at the widths a reader left them, kept across
      reloads. Table slices the app owns, as the TanStack Store atoms the table writes through. */
   const { order: bayColumnOrder, sizing: bayColumnSizing } = keptColumns("temporal-agent-ui.bay-columns");
+  const { order: suiteColumnOrder, sizing: suiteColumnSizing } = keptColumns("temporal-agent-ui.suite-bay-columns");
 
   export function cycleBayDensity(): void {
     bayDensity.key = BAY_DENSITIES[(bayDensityAt() + 1) % BAY_DENSITIES.length].key;
@@ -103,10 +116,11 @@
    * and the counts are the server's; features and setup are fixed docs content, and releases
    * are a log kept in this file. Each pane's status rides in its own head, not the status line.
    */
-  import { ArrowUpRight, Check, Copy, Package, PanelBottom, Play, Plus, ScrollText } from "@lucide/svelte";
+  import { ArrowUpRight, Check, Copy, FlaskConical, Package, PanelBottom, Play, Plus, ScrollText } from "@lucide/svelte";
   import type { AgentDescriptor, JsonRecord, Session } from "$lib/api/types";
   import type { AgentRegistryActions } from "$lib/state/agentRegistration";
   import StartSessionDialog, { agentEntries } from "$lib/components/chat/StartSessionDialog.svelte";
+  import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
   import Chip from "$lib/components/primitives/Chip.svelte";
   import Copyable, { copyText } from "$lib/components/primitives/Copyable.svelte";
   import EmptyState from "$lib/components/primitives/EmptyState.svelte";
@@ -115,7 +129,7 @@
   import StatusChip from "$lib/components/primitives/StatusChip.svelte";
   import { sessionAge } from "$lib/state/sessionHistory";
 
-  type HomePart = "bay" | "setup" | "releases" | "capabilities" | "status";
+  type HomePart = "bay" | "suites" | "setup" | "releases" | "capabilities" | "status";
 
   interface Props {
     part: HomePart;
@@ -129,6 +143,15 @@
     registry?: AgentRegistryActions;
     /** Opens the form that registers agents with the server. */
     onAddAgents?: () => void;
+    /** The registered eval suites, for the suites part. */
+    suites?: HomeSuite[];
+    suitesLoaded?: boolean;
+    suitesError?: string | null;
+    onRefreshSuites?: () => void | Promise<void>;
+    /** Opens the form that registers eval suites with the server. */
+    onAddSuites?: () => void;
+    /** Opens the eval suites dialog on a suite. */
+    onOpenSuite?: (key: string) => void;
     /** The status line stands in the transport's row, so it carries the drawer's switch too. */
     drawerOpen?: boolean;
     onToggleDrawer?: () => void;
@@ -145,6 +168,12 @@
     onRefreshAgents,
     registry,
     onAddAgents,
+    suites = [],
+    suitesLoaded = true,
+    suitesError = null,
+    onRefreshSuites,
+    onAddSuites,
+    onOpenSuite,
     drawerOpen = false,
     onToggleDrawer
   }: Props = $props();
@@ -207,6 +236,21 @@
      anything to list, so it says it couldn't ask rather than that there is nothing. */
   const unreachable = $derived(Boolean(agentsError) && agents.length === 0 && !refreshingAgents);
 
+  /* The suites part: each active suite, its worker, and its task queue, as the bay lists agents.
+     What a suite evaluates and its runs are the Evals view's. */
+  const suiteRows = $derived(suites.filter((suite) => !suite.retired));
+  const suiteWorkerLabel = (suite: HomeSuite) => WORKER_LABELS[suite.worker?.status ?? ""] ?? "Ready";
+  const SUITE_COLUMNS: DataColumn<HomeSuite>[] = [
+    { id: "suite", header: "Eval suite", value: (suite) => suite.name, cell: suiteCell, rowHeader: true },
+    { id: "worker", header: "Worker", value: suiteWorkerLabel, cell: suiteWorkerCell, filter: true, size: 104, minSize: 88, tip: "Ready: a worker is polling this suite's task queue, so a run starts at once.\nNo worker: none is, so a new run waits for one." },
+    { id: "queue", header: "Task queue", value: (suite) => suite.taskQueue ?? "", cell: suiteQueueCell, class: "c-queue", size: 160, minSize: 96, hideBelow: 560, tip: "The Temporal task queue this suite's worker polls" }
+  ];
+  const suiteActions = (suite: HomeSuite) => [
+    { label: "Show details", icon: FlaskConical, run: () => onOpenSuite?.(suite.key) },
+    ...(suite.taskQueue ? [{ label: "Copy task queue", icon: Copy, run: () => void copyText(suite.taskQueue!) }] : [])
+  ];
+  const suitesUnreachable = $derived(Boolean(suitesError) && suites.length === 0 && suitesLoaded);
+
   /* The agent a row was clicked for, or "" for the whole picker: New session's own dialog. */
   let picked = $state<string | null>(null);
 
@@ -255,6 +299,44 @@
         rowActions={bayActions}
         columnOrder={bayColumnOrder}
         columnSizing={bayColumnSizing}
+      />
+    {/if}
+  </div>
+{:else if part === "suites"}
+  <div class="stack home-pane">
+    {#if suitesError && !suitesUnreachable}<p class="error" role="alert">{suitesError}</p>{/if}
+    {#if suitesUnreachable}
+      <EmptyState title="Couldn't reach the server.">
+        <p class="error-detail">{suitesError}</p>
+        {#if onRefreshSuites}<Chip fill="bare" onclick={() => void onRefreshSuites?.()}>Retry</Chip>{/if}
+      </EmptyState>
+    {:else if suiteRows.length === 0}
+      <EmptyState title={suitesLoaded ? "No eval suites are registered yet." : "Loading eval suites…"}>
+        {#if suitesLoaded}<p>Add your eval suites to this server, with an agents.toml or by filling in each one, to run them on your sessions' turns.</p>{/if}
+        <div class="row-of empty-actions">
+          {#if onAddSuites && suitesLoaded}
+            <Chip fill="solid" tone="accent" onclick={onAddSuites}>
+              {#snippet lead()}<Plus size={13} aria-hidden="true" />{/snippet}
+              Add eval suites
+            </Chip>
+          {/if}
+          {#if onRefreshSuites}
+            <Chip fill="bare" disabled={!suitesLoaded} onclick={() => void onRefreshSuites?.()}>Recheck</Chip>
+          {/if}
+        </div>
+      </EmptyState>
+    {:else}
+      <DataTable
+        class={`bay-cols density-${bayDensity.key}`}
+        label="Eval suites"
+        rows={suiteRows}
+        columns={SUITE_COLUMNS}
+        rowKey={(suite) => suite.key}
+        rowProps={(suite) => ({ title: (suite.description && markdownToText(suite.description)) || undefined })}
+        onRowClick={(suite) => onOpenSuite?.(suite.key)}
+        rowActions={suiteActions}
+        columnOrder={suiteColumnOrder}
+        columnSizing={suiteColumnSizing}
       />
     {/if}
   </div>
@@ -338,6 +420,21 @@
 <!-- The bay's cells; DataTable draws the rows and the header around them. -->
 {#snippet agentCell(row: BayRow)}
   <span class="c-main fade-end" dir="auto"><span class="t-head"><span class="t-name">{row.name}</span>{#if row.agent.init_data?.required}{" "}<span class="kicker t-needs">Needs data</span>{/if}</span> <span class="t-desc">{row.summary || row.agent.workflow_type}</span></span>
+{/snippet}
+
+{#snippet suiteCell(suite: HomeSuite)}
+  <span class="c-main fade-end" dir="auto"><span class="t-head"><span class="t-name">{suite.name}</span></span> <span class="t-desc">{(suite.description && markdownToText(suite.description)) || suite.key}</span></span>
+{/snippet}
+
+{#snippet suiteWorkerCell(suite: HomeSuite)}
+  {@const status = suite.worker?.status}
+  <span class="c-worker">
+    <StatusChip plain label={suiteWorkerLabel(suite)} kind={status === "no_worker" ? "stuck" : status === "unknown" ? "idle" : "available"} />
+  </span>
+{/snippet}
+
+{#snippet suiteQueueCell(suite: HomeSuite)}
+  <span class="c-queue-text kicker fade-end" dir="auto">{suite.taskQueue ?? ""}</span>
 {/snippet}
 
 {#snippet runningCell(row: BayRow)}

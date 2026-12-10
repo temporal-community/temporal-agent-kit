@@ -236,7 +236,8 @@ Open <http://localhost:8000> and create a session. `serve` registers the agents 
 is given (`serve one/agents.toml two/agents.toml`), so a single UI can list agents from more than
 one project. A running server takes more without a restart:
 `uv run temporal-agent-kit agents add other/agents.toml`, or "Add agents" in the console.
-`agents list`, `agents retire <key>` and `agents delete <key>` manage what it holds.
+`agents list`, `agents retire <key>` and `agents delete <key>` manage what it holds. The same files
+register eval suites in `[[eval_suites]]` entries; see [Evaluate agent sessions](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/evals.md#run-eval-suites-from-the-console).
 
 That registry is what lists the launchable agents:
 

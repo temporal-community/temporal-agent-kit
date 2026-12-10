@@ -469,7 +469,7 @@ textarea.form-control {
   resize: vertical;
 }
 
-.field:has(> :is(input, select):focus-visible),
+.field:has(> :is(input, select, .select-button):focus-visible),
 .form-control:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -1px;
@@ -489,7 +489,7 @@ textarea.form-control {
   opacity: var(--disabled-opacity);
 }
 
-.field > :is(input, select) {
+.field > :is(input, select, .select-button) {
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -509,39 +509,71 @@ textarea.form-control {
   flex: none;
 }
 
-/* Select.svelte: the composer's handler picker as a native select. The value takes the chip's
-   label register and the box its 12px chevron, drawn over the select's end padding so a press
-   anywhere in the box opens the list. The list itself stays the platform's. */
+/* Select.svelte: the composer's handler picker as a button that opens a list. The value takes the
+   chip's label register and the box its 12px chevron, drawn over the button's end padding so a
+   press anywhere in the box opens the list. */
 .field.select {
   position: relative;
   gap: 0;
   padding-inline: 0;
 }
 
-.field.select > select {
-  appearance: none;
-  padding-inline: var(--gap-md) calc(12px + 2 * var(--gap-md));
+.field.select > .select-button {
+  padding: 0 calc(12px + 2 * var(--gap-md)) 0 var(--gap-md);
   color: var(--text-2);
   font-family: var(--font-mono);
   font-size: var(--label-size);
   font-weight: var(--label-weight);
   letter-spacing: var(--label-tracking);
+  text-align: start;
   text-transform: uppercase;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
 }
 
-.field.select > select:has(> option:checked:disabled) {
+.select-value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field.select > .select-button[data-empty] {
   color: var(--text-3);
 }
 
-.field.select option {
-  background: var(--surface-1);
+/* The open list: a `.table-menu`, so it is the row and column menus' surface, rows and hover. */
+.select-menu {
+  max-height: min(320px, calc(100dvh - 16px));
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex-shrink: 0;
+  min-height: var(--control-height);
+  padding: 0 var(--gap-md) 0 var(--gap-sm);
+  color: inherit;
+  cursor: pointer;
+}
+
+.select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-option[aria-selected="true"],
+.select-option .select-check {
+  color: var(--accent-soft);
+}
+
+/* The option the keys or the pointer are on. */
+.select-option.active {
+  background: var(--control-hover);
   color: var(--text-1);
-  font-family: var(--font-sans);
-  letter-spacing: normal;
-  text-transform: none;
 }
 
 .select-lead {
@@ -560,20 +592,20 @@ textarea.form-control {
   pointer-events: none;
 }
 
-.field.select:has(> select:disabled) {
+.field.select:has(> .select-button:disabled) {
   opacity: var(--disabled-opacity);
 }
 
-.field.select > select:disabled {
+.field.select > .select-button:disabled {
   cursor: default;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .field.select:has(> select:not(:disabled)):hover {
+  .field.select:has(> .select-button:not(:disabled)):hover {
     border-color: var(--border-strong);
   }
 
-  .field.select:has(> select:not(:disabled)):hover > :is(select, .select-chevron) {
+  .field.select:has(> .select-button:not(:disabled)):hover > :is(.select-button, .select-chevron) {
     color: var(--text-1);
   }
 }

@@ -10,9 +10,15 @@ process sharing a registry can serve it.
 
 The workflow runs for as long as the deployment does, so a server release must replay history an
 earlier release wrote. It sends no commands besides continue-as-new, and it continues as new when a
-server with a newer :data:`REGISTRY_WORKFLOW_REVISION` starts, so a release only replays history its
-own revision or the one before it wrote. Bump the revision with any change to this workflow's code
-or to the models it holds, and keep both readable by the revision before.
+server with a newer
+:data:`~temporal_agent_kit.web.registry_revision.REGISTRY_WORKFLOW_REVISION` starts, so a release
+only replays history its own revision or the one before it wrote. Bump the revision with any change
+to this workflow's code or to the models it holds, and keep both readable by the revision before.
+
+An older server never runs a newer revision's registry: its models would drop the fields they do
+not know, and a write or continue-as-new would store the registry without them. Its worker fails
+the run's workflow tasks instead, so they wait for a worker at that revision, and a query it is
+sent fails rather than answer without them. Stop the older servers before starting a newer one.
 """
 
 from __future__ import annotations
@@ -36,15 +42,13 @@ from temporalio.worker import Worker
 from temporal_agent_kit.utils.task_queue import task_queue_name
 
 with workflow.unsafe.imports_passed_through():
+    import temporal_agent_kit.web.registry_revision as registry_revision
     from temporal_agent_kit.web.registry_store import (
         RegistrySnapshot,
         RegistryWrite,
         StaleRegistry,
         VersionedSnapshot,
     )
-
-REGISTRY_WORKFLOW_REVISION = 1
-"""The revision of :class:`AgentRegistryWorkflow`'s code and models."""
 
 REGISTRY_NAME = "agent-kit-registry"
 """The registry workflow's id and task queue, each under ``TASK_QUEUE_PREFIX``."""
@@ -57,7 +61,7 @@ class RegistryRun(BaseModel):
     """What one run of the registry workflow starts from."""
 
     registry: VersionedSnapshot
-    # The REGISTRY_WORKFLOW_REVISION of the server that started this run.
+    # The registry_revision.REGISTRY_WORKFLOW_REVISION of the server that started this run.
     revision: int
 
 
@@ -67,6 +71,12 @@ class AgentRegistryWorkflow:
 
     @workflow.init
     def __init__(self, run: RegistryRun) -> None:
+        if run.revision > registry_revision.REGISTRY_WORKFLOW_REVISION:
+            # Not an ApplicationError, so it fails the workflow task, not the run.
+            raise RuntimeError(
+                f"The registry is at revision {run.revision}, newer than this server's "
+                f"{registry_revision.REGISTRY_WORKFLOW_REVISION}. Stop the older servers."
+            )
         self._registry = run.registry
         self._revision = run.revision
 
@@ -138,7 +148,9 @@ class WorkflowRegistryStore:
     async def write(self, snapshot: RegistrySnapshot, expected: int) -> int:
         start = WithStartWorkflowOperation(
             AgentRegistryWorkflow.run,
-            RegistryRun(registry=VersionedSnapshot(), revision=REGISTRY_WORKFLOW_REVISION),
+            RegistryRun(
+                registry=VersionedSnapshot(), revision=registry_revision.REGISTRY_WORKFLOW_REVISION
+            ),
             id=self._workflow_id,
             task_queue=self._task_queue,
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
@@ -159,7 +171,7 @@ class WorkflowRegistryStore:
         handle = self._client.get_workflow_handle(self._workflow_id)
         try:
             await handle.execute_update(
-                AgentRegistryWorkflow.ensure_revision, REGISTRY_WORKFLOW_REVISION
+                AgentRegistryWorkflow.ensure_revision, registry_revision.REGISTRY_WORKFLOW_REVISION
             )
         except WorkflowUpdateFailedError as e:
             if getattr(e.cause, "type", None) != _NOT_NEWER:

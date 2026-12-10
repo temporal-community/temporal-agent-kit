@@ -43,6 +43,8 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit.ai_sdks.openai_agents import OpenAIAgentsPlugin
     from temporal_agent_kit.evals import (
+        EVAL_SOURCE_MEMO,
+        EVAL_VERDICT_MEMO,
         AgentEvents,
         AgentTurn,
         AtMost,
@@ -52,6 +54,7 @@ with workflow.unsafe.imports_passed_through():
         EvaluatorInput,
         EvaluatorResult,
     )
+    from temporal_agent_kit.evals.eval_workflow import eval_suite_schema, is_eval_suite
     from temporal_agent_kit.evals.trajectory_activities import (
         CAPTURE_TRAJECTORY_ACTIVITY,
         CapturedTrajectory,
@@ -168,6 +171,12 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
             evaluate(BrokenRuleEvals, 52),
             evaluate(ObservationOnlyEvals, 52),
         )
+        run = await env.client.get_workflow_handle("LongReplyEvals-52").describe()
+        recorded = await run.memo_value(EVAL_SOURCE_MEMO, type_hint=AgentTurn)
+        recorded_verdict = await run.memo_value(EVAL_VERDICT_MEMO, type_hint=str)
+
+    assert recorded == AgentTurn(workflow_id="source", run_id="run", turn_number=52)
+    assert recorded_verdict == "pass"
 
     strict_count = strict.checks["reply_word_count"]
     loose_count = loose.checks["reply_word_count"]
@@ -204,6 +213,23 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
         assert result.observations["reply_word_count"].value == 52
     assert observed.verdict == "unscored"
     assert not observed.checks
+
+
+def test_a_suites_schema_names_its_checks_and_observations_in_declaration_order():
+    assert is_eval_suite(BrokenRuleEvals)
+    assert not is_eval_suite(ScriptedAgent)
+    assert eval_suite_schema(BrokenRuleEvals) == {
+        "eval_suite": "BrokenRuleEvals",
+        "source": "tests.plugin.eval_suite_fixture:BrokenRuleEvals",
+        "checks": ["reply_facts"],
+        "observations": ["reply_word_count"],
+    }
+    assert eval_suite_schema(BrevityAndErrorEvals)["checks"] == [
+        "reported_activity_error",
+        "reply_word_count",
+    ]
+    with pytest.raises(ValueError, match="not an @agent.eval_suite_defn class"):
+        eval_suite_schema(ScriptedAgent)
 
 
 def test_suite_rejects_invalid_evaluator_declarations():

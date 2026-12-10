@@ -28,6 +28,7 @@ py_library(
     visibility = ["//:__subpackages__"],
     deps = [
         ":agent_starts",
+        ":evals",
         ":file_view",
         ":nexus_registry_store",
         ":registry",
@@ -62,6 +63,7 @@ agent_kit_module_binary(
         ":serve",
         "//python/temporal_agent_kit:agent_schema",
         "//python/temporal_agent_kit:development",
+        "//python/temporal_agent_kit/evals:eval_workflow",
     ],
 )
 
@@ -72,6 +74,20 @@ py_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//python/temporal_agent_kit:plugin",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "evals",
+    srcs = ["evals.py"],
+    imports = ["../.."],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":registry",
+        ":sessions",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//pydantic",
         "@pypi//temporalio",
     ],
 )
@@ -203,11 +219,19 @@ py_library(
 )
 
 py_library(
+    name = "registry_revision",
+    srcs = ["registry_revision.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+)
+
+py_library(
     name = "registry_workflow",
     srcs = ["registry_workflow.py"],
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
+        ":registry_revision",
         ":registry_store",
         "//python/temporal_agent_kit/utils:task_queue",
         "@pypi//pydantic",

@@ -1173,7 +1173,10 @@ export class AgentRunController {
 
   /**
    * Restore the session's run from IndexedDB, then stream it from where that left off.
-   * False when no stream was started: the workflow is closed or the session was switched.
+   * A closed workflow's stream stays readable: its attach replays what it retained and ends,
+   * and the closed workflow is not attached again. A workflow Temporal no longer has has no
+   * stream left, so only the cache shows it. False when no stream was started: the workflow is
+   * gone or the session was switched.
    */
   async #openSession(session: Session, connectionVersion: number, message: string): Promise<boolean> {
     this.missingLinkedSession = null;
@@ -1184,7 +1187,7 @@ export class AgentRunController {
     await this.#restoreRun();
     await this.#refreshWorkflowExecutionState(session.workflow_id);
     if (!this.#isCurrentConnection(connectionVersion)) return false;
-    if (this.#isWorkflowClosed(session.workflow_id)) return false;
+    if (this.#isWorkflowGone(session.workflow_id)) return false;
     this.#streamInBackground(this.attach(this.lastResumeOffset), connectionVersion, message);
     return true;
   }
@@ -1684,6 +1687,9 @@ export class AgentRunController {
            any tab, or a turn another client started — and read again then. A
            message still awaited, or a turn the agent is still running or has
            queued, is a race worth another read now. */
+        /* A closed workflow's stream has nothing more to send once it has replayed, and asking
+           its status would have a worker replay its history every poll. */
+        if (caughtUp && this.#isWorkflowClosed(session.workflow_id)) break;
         if (caughtUp && this.#awaitingMessages.size === 0) {
           const status = await this.#agentStatus(session.workflow_id);
           /* A failed status call can learn the workflow is gone or closed, which aborts this

@@ -10,7 +10,6 @@ js_library(
         ":jsonReplyScenarios",
         ":scaleScenarios",
         ":skillSyncScenario",
-        "//typescript/apps/ui/src/prototypes/evals:evalFixtures",
     ],
 )
 

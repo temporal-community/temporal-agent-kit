@@ -147,48 +147,64 @@ export interface SessionsPage {
   next_page_token: string | null;
 }
 
-/** One evaluator of a registered eval suite, as its decorator declares it. */
-export interface EvalSuiteEvaluator {
-  name: string;
-  pass_fail: boolean;
-}
-
-/** One eval suite, as `GET /api/eval-suites` lists it. */
+/** One eval suite, as `GET /api/eval-suites` lists it: its evaluators by role, in declaration order. */
 export interface EvalSuite {
   key: string;
   workflow_type: string;
   task_queue: string;
   label: string;
   description: string;
-  evaluators: EvalSuiteEvaluator[];
+  /** Evaluators whose results the suite's rules pass or fail. */
+  checks: string[];
+  /** Evaluators whose results it reports without judging them. */
+  observations: string[];
+  retired: boolean;
+  /** Whether a worker polls the suite's task queue, as for an agent. */
+  worker?: AgentWorker;
 }
 
 export interface EvalSuitesResponse {
   eval_suites: EvalSuite[];
 }
 
-/** One evaluator's outcome, as the Python Agent Kit's `EvaluatorResult` serializes. */
+/** One evaluator's outcome, as the Python Agent Kit's `EvaluatorResult` serializes. `value` is the
+    evaluator's own typed value as JSON: a number, a string, or a structured model. */
 export interface EvaluatorResult {
   status: "completed" | "skipped" | "error";
-  value: number | string | null;
-  value_range: [number, number] | null;
+  value: JsonValue | null;
   reasoning: string | null;
   error_kind: "reported" | "execution" | null;
-  /** Set only by an evaluator declared `pass_fail=True`, once the SDK reports verdicts. */
-  verdict?: "pass" | "fail" | null;
-  /** Structured evidence beside the value, once the SDK reports it. */
-  details?: Record<string, unknown> | null;
-  /** Whether the evaluator was declared `pass_fail=True`, once the SDK reports it. */
-  pass_fail?: boolean;
+}
+
+/** A check's limit, when its rule is one the SDK can describe (`AtMost`). */
+export interface CheckThreshold {
+  value: number;
+  operator: "lte";
+}
+
+/** A check's outcome: the suite's rule applied to its evaluator's result. */
+export interface CheckResult {
+  outcome: "pass" | "fail" | "skipped" | "error";
+  result: EvaluatorResult;
+  threshold: CheckThreshold | null;
+  /** Why the rule itself failed, when it raised. */
+  error: string | null;
+}
+
+/** The session turn a run evaluates. */
+export interface AgentTurn {
+  workflow_id: WorkflowId;
+  run_id: string;
+  turn_number: number;
 }
 
 /** A suite run's return value, as `EvalSuiteResult` serializes. */
 export interface EvalSuiteResult {
   schema_version: number;
-  source: { workflow_id: WorkflowId; run_id: string; turn_number: number };
-  results: Record<string, EvaluatorResult>;
-  /** "pass", "fail", "incomplete" or "unscored" once the SDK reports it; drawn as given. */
-  verdict?: string;
+  source: AgentTurn;
+  checks: Record<string, CheckResult>;
+  observations: Record<string, EvaluatorResult>;
+  verdict: "pass" | "fail" | "incomplete" | "unscored";
 }
 
 /** What `POST /api/evals` takes: a suite by key, on one turn of a session's current run. */
@@ -209,9 +225,10 @@ export interface EvalRunSummary {
   closed_at: UnixEpochSeconds | null;
   execution_status: string;
   closed: boolean;
-  /** What it evaluates; null for a run the server did not start. */
-  session_id: WorkflowId | null;
-  turn_number: number | null;
+  /** The turn it evaluates, which every run records itself; null until it has. */
+  source: AgentTurn | null;
+  /** The suite's verdict, which a run records as it completes; null until then. */
+  verdict: EvalSuiteResult["verdict"] | null;
 }
 
 export interface EvalRunsPage {

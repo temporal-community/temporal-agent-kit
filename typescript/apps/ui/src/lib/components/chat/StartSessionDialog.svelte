@@ -656,7 +656,7 @@
             </div>
             {#if registry}
               <AgentManagement
-                {agent}
+                retired={agent.retired === true}
                 {busy}
                 confirmingDelete={confirmingDelete === agent.key}
                 failure={manageAlert}

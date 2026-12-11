@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/openai_hello:agents_update`.
 
 [[agents]]
-key = "openai-hello"
+key = "01-openai-hello"
 workflow_type = "OpenAIHelloAgent"
 task_queue = "openai-hello"
 label = "OpenAI Hello"

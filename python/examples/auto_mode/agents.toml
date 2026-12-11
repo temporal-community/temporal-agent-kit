@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/auto_mode:agents_update`.
 
 [[agents]]
-key = "auto-mode-travel"
+key = "07-auto-mode-travel"
 workflow_type = "AutoModeTravelAgent"
 task_queue = "auto-mode-agent"
 label = "Travel agent (Jev Auto mode)"

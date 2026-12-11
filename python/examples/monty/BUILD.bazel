@@ -123,7 +123,7 @@ A conversational travel-booking assistant. Chat in plain text; an LLM converses 
 gather your trip details, then WRITES its own pydantic-monty Python script and runs
 it via a tool to orchestrate durable flight/hotel search + booking activities,
 replying with the results.""",
-    key = "monty-chat",
+    key = "03-monty-chat",
     label = "Monty (Conversational)",
     task_queue = "monty-dynamic-agent",
     deps = [":conversational_workflow"],
@@ -137,7 +137,7 @@ Same conversational travel-booking experience as Monty (Conversational), but ins
 of running its Python scripts inline it drives the barebones Monty (Dynamic) agent as
 a SUBAGENT — starting a script-runner instance and sending it each script over the
 harness subagent toolset. The first end-to-end demo of agents-as-subagents.""",
-    key = "monty-chat-subagent",
+    key = "04-monty-chat-subagent",
     label = "Monty (Conversational, Subagent)",
     task_queue = "monty-dynamic-agent",
     deps = [":conversational_subagent_workflow"],

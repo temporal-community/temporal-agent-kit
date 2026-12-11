@@ -40,7 +40,7 @@ A hello-world OpenAI Agents SDK agent. Chat in plain text; it replies in prose a
 call one tool (get_weather) for a city's weather. Exists to show the harness streaming
 path for the OpenAI integration end to end — model call → streaming activity → live turn
 stream (reply_delta / tool_requested / tool_start / tool_end / model_interaction_*).""",
-    key = "openai-hello",
+    key = "01-openai-hello",
     label = "OpenAI Hello",
     task_queue = "openai-hello",
     deps = [":workflow"],

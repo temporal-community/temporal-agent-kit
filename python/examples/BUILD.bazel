@@ -1,11 +1,13 @@
 load("//bazel:dev.bzl", "agent_kit_dev")
 
-# Every example except nexus_hello, which Bazel does not build.
+# Examples `just dev` runs. The console lists agents sorted by registry key, not by this list's
+# order; the numeric key prefixes (01-openai-hello, ..., 99-agent-dag) set it.
 EXAMPLES = [
     "agent_dag",
     "auto_mode",
     "claude_agent_sdk_hello",
     "code_mode_memory",
+    "gemini_hello",
     "monty",
     "openai_hello",
     "pydantic_ai_hello",

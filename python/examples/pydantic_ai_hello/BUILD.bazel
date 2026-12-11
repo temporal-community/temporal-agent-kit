@@ -44,7 +44,7 @@ live turn stream (reply_delta / tool_requested / tool_start / tool_end / model_i
     # The workflow module builds its OpenAI model provider at import time; writing the schema
     # never calls it.
     env = {"OPENAI_API_KEY": "unused"},
-    key = "pydantic-ai-hello",
+    key = "05-pydantic-ai-hello",
     label = "Pydantic AI Hello",
     task_queue = "pydantic-ai-hello",
     deps = [":workflow"],

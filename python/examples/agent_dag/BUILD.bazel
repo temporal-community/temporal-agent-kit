@@ -95,7 +95,7 @@ DAG, each set up by the script with its own name, system prompt, tools and model
 lives in your editor, which the agent changes through callback tools. `execute` runs it in Code
 Mode, where each `run_agent` call starts a DagStepAgent subagent. Best driven from the studio UI
 (`just studio`).""",
-    key = "agent-dag",
+    key = "99-agent-dag",
     label = "Agent DAG Studio",
     task_queue = "agent-dag",
     deps = [":workflow"],

@@ -57,7 +57,7 @@ An assistant with long-term memory: its Code Mode scripts keep /memory as an OKF
 bundle in a directory of the worker's disk, following a memory skill under /skills. Start two
 sessions with the same memory_dir and the second one remembers what you told the first; open
 the Graph in the VFS File Mounts pane to see how the memories link up.""",
-    key = "code-mode-memory",
+    key = "09-code-mode-memory",
     label = "Code Mode Memory",
     task_queue = "code-mode-memory",
     deps = [":workflow"],

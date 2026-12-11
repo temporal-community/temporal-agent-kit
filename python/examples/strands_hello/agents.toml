@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/strands_hello:agents_update`.
 
 [[agents]]
-key = "strands-hello"
+key = "10-strands-hello"
 workflow_type = "StrandsHelloAgent"
 task_queue = "strands-hello"
 label = "Strands Hello"

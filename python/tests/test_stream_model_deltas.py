@@ -1,7 +1,9 @@
-# ABOUTME: Tests the runner's stream_model_deltas option: with it off, an activity publishing through
+# ABOUTME: Tests turning model text deltas off, by the runner's stream_model_deltas_default or the
+# caller's AgentConfig.stream_model_deltas: with them off, an activity publishing through
 # publisher_from_activity (the path every AI SDK integration uses) sends no reply_delta,
 # thought_summary or text_annotation events, so no Signal in workflow History carries one, while
-# its other events and the handler's reply still arrive. With it on (the default) they all stream.
+# its other events and the handler's reply still arrive. By default they all stream, and the
+# caller's value overrides the agent's default either way.
 
 from __future__ import annotations
 
@@ -65,17 +67,17 @@ async def stream_model_call(context: TurnStreamContext) -> str:
 
 
 class DeltaProbeData(BaseModel):
-    """Whether the runner streams model deltas; None leaves the option at its default."""
+    """The agent's stream_model_deltas_default; None leaves the runner's own default."""
 
-    stream_model_deltas: bool | None = None
+    stream_model_deltas_default: bool | None = None
 
 
 @agent.defn(name="DeltaProbeAgent")
 class DeltaProbeAgent:
     @agent.init
     def __init__(self, config: AgentConfig, data: DeltaProbeData | None = None) -> None:
-        option = {} if data is None or data.stream_model_deltas is None else {
-            "stream_model_deltas": data.stream_model_deltas
+        option = {} if data is None or data.stream_model_deltas_default is None else {
+            "stream_model_deltas_default": data.stream_model_deltas_default
         }
         self._runner = AgentWorkflowRunner(
             config,
@@ -113,11 +115,11 @@ async def env_and_queue():
 
 
 async def _run_one_turn(
-    client: Client, task_queue: str, data: DeltaProbeData
+    client: Client, task_queue: str, data: DeltaProbeData, config: AgentConfig | None = None
 ) -> tuple[WorkflowHandle, list[AgentEvent]]:
     handle = await client.start_workflow(
         "DeltaProbeAgent",
-        args=[AgentConfig(), data],
+        args=[config or AgentConfig(), data],
         id=f"DeltaProbeAgent-{uuid.uuid4()}",
         task_queue=task_queue,
     )
@@ -162,9 +164,20 @@ async def _signaled_event_types(handle: WorkflowHandle) -> list[str]:
     return types
 
 
-async def test_turning_model_deltas_off_drops_them_from_the_stream_and_history(env_and_queue):
+@pytest.mark.parametrize(
+    ("data", "config"),
+    [
+        (DeltaProbeData(stream_model_deltas_default=False), AgentConfig()),
+        (DeltaProbeData(), AgentConfig(stream_model_deltas=False)),
+        (DeltaProbeData(stream_model_deltas_default=True), AgentConfig(stream_model_deltas=False)),
+    ],
+    ids=["agent_default_off", "caller_off", "caller_off_overrides_agent_default_on"],
+)
+async def test_turning_model_deltas_off_drops_them_from_the_stream_and_history(
+    env_and_queue, data, config
+):
     env, task_queue = env_and_queue
-    handle, events = await _run_one_turn(env.client, task_queue, DeltaProbeData(stream_model_deltas=False))
+    handle, events = await _run_one_turn(env.client, task_queue, data, config)
 
     types = [e.event.type for e in events]
     assert not MODEL_DELTA_TYPES & set(types)
@@ -180,13 +193,17 @@ async def test_turning_model_deltas_off_drops_them_from_the_stream_and_history(e
 
 
 @pytest.mark.parametrize(
-    "data",
-    [DeltaProbeData(), DeltaProbeData(stream_model_deltas=True)],
-    ids=["default", "explicitly_on"],
+    ("data", "config"),
+    [
+        (DeltaProbeData(), AgentConfig()),
+        (DeltaProbeData(stream_model_deltas_default=True), AgentConfig()),
+        (DeltaProbeData(stream_model_deltas_default=False), AgentConfig(stream_model_deltas=True)),
+    ],
+    ids=["default", "agent_default_on", "caller_on_overrides_agent_default_off"],
 )
-async def test_model_deltas_stream_by_default_and_when_turned_on(env_and_queue, data):
+async def test_model_deltas_stream_by_default_and_when_turned_on(env_and_queue, data, config):
     env, task_queue = env_and_queue
-    handle, events = await _run_one_turn(env.client, task_queue, data)
+    handle, events = await _run_one_turn(env.client, task_queue, data, config)
 
     assert MODEL_DELTA_TYPES <= {e.event.type for e in events}
     assert MODEL_DELTA_TYPES <= set(await _signaled_event_types(handle))

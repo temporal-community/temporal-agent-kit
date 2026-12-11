@@ -697,11 +697,11 @@ export const VfsProbeAgent = defineAgent({
 // -- model delta streaming ---------------------------------------------------------------------
 
 /** Runs the fixture `stream_model_call` activity, which publishes model deltas, and replies with its text. */
-function deltaProbeAgent<N extends string>(name: N, streamModelDeltas?: boolean) {
+function deltaProbeAgent<N extends string>(name: N, streamModelDeltasDefault?: boolean) {
   return defineAgent({
     name,
     approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
-    ...(streamModelDeltas === undefined ? {} : { streamModelDeltas }),
+    ...(streamModelDeltasDefault === undefined ? {} : { streamModelDeltasDefault }),
     handlers: {
       ask: handler({
         description: "Run one streaming model call and reply with its text.",

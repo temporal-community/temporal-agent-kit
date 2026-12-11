@@ -482,20 +482,20 @@ Each batch of deltas reaches the workflow as a Signal, which adds events to its 
 long session these deltas may even be most of the History, so a session that runs long enough 
 might reach Temporal's History limits.
 
-To let a session run more turns, turn the deltas off:
+To let a session run more turns, turn the deltas off by default for the agent:
 
 ```python
 self._runner = AgentWorkflowRunner(
     config,
     stream=WorkflowStream(),
     approval_policy_default=ToolApprovalPolicy.allow_inherently_safe(),
-    stream_model_deltas=False,
+    stream_model_deltas_default=False,
 )
 ```
 
 In TypeScript, it's: 
 ```typescript
-defineAgent({ streamModelDeltas: false, ... })
+defineAgent({ streamModelDeltasDefault: false, ... })
 ```
 
 Model activities then drop these three event types before publishing, on every AI SDK
@@ -505,6 +505,11 @@ the reply from `message_handler_end.output` when the handler returns, so a UI sh
 reply at once instead of word by word. It loses thought summaries, citations, and any text the
 model writes between tool calls. A client that builds the reply only from `reply_delta` events
 shows nothing, so it must render the handler's output.
+
+A caller can override the agent's default when it starts a session, with
+`AgentConfig(stream_model_deltas=...)`. Set it to `False` for a session nobody watches live,
+such as a background job, or to `True` to stream for an agent whose default is off. Agent
+experiments start their trials with it off (see [Experiment inputs](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/evals.md#experiment-inputs)).
 
 ### Starting an agent on a Schedule
 

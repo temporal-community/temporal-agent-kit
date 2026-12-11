@@ -210,7 +210,8 @@ export class AgentWorkflowRunner {
       throw new TypeError("closeAfterIdleDefault must not be negative; use 0 or omit it for never");
     // 0 is "never", kept as null from here on so there is one spelling.
     this.#closeAfterIdleMs = closeAfterIdleMs > 0 ? closeAfterIdleMs : null;
-    this.#streamModelDeltas = options.streamModelDeltas ?? true;
+    this.#streamModelDeltas =
+      config.stream_model_deltas ?? options.streamModelDeltasDefault ?? true;
     this.stream = new WorkflowStream();
     this.#events = this.stream.topic<AgentEvent>(TURN_EVENTS_TOPIC);
     // Before any handler is installed: a buffered first message is dispatched by setHandler, and

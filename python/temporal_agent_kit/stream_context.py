@@ -41,8 +41,9 @@ class TurnStreamContext(BaseModel):
     stream_model_deltas: bool = Field(
         default=True,
         description="Whether the activity publishes model text deltas (``reply_delta``, "
-        "``thought_summary``, ``text_annotation``). Set from the runner's "
-        "``stream_model_deltas`` option; when ``False`` the activity-side publisher drops them "
-        "before they reach the stream client, so they add no Signals to workflow History. "
+        "``thought_summary``, ``text_annotation``). Set from the caller's "
+        "``AgentConfig.stream_model_deltas``, else the runner's ``stream_model_deltas_default``; "
+        "when ``False`` the activity-side publisher drops them before they reach the stream "
+        "client, so they add no Signals to workflow History. "
         "Defaults to ``True`` so a payload written before this field existed keeps streaming.",
     )

@@ -771,6 +771,13 @@ class AgentConfig(BaseModel):
     subagent never closes on idle: its parent starts it with ``timedelta(0)``, so a child never
     closes under a parent still holding its handle.
 
+    ``stream_model_deltas`` — whether model activities publish ``reply_delta``,
+    ``thought_summary`` and ``text_annotation`` events. ``None`` → use the agent's default (the
+    runner's ``stream_model_deltas_default=``). ``False`` suits a session nobody watches live, such
+    as an eval trial: each batch of deltas is a Signal in the workflow's History, and clients
+    still get the reply from ``message_handler_end.output``. Passed through unchanged to
+    subagents started with this config.
+
     ``initial_message`` — a message the runner admits when the agent starts, as if it were the
     first ``send_agent_message``: it opens turn 1 and goes through the same checks. This is for
     a starter that can only start a workflow, such as a Temporal Schedule. A message that the
@@ -783,6 +790,7 @@ class AgentConfig(BaseModel):
     auto_approval_criteria: AutoApprovalCriteria | None = None
     agent_id: AgentId | None = None
     close_after_idle: timedelta | None = None
+    stream_model_deltas: bool | None = None
     initial_message: AgentMessage | None = None
 
     @field_validator("close_after_idle")

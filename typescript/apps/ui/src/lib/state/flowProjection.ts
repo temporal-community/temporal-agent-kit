@@ -289,6 +289,12 @@ interface ModelInteractionRuntime {
   flowGroup: number;
 }
 
+/* The stream says when a thought starts but not when it ends; a call writing its reply has stopped
+   thinking. Still "running", the card kept it open and sized for it, and squeezed the reply out. */
+function endThoughtOnReply(mi: ModelInteractionRuntime): void {
+  if (mi.reasoningState === "running") mi.reasoningState = "captured";
+}
+
 /**
  * A message handler that joined the open turn: its own input, model work and reply, apart
  * from the opener's, which keeps the fold's top-level fields. Scalar fields only, for the
@@ -640,6 +646,8 @@ function edge(
     targetHandle?: string;
     kind?: EdgeKind;
     wrap?: boolean;
+    /** Where a wrap's bend sits between its ends, as xyflow's smoothstep takes it (0.5, midway). */
+    stepPosition?: number;
   } = {}
 ): Edge {
   const kind = options.kind ?? "main";
@@ -651,7 +659,14 @@ function edge(
     targetHandle: options.targetHandle ?? "target-left",
     class: `edge-${kind}`,
     zIndex: 1,
-    ...(options.wrap ? { type: "smoothstep", pathOptions: { borderRadius: 0 } } : {})
+    /* In `data`, not `pathOptions`: xyflow's Svelte edge wrapper never passes the latter on
+       (see AgentStateFlow's WrapEdge). */
+    ...(options.wrap
+      ? {
+          type: "smoothstep",
+          data: { pathOptions: { borderRadius: 0, ...(options.stepPosition != null ? { stepPosition: options.stepPosition } : {}) } }
+        }
+      : {})
   };
 }
 
@@ -971,9 +986,9 @@ function toolIdFromRuntimeNodeId(id: ToolRuntimeNodeId): ToolId {
 }
 
 /**
- * Focus view: a settled tool leaves the canvas for the one folded card that counts them
- * (`tool-finished`), so the filter reads as collapsed rather than as missing work.
- * Accumulated view is this not running. Returns what it dropped, in order.
+ * Focus view: a tool that settled without failing leaves the canvas. The runtime's header
+ * still counts it, and the timeline and logs still list it. A failure keeps its card: it is
+ * what a reader looks for, as with the filter off. Accumulated view is this not running.
  *
  * `linger` holds back the ones that just finished, so a call leaves having been
  * seen to finish rather than blinking out mid-turn. See AgentGraphOptions.linger.
@@ -989,18 +1004,15 @@ function toolIdFromRuntimeNodeId(id: ToolRuntimeNodeId): ToolId {
 function dropSettledTools(
   order: RuntimeNodeId[],
   inFlight: Set<ToolId>,
-  linger: ReadonlySet<ToolId>
-): ToolRuntimeNodeId[] {
-  const dropped: ToolRuntimeNodeId[] = [];
+  linger: ReadonlySet<ToolId>,
+  tools: ReadonlyMap<ToolId, ToolRuntime>
+): void {
   const kept = order.filter((id) => {
     if (!isToolRuntimeNodeId(id)) return true;
     const toolId = toolIdFromRuntimeNodeId(id);
-    if (inFlight.has(toolId) || linger.has(toolId)) return true;
-    dropped.push(id);
-    return false;
+    return inFlight.has(toolId) || linger.has(toolId) || tools.get(toolId)?.status === "failed";
   });
   order.splice(0, order.length, ...kept);
-  return dropped;
 }
 
 function codeModeScriptFromToolInput(input: unknown): string | null {
@@ -1150,10 +1162,10 @@ function runtimeLayoutFor(
       const byId = requestedModel(toolOf(id)?.requestedByModelId);
       if (byId) owner.set(id, byId);
     }
-    /* A folded card of tool calls: the open or finished fold, or a finished run of its own. */
+    /* A folded card of tool calls: the open fold, or a finished run of its own. */
     const toolFolds = new Set(
       order.filter(
-        (id) => id === "tool-parallel" || id === "tool-finished" || (isFoldGroupNodeId(id) && dataById.get(id)?.variant === "tool")
+        (id) => id === "tool-parallel" || (isFoldGroupNodeId(id) && dataById.get(id)?.variant === "tool")
       )
     );
     for (const fold of toolFolds) {
@@ -1627,7 +1639,8 @@ function runtimeEdgeOptions(
   source: string,
   target: string,
   runtimeLayout: RuntimeLayout,
-  positionIndex: RuntimePositionIndex
+  positionIndex: RuntimePositionIndex,
+  sourceHeight: number
 ): Parameters<typeof edge>[3] {
   const sourcePosition = runtimeLayout.positions.get(source as RuntimeNodeId);
   const targetPosition = runtimeLayout.positions.get(target as RuntimeNodeId);
@@ -1642,11 +1655,18 @@ function runtimeEdgeOptions(
       sourcePosition.y,
       targetPosition.y
     );
+    /* Midway, a drop past a row crossed between that row's cards, reading as a link to one of
+       them. It turns in the middle of the gap above the target's row instead, which is midway for
+       the next row. xyflow places the bend between the 20px stubs at each end, not the whole drop. */
+    const drop = targetPosition.y - (sourcePosition.y + sourceHeight);
+    const stub = 20;
     return {
       sourceHandle: blockedBelow ? "source-right" : "source-bottom",
       targetHandle: "target-top",
       kind,
-      wrap: true
+      wrap: true,
+      stepPosition:
+        !blockedBelow && drop > runtimeRowGap ? (drop - runtimeRowGap / 2 - stub) / (drop - 2 * stub) : undefined
     };
   }
 
@@ -1717,12 +1737,18 @@ function runtimeFlowSegments(
   return segments;
 }
 
+/**
+ * `orderless` cards take only the model that asked for them, never a link by order, and the flow
+ * passes over them: the open calls' fold, which sits beside the live model rather than where its
+ * calls ran, and in focus a failure, whose neighbors in order were dropped around it.
+ */
 function addRuntimeFlowEdges(
   edges: Edge[],
   order: RuntimeNodeId[],
   dataById: Map<RuntimeNodeId, AgentNodeData>,
   runtimeLayout: RuntimeLayout,
-  tools: ReadonlyMap<ToolId, ToolRuntime>
+  tools: ReadonlyMap<ToolId, ToolRuntime>,
+  orderless: ReadonlySet<string>
 ): void {
   const orderSet = new Set<string>(order);
   const seenEdgeIds = new Set<string>();
@@ -1733,7 +1759,9 @@ function addRuntimeFlowEdges(
     if (seenEdgeIds.has(id)) return;
     seenEdgeIds.add(id);
     incoming.set(target, [...(incoming.get(target) ?? []), source]);
-    edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex)));
+    const sourceData = dataById.get(source as RuntimeNodeId);
+    const sourceHeight = sourceData ? dimensionsForData(sourceData).height : stateNodeHeight;
+    edges.push(edge(id, source, target, runtimeEdgeOptions(source, target, runtimeLayout, positionIndex, sourceHeight)));
   };
   /* A tool hands its result back to the call that asked for it. While that call is still running,
      a model call started beside it was fed by what fed the asker, not by the tool. */
@@ -1743,31 +1771,57 @@ function addRuntimeFlowEdges(
     const asker = modelId ? modelInteractionNodeId(modelId) : undefined;
     return asker && dataById.get(asker)?.state === "running" ? asker : undefined;
   };
+  /* Calls that carry a model_interaction_id own a tool only when the stream says so: being next in
+     order says nothing about who asked for it. The id-less opener's model card keeps the order. */
+  const attributedModel = (id: string): boolean =>
+    isModelInteractionNodeId(id) ||
+    id === "mi-parallel" ||
+    (isFoldGroupNodeId(id) && dataById.get(id as RuntimeNodeId)?.variant === "model");
+  const toolFlowNode = (id: string): boolean =>
+    isToolRuntimeNodeId(id) ||
+    id === "tool-parallel" ||
+    (isFoldGroupNodeId(id) && dataById.get(id as RuntimeNodeId)?.variant === "tool");
+  /* The card that asked for a tool, as the swimlanes place it: the call's own card, or the fold
+     holding it. A model call ends before its tools start, so a running tool's asker has often
+     folded into the finished calls already. */
+  const foldOfModel = new Map<string, string>();
+  for (const fold of ["mi-summary", "mi-parallel"] as const) {
+    if (!orderSet.has(fold)) continue;
+    for (const run of dataById.get(fold)?.runs ?? []) for (const id of run.ids) foldOfModel.set(id, fold);
+  }
+  const askerOf = (modelId: string | undefined): string | undefined => {
+    if (!modelId) return undefined;
+    const id = modelInteractionNodeId(modelId);
+    return orderSet.has(id) ? id : foldOfModel.get(modelId);
+  };
 
+  /* The finished calls' fold totals the turn so far, not a step in it: linked by order, it reads
+     as feeding whatever runs next. The flow passes over it; it links only to what its calls asked for. */
+  const linked = order.filter((id) => id !== "mi-summary");
   let sources: string[] = [];
-  for (const segment of runtimeFlowSegments(order, dataById)) {
+  for (const segment of runtimeFlowSegments(linked, dataById)) {
     for (const target of segment.ids) {
-      if (target === "tool-parallel" || target === "tool-finished" || isFoldGroupNodeId(target)) {
+      if (target === "tool-parallel" || isFoldGroupNodeId(target)) {
         const memberIds = dataById.get(target)?.runs?.flatMap((run) => run.ids) ?? [];
         let linked = false;
         for (const memberId of memberIds) {
-          const tool = tools.get(memberId);
-          if (!tool?.requestedByModelId) continue;
-          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
-          if (!orderSet.has(modelNodeId)) continue;
-          pushEdge(modelNodeId, target);
+          const asker = askerOf(tools.get(memberId)?.requestedByModelId);
+          if (!asker) continue;
+          pushEdge(asker, target);
           linked = true;
         }
-        if (linked) continue;
+        if (linked || orderless.has(target)) continue;
       }
       if (isToolRuntimeNodeId(target)) {
         const tool = tools.get(target.slice("tool:".length));
-        if (tool?.requestedByModelId) {
-          const modelNodeId = modelInteractionNodeId(tool.requestedByModelId);
-          if (orderSet.has(modelNodeId)) {
-            pushEdge(modelNodeId, target);
-            continue;
-          }
+        const asker = askerOf(tool?.requestedByModelId);
+        if (asker) {
+          pushEdge(asker, target);
+          continue;
+        }
+        if (orderless.has(target)) {
+          for (const source of sources) if (tool?.wasRequested && isModelFlowNode(source) && !attributedModel(source)) pushEdge(source, target);
+          continue;
         }
         if (tool && !tool.wasRequested) {
           for (const source of sources) {
@@ -1781,10 +1835,8 @@ function addRuntimeFlowEdges(
         /* A model call is linked to the tools it asked for, never to ones the agent's code ran on
            its own: nothing on the stream says that tool fed this call. */
         if (isModelFlowNode(target) && isToolRuntimeNodeId(source) && !tools.get(source.slice("tool:".length))?.wasRequested) continue;
-        const toolFoldSource =
-          source === "tool-parallel" ||
-          source === "tool-finished" ||
-          (isFoldGroupNodeId(source) && dataById.get(source as RuntimeNodeId)?.variant === "tool");
+        if (toolFlowNode(target) && attributedModel(source)) continue;
+        const toolFoldSource = isFoldGroupNodeId(source) && dataById.get(source as RuntimeNodeId)?.variant === "tool";
         if (isModelFlowNode(target) && toolFoldSource) continue;
         const asker = isModelFlowNode(target) ? runningAsker(source) : undefined;
         if (asker) {
@@ -1794,7 +1846,8 @@ function addRuntimeFlowEdges(
         pushEdge(source, target);
       }
     }
-    sources = segment.ids;
+    const next = segment.ids.filter((id) => !orderless.has(id));
+    if (next.length > 0) sources = next;
   }
 }
 
@@ -2327,6 +2380,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         if (interactionId) {
           const mi = modelInteractionRuntime(interactionId);
           mi.replyText += frame.data.text;
+          endThoughtOnReply(mi);
           markRuntimeNode(modelInteractionNodeId(interactionId));
         }
         markLaneOutput(laneState);
@@ -2664,6 +2718,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       if (interactionId) {
         const mi = modelInteractionRuntime(interactionId);
         mi.replyText += frame.data.text;
+        endThoughtOnReply(mi);
         markRuntimeNode(modelInteractionNodeId(interactionId));
       }
       markOutput();
@@ -3050,10 +3105,7 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
       { calls: FoldCall[]; variant: "model" | "tool"; title: string; subtitle?: string; path: string[]; level: "run" | "batch" }
     >();
     if (options.focus) {
-      const firstToolAt = order.findIndex((id) => isToolRuntimeNodeId(id));
-      const dropped = dropSettledTools(order, s.activeRuntimeToolIds, lingeringTools);
-      finishedToolIds = dropped.map(toolIdFromRuntimeNodeId);
-      if (dropped.length > 0) order.splice(Math.min(firstToolAt, order.length), 0, "tool-finished");
+      dropSettledTools(order, s.activeRuntimeToolIds, lingeringTools, shownTools);
       /* A finished thought trace is a completed event too, and the transcript
          holds it either way. While fragments are still arriving it stays. */
       if (s.reasoningState !== "running") {
@@ -3317,10 +3369,9 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
 
     /* Not optional bookkeeping: `active: activeNodeId === id` is what marks the live card, so a
        turn whose last tool settled off the canvas, or whose model call just folded, would have no
-       active node at all. The newest survivor is where the run is; the finished-tools fold is
-       where it was. */
+       active node at all. The newest survivor is where the run is. */
     if (activeNodeId && !order.includes(activeNodeId)) {
-      activeNodeId = order.findLast((id) => id !== "tool-finished") ?? null;
+      activeNodeId = order.at(-1) ?? null;
     }
 
     const embeddedToolLayout = foldScope ? null : layoutEmbeddedToolGraphs(options.embeddedToolGraphs ?? []);
@@ -4201,13 +4252,18 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
         ? laneOrder.filter((id) => !attachedReasonings.has(id))
         : laneOrder;
     });
+    const orderless = new Set<string>(["tool-parallel"]);
+    if (options.focus) {
+      for (const tool of shownTools.values()) if (tool.status === "failed") orderless.add(toolRuntimeNodeId(tool.id));
+    }
     laneFlowOrders.forEach((laneFlowOrder) => {
       addRuntimeFlowEdges(
         edges,
         laneFlowOrder,
         runtimeDataById,
         runtimeLayout,
-        shownTools
+        shownTools,
+        orderless
       );
     });
     const runtimeFlowOrder = laneFlowOrders[0]!;

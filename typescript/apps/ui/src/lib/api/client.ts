@@ -13,6 +13,9 @@ import type {
   EvalRunSummary,
   EvalRunsPage,
   EvalSuitesResponse,
+  ExperimentDetail,
+  ExperimentRun,
+  ExperimentRunsPage,
   FileChunk,
   FileViewRequest,
   OKFGraph,
@@ -21,6 +24,7 @@ import type {
   Session,
   SessionsPage,
   StartEvalRunRequest,
+  StartExperimentRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -82,4 +86,11 @@ export interface AgentApi {
   listEvalRuns(options?: { pageToken?: string }): Promise<EvalRunsPage>;
   /** One run with its result or failure; null when it is not a run of a registered suite. */
   getEvalRun(workflowId: WorkflowId, runId?: string): Promise<EvalRunDetail | null>;
+  /** Start an experiment: every task with every variant, repeated, each trial scored by a suite. */
+  startExperiment(request: StartExperimentRequest): Promise<ExperimentRun>;
+  /** One page of experiments, newest first. */
+  listExperiments(options?: { pageToken?: string }): Promise<ExperimentRunsPage>;
+  /** One experiment with its input and result or failure; null when it is not one of this
+      server's experiments. */
+  getExperiment(workflowId: WorkflowId, runId?: string): Promise<ExperimentDetail | null>;
 }

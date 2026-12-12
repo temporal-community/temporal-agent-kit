@@ -1,4 +1,5 @@
 load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("//bazel:vitest.bzl", "vitest_test")
 
 # The evals place's components and the eval suites dialog. One target per file.
 
@@ -97,5 +98,176 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+    ],
+)
+
+js_library(
+    name = "experimentFormat",
+    srcs = ["experimentFormat.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+js_library(
+    name = "ExperimentFrame",
+    srcs = ["ExperimentFrame.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":experimentFormat",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/state:experimentStats",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+        "//typescript/apps/ui/src/lib/state:sessionHistory",
+    ],
+)
+
+js_library(
+    name = "ExperimentControls",
+    srcs = ["ExperimentControls.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentFrame",
+        "//typescript/apps/ui/src/lib/components/primitives:Select",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "ExperimentResultsPane",
+    srcs = ["ExperimentResultsPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentControls",
+        ":ExperimentFrame",
+        ":ExperimentSection",
+        ":experimentFormat",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/state:experimentStats",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "ExperimentDiagnosticsPane",
+    srcs = ["ExperimentDiagnosticsPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentControls",
+        ":ExperimentFrame",
+        ":ExperimentSection",
+        ":experimentFormat",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:Reading",
+        "//typescript/apps/ui/src/lib/state:experimentStats",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "ExperimentOverviewPane",
+    srcs = ["ExperimentOverviewPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentFrame",
+        ":ExperimentSection",
+        ":experimentFormat",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui/src/lib/api:client",
+        "//typescript/apps/ui/src/lib/components/chat:JsonReply",
+        "//typescript/apps/ui/src/lib/panes:registry",
+        "//typescript/apps/ui/src/lib/state:experimentStats",
+    ],
+)
+
+js_library(
+    name = "ExperimentCostPane",
+    srcs = ["ExperimentCostPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentControls",
+        ":ExperimentFrame",
+        ":ExperimentSection",
+        ":experimentFormat",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:Reading",
+        "//typescript/apps/ui/src/lib/state:experimentStats",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "EvalsOverview",
+    srcs = ["EvalsOverview.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/api:client",
+        "//typescript/apps/ui/src/lib/components/chat:HomeView",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/state:evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "ExperimentSection",
+    srcs = ["ExperimentSection.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui:node_modules/svelte"],
+)
+
+js_library(
+    name = "ExperimentsPane",
+    srcs = ["ExperimentsPane.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
+        "//typescript/apps/ui/src/lib/components/primitives:StateGlyph",
+        "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+        "//typescript/apps/ui/src/lib/state:keptColumns",
+        "//typescript/apps/ui/src/lib/state:sessionHistory",
+    ],
+)
+
+js_library(
+    name = "NewExperimentDialog",
+    srcs = ["NewExperimentDialog.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/api:types",
+        "//typescript/apps/ui/src/lib/components/chat:SchemaForm",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/components/primitives:Select",
+        "//typescript/apps/ui/src/lib/state:evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/state:experimentForm",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+vitest_test(
+    name = "ExperimentPanes_test",
+    src = "ExperimentPanes.test.mjs",
+    deps = [
+        ":EvalsOverview",
+        ":ExperimentCostPane",
+        ":ExperimentDiagnosticsPane",
+        ":ExperimentOverviewPane",
+        ":ExperimentResultsPane",
+        ":NewExperimentDialog",
+        "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/state:evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
     ],
 )

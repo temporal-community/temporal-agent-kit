@@ -313,3 +313,22 @@ agent_kit_pytest_test(
         "@pypi//temporalio",
     ],
 )
+
+agent_kit_pytest_test(
+    name = "test_experiment_routes",
+    srcs = ["test_experiment_routes.py"],
+    imports = ["../.."],
+    deps = [
+        "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/web:__init__",
+        "//python/temporal_agent_kit/web:experiments",
+        "//python/temporal_agent_kit/web:memory_registry_store",
+        "//python/temporal_agent_kit/web:registry",
+        "//python/temporal_agent_kit/web:registry_store",
+        "//python/tests:conftest",
+        "@pypi//httpx",
+        "@pypi//pytest",
+        "@pypi//pytest_asyncio",
+        "@pypi//temporalio",
+    ],
+)

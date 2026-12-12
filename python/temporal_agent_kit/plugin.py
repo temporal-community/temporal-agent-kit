@@ -57,13 +57,17 @@ import dataclasses
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from temporalio import workflow
 from temporalio.contrib.pydantic import PydanticPayloadConverter
 from temporalio.converter import DataConverter, DefaultPayloadConverter, ExternalStorage
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
+from temporal_agent_kit.evals.agent_experiment import AgentExperiment
+from temporal_agent_kit.evals.eval_workflow import is_eval_suite
 from temporal_agent_kit.evals.evaluators import _get_evaluator_name
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
+from temporal_agent_kit.evals.trial_usage import price_usage
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
 
 if TYPE_CHECKING:
@@ -184,8 +188,10 @@ class AgentKitPlugin(SimplePlugin):
       ``tools``.
     * **Filesystem activities** — the ``vfs.<name>.*`` activities of each
       :class:`~temporal_agent_kit.code_mode.ActivityFileSystem` in ``filesystems``.
-    * **Eval suite activities** — the trajectory capture Activity and the Activity bodies
-      of Activity-backed evaluators declared in ``evaluators``.
+    * **Eval suite activities** — the trajectory capture and usage pricing Activities and the
+      Activity bodies of Activity-backed evaluators declared in ``evaluators``.
+    * **Experiment workflow** — ``AgentExperiment``, on every worker that registers an
+      ``@agent.eval_suite_defn`` suite, unless the worker registers it already.
 
     Args:
         tools: The agent's tools. The activity-backed ones get their durable bodies
@@ -254,12 +260,20 @@ class AgentKitPlugin(SimplePlugin):
         activities = _merge_activities(
             config.get("activities"), [SubagentActivities(client).run_subagent_turn]
         )
-        if self._has_evaluators:
+        workflows = list(config.get("workflows") or [])
+        runs_suites = any(isinstance(cls, type) and is_eval_suite(cls) for cls in workflows)
+        names = {_workflow_name(cls) for cls in workflows}
+        if runs_suites and _workflow_name(AgentExperiment) not in names:
+            workflows.append(AgentExperiment)
+            config["workflows"] = workflows
+        if self._has_evaluators or runs_suites:
+            # Like the other Kit activities, a capture or pricing Activity the worker passes
+            # itself is kept. Evaluator Activities must not collide with any of them.
+            activities = _merge_activities(
+                activities, [TrajectoryActivities(client).capture_trajectory, price_usage]
+            )
             registered = {_activity_name(fn): fn for fn in activities}
-            for fn in (
-                TrajectoryActivities(client).capture_trajectory,
-                *self._eval_activities,
-            ):
+            for fn in self._eval_activities:
                 name = _activity_name(fn)
                 existing = registered.get(name)
                 if existing is fn:
@@ -275,6 +289,11 @@ class AgentKitPlugin(SimplePlugin):
         self, activities: Sequence[Callable[..., Any]] | None
     ) -> Sequence[Callable[..., Any]]:
         return _merge_activities(activities, self._worker_activities)
+
+
+def _workflow_name(cls: object) -> str | None:
+    definition = workflow._Definition.from_class(cls) if isinstance(cls, type) else None
+    return definition.name if definition is not None else None
 
 
 def _merge_activities(

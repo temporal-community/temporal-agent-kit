@@ -1144,3 +1144,41 @@ js_library(
         "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
     ],
 )
+
+js_library(
+    name = "experimentStats",
+    srcs = ["experimentStats.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+)
+
+vitest_test(
+    name = "experimentStats_test",
+    src = "experimentStats.test.mjs",
+    deps = [":experimentStats"],
+)
+
+js_library(
+    name = "experiments.svelte",
+    srcs = ["experiments.svelte.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui:node_modules/svelte"],
+)
+
+js_library(
+    name = "experimentForm",
+    srcs = ["experimentForm.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui:node_modules/@temporalio/agent-kit-client"],
+)
+
+vitest_test(
+    name = "experimentForm_test",
+    src = "experimentForm.test.mjs",
+    deps = [":experimentForm"],
+)
+
+vitest_test(
+    name = "experiments_test",
+    src = "experiments.test.mjs",
+    deps = [":experiments.svelte"],
+)

@@ -1222,6 +1222,16 @@ export class AgentRunController {
     return session;
   }
 
+  /** The session `sessionId` names, read from the server without adding it to the list: a child
+      agent workflow is never listed, but the list shows one asked for by its ID. */
+  async findSession(sessionId: string): Promise<Session | null> {
+    try {
+      return await this.#api.getSession(sessionId);
+    } catch {
+      return null;
+    }
+  }
+
   async #loadSessions(): Promise<void> {
     if (this.#sessionsLoad) return this.#sessionsLoad;
     this.#sessionsLoad = (async () => {

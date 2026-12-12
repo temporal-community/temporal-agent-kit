@@ -27,8 +27,8 @@ describe("the console with no session open", () => {
      no session open, so every behavior and every fix reaches both. A fixed stack only hides
      close and pin. */
   it("draws the home panes on the session desk's own rail, drawer and transport row", () => {
-    assert.match(app, /const deskStack = \$derived\(home \? homeStack : atEvals \? evalsStack : listing \? vacantStack : stack\);/);
-    assert.match(app, /const deskDrawer = \$derived\(home \? homeDrawer : atEvals \? evalsDrawer : listing \? vacantDrawer : drawer\);/);
+    assert.match(app, /const deskStack = \$derived\(home \? homeStack : atEvalsHome \? evalsHomeStack : atExperiments \? experimentsStack : atEvals \? evalsStack : listing \? vacantStack : stack\);/);
+    assert.match(app, /const deskDrawer = \$derived\(home \? homeDrawer : atEvalsHome \? evalsHomeDrawer : atExperiments \? experimentsDrawer : atEvals \? evalsDrawer : listing \? vacantDrawer : drawer\);/);
     assert.match(app, /<PaneRail\s+bind:this=\{rail\}\s+stack=\{deskStack\}/);
     assert.match(app, /\{#if deskDrawer\.groups\.length > 0\}\s*<section class="drawer"[\s\S]*?stack=\{deskDrawer\}/);
     assert.equal(app.match(/^\s*<PaneRail$/gm)?.length, 2, "one rail and one drawer, whichever desk is up");
@@ -193,7 +193,7 @@ describe("the console with no session open", () => {
     assert.match(app, /if \(!listing \|\| booting\) return;[\s\S]*?if \(!document\.hidden\) void run\.ensureSessionsEnriched\(\);[\s\S]*?addEventListener\("focus", refresh\)/);
     assert.doesNotMatch(app, /setInterval\(/, "no list is read on a timer");
     assert.match(app, /<PaneMinimap[\s\S]*?onHome=\{\(\) => goTo\("home"\)\}\s*atHome=\{home\}/, "the Temporal mark leads home, from agents and evals too");
-    assert.match(app, /function goTo\(next: Place\): void \{\s*if \(next !== "agents"\) run\.closeSessionView\(\);\s*chosenPlace = next;/, "leaving agents leaves its session running");
+    assert.match(app, /function goTo\(next: Place\): void \{\s*if \(next !== "agents"\) run\.closeSessionView\(\);[\s\S]*?chosenPlace = next;/, "leaving agents leaves its session running");
     assert.doesNotMatch(app, /aria-label="Home"/, "no separate Home button beside it");
     const minimap = readFileSync(new URL("../src/lib/panes/PaneMinimap.svelte", import.meta.url), "utf8");
     assert.match(minimap, /\{#if onHome\}\s*<!--[\s\S]*?-->\s*<button\s+type="button"\s+class="brand-home"\s+aria-label="Home"\s+aria-current=\{atHome \? "page" : undefined\}[\s\S]*?onclick=\{onHome\}\s*>\s*\{@render mark\(\)\}/);

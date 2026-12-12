@@ -65,7 +65,7 @@ describe("Session Manager drawer", () => {
     assert.match(appSource, /aria-controls="session-manager-drawer"/);
     /* The drawer and the list inside it are both regions; one name for both read as a
        nested duplicate to a screen reader. */
-    assert.match(appSource, /<DockedDrawer\s+edge="left"\s+label=\{atEvals \? "Eval runs" : "Session Manager"\}/);
+    assert.match(appSource, /<DockedDrawer\s+edge="left"\s+label=\{atExperiments \? "Experiments" : atEvals \? "Eval runs" : "Session Manager"\}/);
     assert.match(
       stripComments(render(SessionControls, { props: { display: "pane" } }).body),
       /<section class="session-manager[^"]*" aria-label="Sessions">/

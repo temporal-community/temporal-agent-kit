@@ -114,4 +114,13 @@ describe("the search palette", () => {
       "a pane picked while another is full-screen comes into view rather than opening behind it"
     );
   });
+
+  it("finds a session the list doesn't hold by its whole workflow ID, asking the server once typing pauses", () => {
+    /* A child agent workflow, a subagent or an experiment's trial agent, is never listed. */
+    assert.match(app, /onFindSession=\{\(workflowId\) => run\.findSession\(workflowId\)\}/);
+    assert.match(palette, /if \(!open \|\| !onFindSession \|\| !workflowId \|\| \/\\s\/\.test\(workflowId\) \|\| typedIdListed/, "only a whole ID the list doesn't hold");
+    assert.match(palette, /const timer = setTimeout\(\(\) => \{\s*void onFindSession\(workflowId\)[\s\S]*?\}, FIND_DELAY_MS\);[\s\S]*?clearTimeout\(timer\);/, "once typing pauses, not per key");
+    assert.match(palette, /const searchedSessions = \$derived\(foundById && !typedIdListed \? \[\.\.\.sessions, foundById\] : sessions\);/);
+    assert.match(palette, /const hits = \[\.\.\.searchedSessions\]/, "listed among the sessions it matches, picked like any of them");
+  });
 });

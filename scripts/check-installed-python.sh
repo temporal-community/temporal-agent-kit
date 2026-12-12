@@ -23,7 +23,7 @@ uv venv --quiet --python "${PYTHON_VERSION:-3.13}" "$work/venv"
 (cd python && uv export --frozen --no-hashes --no-emit-project --all-extras --quiet \
   | grep -v '^-e ' > "$work/constraints.txt")
 uv pip install --quiet --python "$work/venv" --constraint "$work/constraints.txt" \
-  "temporal-agent-kit[ui,genai,openai-agents,pydantic-ai,code-mode] @ file://$wheel" \
+  "temporal-agent-kit[ui,genai,openai-agents,pydantic-ai,code-mode,experiments] @ file://$wheel" \
   pytest pytest-asyncio jsonschema
 venv="$work/venv/bin"
 

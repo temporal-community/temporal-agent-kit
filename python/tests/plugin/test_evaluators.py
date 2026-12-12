@@ -53,6 +53,7 @@ with workflow.unsafe.imports_passed_through():
         EvalSuiteResult,
         EvaluatorInput,
         EvaluatorResult,
+        ModelTokens,
     )
     from temporal_agent_kit.evals.eval_workflow import eval_suite_schema, is_eval_suite
     from temporal_agent_kit.evals.trajectory_activities import (
@@ -646,6 +647,19 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     assert clean_result.source.turn_number == clean.turn_number
     assert failed_result.verdict == "fail"
     assert clean_result.verdict == "unscored"
+    # The call reported input but no output, so it is counted but not summed.
+    assert failed_result.usage == [
+        ModelTokens(
+            model="scripted",
+            calls=1,
+            input_tokens=0,
+            cached_tokens=0,
+            output_tokens=0,
+            thought_tokens=0,
+            unreported_calls=1,
+        )
+    ]
+    assert clean_result.usage == [], "usage covers only the evaluated turn"
     assert set(clean_result.checks) == {
         "full_context_understanding",
         "inline_reply_length",

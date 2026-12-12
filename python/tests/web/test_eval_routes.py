@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from urllib.parse import quote
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -386,16 +387,18 @@ async def test_a_started_run_reports_its_source_and_its_result(env, task_queue) 
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_a_run_the_server_did_not_start_is_listed_with_its_source(env, task_queue) -> None:
+    """Named the way an experiment names its trials' runs, with slashes, which the console sends
+    as one encoded path segment."""
     session_id, session_run = await _source(env)
     source = AgentTurn(workflow_id=session_id, run_id=session_run, turn_number=2)
     handle = await env.client.start_workflow(
-        RouteEvals.run, source, id=f"own-eval-{uuid.uuid4()}", task_queue=task_queue
+        RouteEvals.run, source, id=f"agent-experiment/{uuid.uuid4()}/0/eval", task_queue=task_queue
     )
     async with _http(env, task_queue) as http:
         [listed] = await _listed(http, 1)
         assert listed["workflow_id"] == handle.id
         assert listed["source"] == source.model_dump(mode="json")
-        assert (await _closed(http, handle.id))["result"]["source"] == listed["source"]
+        assert (await _closed(http, quote(handle.id, safe="")))["result"]["source"] == listed["source"]
 
 
 @pytest.mark.asyncio(loop_scope="module")

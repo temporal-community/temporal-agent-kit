@@ -462,3 +462,16 @@ agent_kit_pytest_test(
         "@pypi//temporalio",
     ],
 )
+
+agent_kit_pytest_test(
+    name = "test_trial_usage",
+    srcs = ["test_trial_usage.py"],
+    imports = [".."],
+    deps = [
+        ":conftest",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//genai_prices",
+        "@pypi//pytest",
+    ],
+)

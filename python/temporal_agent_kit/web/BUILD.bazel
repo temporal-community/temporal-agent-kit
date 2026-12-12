@@ -29,6 +29,7 @@ py_library(
     deps = [
         ":agent_starts",
         ":evals",
+        ":experiments",
         ":file_view",
         ":nexus_registry_store",
         ":registry",
@@ -115,6 +116,7 @@ py_library(
         ":registry_changes",
         ":registry_store",
         "//python/temporal_agent_kit:agent_schema",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/utils:task_queue",
         "@pypi//pydantic",
     ],
@@ -248,6 +250,21 @@ py_library(
         ":registry_store",
         "//python/temporal_agent_kit:agent_schema",
         "@pypi//nexus_rpc",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "experiments",
+    srcs = ["experiments.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":evals",
+        ":registry",
+        ":sessions",
+        "//python/temporal_agent_kit/evals:__init__",
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],

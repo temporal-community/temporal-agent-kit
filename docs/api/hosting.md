@@ -22,7 +22,7 @@ app = create_agent_kit_app(registrations=load_registrations(Path("agents.toml"))
 Agents can also be registered, retired and deleted while the app runs, through
 `POST /api/agents`, `POST /api/agents/{key}/retire` and `DELETE /api/agents/{key}`, which the
 console and `temporal-agent-kit agents` use. Eval suites have the same routes under
-`/api/eval-suites`.
+`/api/eval-suites`; their runs are under `/api/evals` and experiments under `/api/experiments`.
 
 To keep the registry in your own store instead, implement the `AgentKitRegistryStore` Nexus
 service (`contract/registry-store.nexusrpc.yaml`, described in

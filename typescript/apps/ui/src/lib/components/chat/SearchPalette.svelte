@@ -25,9 +25,12 @@
     onSession: (workflowId: string) => void;
     onAgent: (workflowType: string) => void;
     onPane: (kind: PaneKind) => void;
+    /** Read the session a workflow ID names, for one the list doesn't hold: a child agent
+        workflow, a subagent or an experiment's trial agent, is never listed. */
+    onFindSession?: (workflowId: string) => Promise<Session | null>;
   }
 
-  let { open = $bindable(), scope = $bindable(), sessions, agents, closedWorkflowIds = [], paneKinds, onSession, onAgent, onPane }: Props = $props();
+  let { open = $bindable(), scope = $bindable(), sessions, agents, closedWorkflowIds = [], paneKinds, onSession, onAgent, onPane, onFindSession }: Props = $props();
 
   const SCOPES: { key: PaletteScope; label: string }[] = [
     { key: "all", label: "All" },
@@ -55,6 +58,29 @@
 
   const matches = (text: string) => !query.trim() || text.toLowerCase().includes(query.trim().toLowerCase());
 
+  /* A query that is a whole workflow ID the list doesn't hold is asked of the server once typing
+     pauses, so a session the list never shows, a child agent workflow, is still found by its ID. */
+  const FIND_DELAY_MS = 250;
+  const typedId = $derived(query.trim());
+  const typedIdListed = $derived(sessions.some((session) => session.workflow_id === typedId));
+  let foundById = $state<Session | null>(null);
+  $effect(() => {
+    const workflowId = typedId;
+    foundById = null;
+    if (!open || !onFindSession || !workflowId || /\s/.test(workflowId) || typedIdListed || scope === "agents" || scope === "panes") return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void onFindSession(workflowId).then((session) => {
+        if (current && session?.workflow_id === workflowId) foundById = session;
+      });
+    }, FIND_DELAY_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  });
+  const searchedSessions = $derived(foundById && !typedIdListed ? [...sessions, foundById] : sessions);
+
   const groups = $derived.by(() => {
     const now = Date.now();
     const workerless = new Set(agents.filter((agent) => agent.worker?.status === "no_worker").map((agent) => agent.workflow_type));
@@ -62,7 +88,7 @@
     const limit = scope === "all" ? PER_GROUP.all : PER_GROUP.one;
     const out: { label: string; hits: Hit[] }[] = [];
     if (scope === "all" || scope === "sessions") {
-      const hits = [...sessions]
+      const hits = [...searchedSessions]
         .sort((a, b) => b.created_at - a.created_at)
         .filter((session) => matches(`${sessionTitle(session)} ${agentName(agents, session.agent_workflow_type)} ${session.workflow_id}`))
         .slice(0, limit)

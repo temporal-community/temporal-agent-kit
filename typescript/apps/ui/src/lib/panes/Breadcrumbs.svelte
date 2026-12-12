@@ -6,35 +6,56 @@
     { place: "agents", label: "agents" },
     { place: "evals", label: "evals" }
   ];
+
+  /** A place's own parts, such as evals' eval runs and experiments, each a crumb after the place. */
+  export interface Sections<Id extends string = string> {
+    /** The section on screen, or null on the place's own landing, which offers every section. */
+    current: Id | null;
+    options: { id: Id; label: string }[];
+    /** What the section menu's tip says it switches between. */
+    tip: string;
+    onSection: (id: Id) => void;
+  }
 </script>
 
-<script lang="ts">
+<script lang="ts" generics="Id extends string">
   import { ChevronDown } from "@lucide/svelte";
   import Copyable from "$lib/components/primitives/Copyable.svelte";
   import { placeMenu } from "$lib/components/primitives/placeMenu";
 
   /**
-   * The top bar's trail: Temporal Agent Kit, then the place, then what is open there by its ID.
-   * The root leads home; the place is a menu that switches to the other one, and on Home both
-   * places are offered as links.
+   * The top bar's trail: Temporal Agent Kit, then the place, then the place's section when it has
+   * them, then what is open there by its ID. The root leads home; the place and the section are
+   * menus that switch to their siblings. On Home both places are offered as links, and on a
+   * place's landing so are its sections.
    */
   interface Props {
     place: Place;
-    /** The open session's or eval run's ID, or null when none is open. */
+    /** The place's sections, such as evals' eval runs and experiments; absent when it has none. */
+    sections?: Sections<Id> | null;
+    /** The open session's, eval run's or experiment's ID, or null when none is open. */
     openId?: string | null;
     onPlace: (place: Place) => void;
   }
 
-  let { place, openId = null, onPlace }: Props = $props();
+  let { place, sections = null, openId = null, onPlace }: Props = $props();
 
   const uid = $props.id();
   const menuId = `${uid}-places`;
+  const sectionMenuId = `${uid}-sections`;
   let menu = $state<HTMLElement | null>(null);
+  let sectionMenu = $state<HTMLElement | null>(null);
   const current = $derived(PLACES.find((item) => item.place === place));
+  const section = $derived(sections?.options.find((item) => item.id === sections.current));
 
   function go(next: Place): void {
     menu?.hidePopover();
     onPlace(next);
+  }
+
+  function goSection(next: Id): void {
+    sectionMenu?.hidePopover();
+    sections?.onSection(next);
   }
 </script>
 
@@ -47,7 +68,7 @@
     <button
       type="button"
       class="crumb crumb-place"
-      aria-current={openId ? undefined : "page"}
+      aria-current={openId || section ? undefined : "page"}
       aria-haspopup="menu"
       popovertarget={menuId}
       data-tip="Switch between agents and evals"
@@ -60,6 +81,31 @@
         <button type="button" role="menuitemradio" aria-checked={item.place === place} onclick={() => go(item.place)}>{item.label}</button>
       {/each}
     </div>
+    {#if sections && section}
+      <span class="crumb-sep" aria-hidden="true">/</span>
+      <button
+        type="button"
+        class="crumb crumb-place crumb-section"
+        aria-current={openId ? undefined : "page"}
+        aria-haspopup="menu"
+        popovertarget={sectionMenuId}
+        data-tip={sections.tip}
+        data-tip-below
+      >
+        {section.label}<ChevronDown size={11} aria-hidden="true" />
+      </button>
+      <div bind:this={sectionMenu} id={sectionMenuId} class="table-menu crumb-menu" popover="auto" role="menu" ontoggle={(event) => placeMenu(event, (event.currentTarget as HTMLElement).previousElementSibling as HTMLElement)}>
+        {#each sections.options as item (item.id)}
+          <button type="button" role="menuitemradio" aria-checked={item.id === sections.current} onclick={() => goSection(item.id)}>{item.label}</button>
+        {/each}
+      </div>
+    {:else if sections}
+      <span class="crumb-sep" aria-hidden="true">/</span>
+      {#each sections.options as item, i (item.id)}
+        {#if i > 0}<span class="crumb-sep" aria-hidden="true">·</span>{/if}
+        <button type="button" class="crumb crumb-section" onclick={() => sections.onSection(item.id)}>{item.label}</button>
+      {/each}
+    {/if}
     {#if openId}
       <span class="crumb-sep" aria-hidden="true">/</span>
       <Copyable value={openId} label="Copy ID">

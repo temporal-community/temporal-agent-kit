@@ -207,7 +207,7 @@ async def get_eval_run(
     try:
         result = await closed.result(follow_runs=False)
     except WorkflowFailureError as exc:
-        return EvalRunDetail(run=run, failure=_failure(exc.cause))
+        return EvalRunDetail(run=run, failure=run_failure(exc.cause))
     except ValidationError as exc:
         # A suite built against another release of the Kit returns another result shape.
         return EvalRunDetail(
@@ -262,7 +262,7 @@ def _eval_run(
     )
 
 
-def _failure(cause: BaseException) -> EvalRunFailure:
+def run_failure(cause: BaseException) -> EvalRunFailure:
     # A capture that fails fails the run through its Activity: report the capture's own error.
     while isinstance(cause, (ActivityError, ChildWorkflowError)) and cause.cause is not None:
         cause = cause.cause

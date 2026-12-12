@@ -24,7 +24,20 @@ SCHEMA: dict[str, Any] = {
     "agent": "BriefedAgent",
     "source": "agents:BriefedAgent",
     "init_data": {"data": {"$ref": "#/$defs/Brief"}, "required": True},
-    "handlers": {},
+    "handlers": {
+        "summarize": {
+            "description": "Summarize a document.",
+            "mid_turn": "enqueue",
+            "input": {"$ref": "#/$defs/Document"},
+            "output": {"$ref": "#/$defs/Summary"},
+        },
+        "ask": {
+            "description": "Ask a question.",
+            "mid_turn": "reject",
+            "input": {"$ref": "#/$defs/Question"},
+            "output": {"$ref": "#/$defs/Summary"},
+        },
+    },
     "states": {},
     "$defs": {
         "Brief": {
@@ -32,7 +45,15 @@ SCHEMA: dict[str, Any] = {
             "type": "object",
             "properties": {"topic": {"title": "Topic", "type": "string"}},
             "required": ["topic"],
-        }
+        },
+        "Document": {
+            "title": "Document",
+            "type": "object",
+            "properties": {"pages": {"type": "array", "items": {"$ref": "#/$defs/Page"}}},
+        },
+        "Page": {"title": "Page", "type": "object", "properties": {"text": {"type": "string"}}},
+        "Question": {"title": "Question", "type": "object", "properties": {"text": {"type": "string"}}},
+        "Summary": {"title": "Summary", "type": "object", "properties": {"text": {"type": "string"}}},
     },
 }
 
@@ -88,6 +109,43 @@ def test_registered_agents_are_listed_with_their_init_data(app: FastAPI) -> None
     assert agents["briefed"]["init_data"]["schema"]["title"] == "Brief"
     assert agents["briefed"]["retired"] is False
     assert agents["plain"]["init_data"] is None
+
+
+def test_registered_agents_are_listed_with_their_handlers_input_schemas(app: FastAPI) -> None:
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/agents", json={"agents": [_registration(schema=SCHEMA), _registration("plain")]}
+    )
+
+    assert response.status_code == 200, response.text
+    registered = {agent["key"]: agent for agent in response.json()["agents"]}
+    agents = _agents(client)
+    assert registered["briefed"]["handlers"] == agents["briefed"]["handlers"]
+    assert agents["briefed"]["handlers"] == [
+        {
+            "name": "ask",
+            "description": "Ask a question.",
+            "mid_turn": "reject",
+            "input": SCHEMA["$defs"]["Question"],
+        },
+        {
+            "name": "summarize",
+            "description": "Summarize a document.",
+            "mid_turn": "enqueue",
+            "input": SCHEMA["$defs"]["Document"] | {"$defs": {"Page": SCHEMA["$defs"]["Page"]}},
+        },
+    ]
+    assert agents["plain"]["handlers"] is None
+
+
+def test_a_schema_with_an_unreadable_handler_is_a_422(app: FastAPI) -> None:
+    schema = SCHEMA | {"handlers": {"ask": {"description": "No input.", "mid_turn": "reject"}}}
+
+    response = TestClient(app).post("/api/agents", json={"agents": [_registration(schema=schema)]})
+
+    assert response.status_code == 422
+    assert response.json()["error"] == "invalid_registration"
 
 
 def test_an_agents_registration_is_given_back_as_registered(

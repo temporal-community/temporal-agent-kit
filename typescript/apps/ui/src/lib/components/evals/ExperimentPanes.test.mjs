@@ -93,7 +93,15 @@ describe("experiment panes", () => {
     return bodies.find((b) => b.includes(`>${task}</span>`));
   };
   /* Each row, without the hydration comments SSR leaves between blocks. */
-  const rowsOf = (tbody) => [...tbody.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
+  const withoutComments = (html) => {
+    let stripped = html;
+    for (let previous; previous !== stripped; ) {
+      previous = stripped;
+      stripped = stripped.replace(/<!--[\s\S]*?-->/g, "");
+    }
+    return stripped;
+  };
+  const rowsOf = (tbody) => [...withoutComments(tbody).matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
 
   it("results_a_collapsed_task_row_shows_the_criterion_pass_picks_with_a_closed_toggle", () => {
     open();

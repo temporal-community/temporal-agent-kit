@@ -12,11 +12,11 @@
 #     concurrently-pending call of the same tool, and is reflected on the status query;
 #   * an auto mode evaluator approves a call the serializable policy did not, and the
 #     harness brackets EVERY evaluator with auto_approval_evaluation_started -> _ended /
-#     _superseded / _error, so an automatic decision is auditable whatever it decided —
+#     _error, so an automatic decision is auditable whatever it decided —
 #     including an ESCALATE, which resolves nothing and would otherwise leave no trace;
 #   * an evaluator can DENY outright or escalate to the human gate, must be async, fails
-#     SAFE when it raises or returns nonsense, and is CANCELLED (and published as
-#     superseded) when a human decides while it is still thinking;
+#     SAFE when it raises or returns nonsense, and is CANCELLED (and published as ended
+#     and cancelled) when a human decides while it is still thinking;
 #   * pending approvals are discoverable via agent_status; the update is idempotent;
 #   * an unresolved approval auto-denies on close (no hang); inline tool_defn gates too.
 #
@@ -28,9 +28,11 @@ import asyncio
 import re
 import uuid
 from datetime import timedelta
+from unittest.mock import ANY
 
 import pytest
 import pytest_asyncio
+from pydantic import BaseModel
 from temporalio import workflow
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -56,9 +58,21 @@ from temporal_agent_kit.agent_protocol import (
     AgentEvent,
     AgentEventType,
     AgentMessage,
+    CancellationReason,
+    CancellationRequested,
+    EvaluationTarget,
     TextMessage,
     TextReply,
     AgentMessageReply,
+    AutoApprovalEvaluationEnded,
+    AutoApprovalEvaluationStarted,
+    ToolApprovalCancelled,
+    ToolApprovalRequested,
+    ToolApprovalResolved,
+    ToolEndEvent,
+    ToolEvent,
+    ToolStartEvent,
+    ToolTarget,
 )
 
 
@@ -133,6 +147,12 @@ async def _nonsense_evaluator(ctx: AutoApprovalContext):
 # ---------------------------------------------------------------------------
 
 
+class CancelMessage(BaseModel):
+    """Whether to publish a cancellation request before cancelling."""
+
+    requested: bool = True
+
+
 class _BaseProbe:
     @agent.accepts
     async def act(self, message: TextMessage) -> TextReply:
@@ -185,6 +205,23 @@ class ApprovalProbeAgent(_BaseProbe):
         # the workflow has COMPLETED (the live event stream is gone by then — relevant for
         # the close-while-pending case, which ends the workflow).
         self._last_reply: str | None = None
+
+    @agent.accepts
+    async def cancel_during_approval(self, message: CancelMessage) -> TextReply:
+        """Cancel a gated call while it waits for a human, saying why unless told not to."""
+        call = asyncio.ensure_future(self._runner.run_tool("g1", gated_activity_tool, "S"))
+        await workflow.sleep(1)
+
+        if message.requested:
+            self._runner.publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="g1")))
+
+        call.cancel()
+        try:
+            await call
+        except asyncio.CancelledError:
+            return TextReply(text="cancelled")
+
+        return TextReply(text="finished")
 
     @workflow.query
     def last_reply(self) -> str | None:
@@ -273,10 +310,13 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
         self._last_reply: str | None = None
 
     @agent.accepts
-    async def cancel_during_evaluation(self, message: TextMessage) -> TextReply:
-        """Cancel a gated call while its evaluator is still running."""
+    async def cancel_during_evaluation(self, message: CancelMessage) -> TextReply:
+        """Cancel a gated call while its evaluator is still running, saying why unless told not to."""
         call = asyncio.ensure_future(self._runner.run_tool("g1", gated_activity_tool, "S"))
         await workflow.wait_condition(lambda: self._evaluating)
+
+        if message.requested:
+            self._runner.publish(CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="g1")))
 
         call.cancel()
         try:
@@ -458,7 +498,6 @@ def _assert_bracket_pairs(events: list[AgentEvent], *, evaluator: str) -> None:
         if e.event.type
         in (
             AgentEventType.AUTO_APPROVAL_EVALUATION_ENDED,
-            AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED,
             AgentEventType.AUTO_APPROVAL_EVALUATION_ERROR,
         )
     ]
@@ -865,8 +904,8 @@ async def test_a_human_who_decides_first_cancels_the_evaluator(env_and_client):
     The gate is published before the evaluator runs precisely so a person can answer while
     it thinks. When they do, an evaluator left running would keep burning a model call (and
     an activity's worker slot) on a question nobody is waiting for. The harness cancels its
-    coroutine and closes the bracket on ``superseded``, never on ``ended`` — a verdict
-    published as ended is one that was acted on.
+    coroutine and closes the bracket with ``ended`` marked cancelled — only an ended verdict
+    that was not cancelled was acted on.
 
     The probe's evaluator records its own CancelledError, so this asserts the coroutine
     really was cancelled rather than merely overruled."""
@@ -892,36 +931,165 @@ async def test_a_human_who_decides_first_cancels_the_evaluator(env_and_client):
             if ev.event.type == AgentEventType.TURN_END:
                 break
 
-    assert _types_for(events, "g1") == [
-        AgentEventType.TOOL_APPROVAL_REQUESTED,
-        AgentEventType.AUTO_APPROVAL_EVALUATION_STARTED,
-        AgentEventType.TOOL_APPROVAL_RESOLVED,
-        AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED,
-        AgentEventType.TOOL_START,
-        AgentEventType.TOOL_END,
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolApprovalRequested(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        AutoApprovalEvaluationStarted.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+        ),
+        ToolApprovalResolved(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            approved=True,
+            reason="human got there first",
+        ),
+        CancellationRequested(
+            reason=CancellationReason.SUPERSEDED,
+            target=EvaluationTarget.model_construct(evaluation_id=ANY),
+        ),
+        AutoApprovalEvaluationEnded.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+            cancelled=True,
+        ),
+        ToolStartEvent(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        ToolEndEvent(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_output="act:S",
+        ),
     ]
-    _assert_bracket_pairs(
-        events, evaluator="SlowEvaluatorProbeAgent._deny_once_released"
-    )
-    superseded = _event(events, AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED)
-    # Cut off before it could answer, which is the normal shape of a cancellation.
-    assert superseded.verdict is None
+    started = _event(events, AgentEventType.AUTO_APPROVAL_EVALUATION_STARTED)
+    requested = _event(events, AgentEventType.CANCELLATION_REQUESTED)
+    ended = _event(events, AgentEventType.AUTO_APPROVAL_EVALUATION_ENDED)
+    assert started.evaluation_id == requested.target.evaluation_id == ended.evaluation_id
     # The coroutine itself saw the cancellation — the work stopped, it was not merely
     # ignored while it ran on.
     assert await handle.query(SlowEvaluatorProbeAgent.evaluator_cancelled) is True
-
-    resolved = _event(events, AgentEventType.TOOL_APPROVAL_RESOLVED)
-    assert (resolved.approved, resolved.reason) == (True, "human got there first")
 
 
 async def test_cancelling_a_call_cancels_its_evaluator(env_and_client):
     client, task_queue = env_and_client
     handle = await _start(client, task_queue, workflow_cls=SlowEvaluatorProbeAgent)
-    await AgentClient(client, handle.id).submit_message("cancel_during_evaluation", {"text": ""})
+    await AgentClient(client, handle.id).submit_message("cancel_during_evaluation", {})
     events = await _drain_to_turn_end(client, handle.id)
 
     assert await handle.query(SlowEvaluatorProbeAgent.evaluator_cancelled) is True
-    assert AgentEventType.AUTO_APPROVAL_EVALUATION_SUPERSEDED in [e.event.type for e in events]
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolApprovalRequested(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        AutoApprovalEvaluationStarted.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+        ),
+        CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="g1")),
+        AutoApprovalEvaluationEnded.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+            cancelled=True,
+        ),
+        ToolApprovalCancelled(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            cancelled=True,
+        ),
+    ]
+
+
+async def test_cancelling_a_call_without_a_request_cancels_its_evaluator(env_and_client):
+    """A cancel from outside the application, such as a cancelled workflow, has no request."""
+    client, task_queue = env_and_client
+    handle = await _start(client, task_queue, workflow_cls=SlowEvaluatorProbeAgent)
+    await AgentClient(client, handle.id).submit_message("cancel_during_evaluation", {"requested": False})
+    events = await _drain_to_turn_end(client, handle.id)
+
+    assert await handle.query(SlowEvaluatorProbeAgent.evaluator_cancelled) is True
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolApprovalRequested(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        AutoApprovalEvaluationStarted.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+        ),
+        AutoApprovalEvaluationEnded.model_construct(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            evaluation_id=ANY,
+            evaluator="SlowEvaluatorProbeAgent._deny_once_released",
+            cancelled=True,
+        ),
+        ToolApprovalCancelled(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            cancelled=True,
+        ),
+    ]
+
+
+async def test_cancelling_a_call_awaiting_a_human_cancels_its_approval(env_and_client):
+    client, task_queue = env_and_client
+    handle = await _start(client, task_queue)
+    await AgentClient(client, handle.id).submit_message("cancel_during_approval", {})
+    events = await _drain_to_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolApprovalRequested(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        CancellationRequested(reason=CancellationReason.FAILOVER, target=ToolTarget(tool_id="g1")),
+        ToolApprovalCancelled(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            cancelled=True,
+        ),
+    ]
+
+
+async def test_cancelling_a_call_awaiting_a_human_without_a_request_cancels_its_approval(env_and_client):
+    """A cancel from outside the application, such as a cancelled workflow, has no request."""
+    client, task_queue = env_and_client
+    handle = await _start(client, task_queue)
+    await AgentClient(client, handle.id).submit_message("cancel_during_approval", {"requested": False})
+    events = await _drain_to_turn_end(client, handle.id)
+
+    assert [e.event for e in events if isinstance(e.event, (ToolEvent, CancellationRequested))] == [
+        ToolApprovalRequested(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            tool_input={"text": "S"},
+        ),
+        ToolApprovalCancelled(
+            tool_id="g1",
+            tool_name="gated_activity_tool",
+            cancelled=True,
+        ),
+    ]
 
 
 async def test_an_evaluator_returning_the_wrong_type_also_fails_safe(env_and_client):

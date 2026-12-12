@@ -123,6 +123,7 @@ describe("a Gemini Interactions tool loop", () => {
           model_interaction_id: first,
           model: MODEL,
           usage: tokenUsage(10),
+          cancelled: false,
         },
         {
           type: "tool_start",
@@ -144,6 +145,7 @@ describe("a Gemini Interactions tool loop", () => {
           model_interaction_id: second,
           model: MODEL,
           usage: tokenUsage(20),
+          cancelled: false,
         },
         { type: "message_handler_end", output: { text: "It is sunny in Paris." } },
         { type: "turn_end" },

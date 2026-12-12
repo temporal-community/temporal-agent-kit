@@ -55,7 +55,7 @@ function turn(n: number, ask: string, replies: Reply[], handler = "clean"): Agen
       out.push(frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...m(), text: text.slice(at, at + size) }));
     }
     if (reply.annotations) out.push(frame("text_annotation", { type: "text_annotation", model_interaction_id: "mock", ...m(), delta: { annotations: reply.annotations } }));
-    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }));
+    out.push(frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600), cancelled: false }));
     out.push(
       reply.error !== undefined
         ? frame("message_handler_error", { type: "message_handler_error", ...m(), message: reply.error })
@@ -270,7 +270,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     const m = (d = 0.5) => ({ ...meta(n, (clock += d)), message_id: `msg-${n}-0` });
     const call = (model: string, spent: TokenUsage | null, took = 2, started = true) => [
       ...(started ? [frame("model_interaction_started", { type: "model_interaction_started", model_interaction_id: "mock", ...m(), model })] : []),
-      frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(took), model, usage: spent })
+      frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...m(took), model, usage: spent, cancelled: false })
     ];
     return [
       frame("message_accepted", { type: "message_accepted", ...m(), handler: "ask", payload: { text: "Spend tokens every awkward way." }, disposition: "opened" }),
@@ -291,7 +291,8 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
         evaluator: "jev_evaluator",
         verdict: "approve",
         reason: "Read-only.",
-        details: { verdict: "approve", model: "gemini-3.5-flash", usage: { input_tokens: 820, output_tokens: 40, total_tokens: 860 } }
+        details: { verdict: "approve", model: "gemini-3.5-flash", usage: { input_tokens: 820, output_tokens: 40, total_tokens: 860 } },
+        cancelled: false
       }),
       frame("message_handler_end", { type: "message_handler_end", ...m(), output: { text: "Spent." } }),
       frame("turn_end", { type: "turn_end", ...meta(n, (clock += 0.5)) })
@@ -406,7 +407,8 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
       evaluator: "jev_evaluator",
       verdict: "approve",
       reason: "**Read-only.** `search_fares` only queries prices:\n\n- no booking\n- no <script>payment</script> data",
-      details: { verdict: "approve", confidence: 0.9, model: "gemini-3.5-flash" }
+      details: { verdict: "approve", confidence: 0.9, model: "gemini-3.5-flash" },
+      cancelled: false
     }),
     frame("tool_requested", { type: "tool_requested", model_interaction_id: "mock", ...at(), tool_id: "tool-md-ask", tool_name: "ask_user", tool_input: { question: "Book **TAP 1234** to Lisbon?\n\n- window seat\n- `€312` total" } }),
     frame("tool_approval_requested", { type: "tool_approval_requested", ...at(), tool_id: "tool-md-ask", tool_name: "ask_user", tool_input: { question: "Book **TAP 1234** to Lisbon?\n\n- window seat\n- `€312` total" } })
@@ -432,7 +434,7 @@ export function jsonReplyScenarios(): Record<string, MockScenario> {
     frame("tool_start", { type: "tool_start", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_input: { script: pastedScript } }),
     frame("tool_end", { type: "tool_end", ...longAt(1), tool_id: "long-tool", tool_name: "inspect_records", tool_output: toolOutput }),
     frame("reply_delta", { type: "reply_delta", model_interaction_id: "mock", ...longAt(1), text: longMarkdown }),
-    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...longAt(1), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600) }),
+    frame("model_interaction_ended", { type: "model_interaction_ended", model_interaction_id: "mock", ...longAt(1), model: "gpt-5.4-mini", usage: usage(1800, 420, 0, 600), cancelled: false }),
     frame("message_handler_end", { type: "message_handler_end", ...longAt(1), output: { text: longMarkdown } }),
     frame("turn_end", { type: "turn_end", ...meta(1, (clock += 0.2)) }),
     frame("message_accepted", { type: "message_accepted", ...longAt(2), handler: "ask", payload: { text: "Keep streaming this reply." }, disposition: "opened" }),

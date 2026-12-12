@@ -8,6 +8,7 @@ from typing import Any
 from claude_agent_sdk import AssistantMessage, StreamEvent, ToolUseBlock
 from claude_agent_sdk._internal.message_parser import parse_message
 from temporalio.claude_agent_sdk import ConnectionHooks, Output
+from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_protocol import (
     AgentStreamItem,
@@ -20,7 +21,9 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import agent_kit_tool_name
+from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import (
+    agent_kit_tool_name,
+)
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
@@ -31,6 +34,7 @@ class _ModelCall:
     id: str = ""
     model: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
+    stopped: bool = False
 
     def add_usage(self, usage: dict[str, Any] | None) -> None:
         """Record the token counts in a usage. Claude sends running totals, so each replaces the last."""
@@ -79,6 +83,8 @@ class AgentKitConnectionHooks(ConnectionHooks):
                 await self._publish_stream_event_message(message, query_context)
             case "assistant":
                 await self._publish_tool_requests(message, query_context)
+            case "result" if message.get("terminal_reason") in ("aborted_tools", "aborted_streaming"):
+                raise ApplicationError("Claude Code was stopped mid-turn.")
 
     async def _publish(self, event: AgentStreamItem, query_context: Any) -> None:
         """Add an event for the message being published."""
@@ -116,8 +122,10 @@ class AgentKitConnectionHooks(ConnectionHooks):
                 await self._publish(ModelInteractionStarted(model_interaction_id=self._model_call.id, model=self._model_call.model), query_context)
             case "message_delta":
                 self._model_call.add_usage(event.get("usage"))
+                self._model_call.stopped = event["delta"].get("stop_reason") is None
             case "message_stop":
-                await self._publish(self._model_call.ended(), query_context)
+                if not self._model_call.stopped:
+                    await self._publish(self._model_call.ended(), query_context)
                 self._model_call = _ModelCall()
             case "content_block_delta":
                 await self._publish_content_block_delta(event["delta"], query_context)

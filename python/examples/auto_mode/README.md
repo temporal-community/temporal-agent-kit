@@ -35,8 +35,8 @@ you *do* write can name its own default set instead, with
   `book_flight` / `book_hotel` land on the approval gate as usual. That set also *denies*
   outright a booking for a traveller the user never asked to book for.
 - **Every judgment is on the stream.** Each evaluation is bracketed by
-  `auto_approval_evaluation_started` → `auto_approval_evaluation_ended` (or `_error` /
-  `_superseded` if you answer first). The ended event carries Jev's verdict, its confidence and
+  `auto_approval_evaluation_started` → `auto_approval_evaluation_ended` (or `_error`). If you
+  answer first, the ended event has `cancelled: true`. Otherwise it carries Jev's verdict, its confidence and
   full distribution, the irreversibility judgment, the thresholds applied, and which criteria
   set decided it.
 - **You can take it back.** `set_approval_policy` with the `human_approval_only` posture sends

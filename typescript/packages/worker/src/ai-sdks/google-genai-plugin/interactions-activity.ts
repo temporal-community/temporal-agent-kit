@@ -140,6 +140,7 @@ export class InteractionsStreamObserver implements StreamObserver<InteractionSSE
         model_interaction_id: this.#modelInteractionId,
         model: this.#model,
         usage: this.#usage,
+        cancelled: false,
       });
     } finally {
       await publisher[Symbol.asyncDispose]();

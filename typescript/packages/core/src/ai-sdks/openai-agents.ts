@@ -29,7 +29,7 @@ import {
 import type { ModelActivityOptions } from "@temporalio/openai-agents";
 import { ApplicationFailure, AsyncLocalStorage, isCancellation, uuid4 } from "@temporalio/workflow";
 import { validate, type TurnStreamContext } from "../agent-protocol/index.ts";
-import { ToolApprovalDenied, errorMessage } from "../agent-workflow/errors.ts";
+import { ToolApprovalDenied, errorMessage, isOwnCancellation } from "../agent-workflow/errors.ts";
 import type { AgentWorkflowRunner } from "../agent-workflow.ts";
 import type { AnyKitTool } from "../agent-workflow/types.ts";
 
@@ -375,12 +375,13 @@ export function asKitMcpServer<S extends MCPServer>(
         result = await inner(toolName, args, meta, options);
       } catch (e) {
         // Close the bracket, then let the error travel on, as the tool wrappers do.
-        runner.publish({
-          type: "tool_error",
-          tool_id: toolId,
-          tool_name: toolName,
-          message: errorMessage(e),
-        });
+        if (!isOwnCancellation(e))
+          runner.publish({
+            type: "tool_error",
+            tool_id: toolId,
+            tool_name: toolName,
+            message: errorMessage(e),
+          });
         throw e;
       }
       // An MCP server reports a failed call in the result, not by raising.

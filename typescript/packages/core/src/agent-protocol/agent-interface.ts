@@ -42,6 +42,15 @@ export const CloseReason = {
 } as const;
 export type CloseReason = (typeof CloseReason)[keyof typeof CloseReason];
 
+/** Why something was cancelled: on the `reason` field of `cancellation_requested`. */
+export const CancellationReason = {
+  /** The agent went down, and its retry may not make the same call. */
+  FAILOVER: "failover",
+  /** The user stepped in. */
+  SUPERSEDED: "superseded",
+} as const;
+export type CancellationReason = (typeof CancellationReason)[keyof typeof CancellationReason];
+
 /** What an auto-mode evaluator decides, named after AI SDK 7's tool-approval outcomes. */
 export const ApprovalVerdict = {
   APPROVED: "approved",

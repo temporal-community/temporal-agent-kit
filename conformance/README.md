@@ -44,9 +44,10 @@ The integration publishes only what a model integration would, and only what the
 
 Its tools are `add` (an activity tool), `lookup` (an activity tool with a structured result),
 `echo` (a workflow tool), `noop` (a workflow tool with no result), `fail` (raises), `gated` (needs
-approval) and `ask_client` (a callback tool). A failed tool call or subagent turn does not end the
-handler, as in a model loop. `tool_end` carries each result as JSON, so `lookup`'s is an object
-and `noop`'s is `null`, from either SDK.
+approval) and `ask_client` (a callback tool). Its auto mode evaluator never decides, so a person
+always decides first; it is consulted only when a scenario's `config` turns auto mode on. A failed
+tool call or subagent turn does not end the handler, as in a model loop. `tool_end` carries each
+result as JSON, so `lookup`'s is an object and `noop`'s is `null`, from either SDK.
 
 Before any golden comparison, the test derives from each message's script the events the
 integration must publish and compares them with the recorded stream. A mismatch there means the
@@ -72,10 +73,10 @@ rather than by the server for a completed workflow.
 - Every id Agent Kit mints becomes `<kind>-<n>`, numbered by first appearance across the
   scenario (the root agent's stream, then each subagent's in start order, then the sends):
   `agent_id` and `subagent_id` (`agent-`), `turn_id` (`turn-`), `message_id` (`message-`),
-  `workflow_id` (`workflow-`), `evaluation_id` (`evaluation-`), `steering_id` and each entry of
-  `steering_ids` (`steering-`). Tool ids and model interaction ids come from the script and
-  stay, and so does the empty `turn_id` of an event published outside a turn (a state snapshot
-  at registration, `turn_number` 0).
+  `workflow_id` (`workflow-`), `evaluation_id` (`evaluation-`, also inside a cancellation
+  request's `target`), `steering_id` and each entry of `steering_ids` (`steering-`). Tool ids
+  and model interaction ids come from the script and stay, and so does the empty `turn_id` of
+  an event published outside a turn (a state snapshot at registration, `turn_number` 0).
 - `timestamp` is dropped, after checking it never decreases within a stream.
 - Everything else stays, including `turn_number` and `from_offset`.
 - One JSON object per line, keys sorted.

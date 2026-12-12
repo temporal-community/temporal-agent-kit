@@ -107,7 +107,7 @@ describe("the auto approval evaluation as its own node", () => {
         approved: true,
         reason: "human got there first"
       }),
-      evaluationFrame("auto_approval_evaluation_superseded", { verdict: null })
+      evaluationFrame("auto_approval_evaluation_ended", { verdict: null, reason: null, details: {}, cancelled: true })
     ]);
 
     const [card] = evaluationCards(graph);
@@ -237,7 +237,7 @@ describe("dismissing the evaluation once its gate is decided", () => {
       ...gatedCall,
       evaluationFrame("auto_approval_evaluation_started"),
       humanApproved,
-      evaluationFrame("auto_approval_evaluation_superseded", { verdict: null })
+      evaluationFrame("auto_approval_evaluation_ended", { verdict: null, reason: null, details: {}, cancelled: true })
     ];
     const [card] = evaluationCards(buildAgentGraph(cancelled));
     assert.equal(card.data.state, "cancelled");

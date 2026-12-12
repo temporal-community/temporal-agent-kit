@@ -97,6 +97,7 @@ export const scriptedDemoActivities = {
         tool_use_tokens: null,
         total_tokens: prompt.length + words,
       },
+      cancelled: false,
     });
     return step;
   },

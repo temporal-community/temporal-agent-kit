@@ -7,6 +7,6 @@
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "The orders entry exists ", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "and has 2 tags: a and b.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "The orders entry exists and has 2 tags: a and b."}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}

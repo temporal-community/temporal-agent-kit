@@ -121,7 +121,7 @@ describe("OpenAIStreamObserver", () => {
           tool_name: "lookup",
           tool_input: { q: "cats" },
         },
-        { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage },
+        { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage, cancelled: false },
       ]);
       assert.equal(out.disposed(), 1);
     },
@@ -180,7 +180,7 @@ describe("OpenAIStreamObserver", () => {
     const mi = (out.events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(out.events, [
       { type: "model_interaction_started", model_interaction_id: mi, model: null },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: null, usage: null },
+      { type: "model_interaction_ended", model_interaction_id: mi, model: null, usage: null, cancelled: false },
     ]);
   });
 
@@ -201,7 +201,7 @@ describe("OpenAIStreamObserver", () => {
     assert.deepStrictEqual(out.events, [
       { type: "model_interaction_started", model_interaction_id: mi, model: "gpt-5.1" },
       { type: "reply_delta", model_interaction_id: mi, text: "partial" },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage: null },
+      { type: "model_interaction_ended", model_interaction_id: mi, model: "gpt-5.1", usage: null, cancelled: false },
     ]);
     assert.equal(out.disposed(), 1);
   });

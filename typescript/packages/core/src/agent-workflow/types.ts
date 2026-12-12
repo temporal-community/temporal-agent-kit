@@ -38,7 +38,7 @@ export interface ApprovalEntry {
   message_id: string | null;
   short_id: string;
   inherently_safe: boolean;
-  status: "pending" | "approved" | "denied";
+  status: "pending" | "approved" | "denied" | "cancelled";
   reason: string | null;
   remember: boolean;
 }

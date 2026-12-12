@@ -5,6 +5,6 @@
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "Hel", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "text": "lo", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": {"cached_tokens": null, "input_tokens": 3, "output_tokens": 2, "thought_tokens": null, "tool_use_tokens": null, "total_tokens": null}}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": {"cached_tokens": null, "input_tokens": 3, "output_tokens": 2, "thought_tokens": null, "tool_use_tokens": null, "total_tokens": null}}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "Hello"}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}

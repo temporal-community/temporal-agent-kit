@@ -523,6 +523,20 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
         });
         break;
       case "auto_approval_evaluation_ended": {
+        if (frame.data.cancelled) {
+          /* Cancelled, not failed — the gate was answered elsewhere. Neutral-toned so a
+             waterfall full of them does not read as a run full of errors. */
+          closeOpenSpan(
+            openEvaluation,
+            keyedTool(scope, frame.data.evaluation_id),
+            timestamp,
+            index,
+            "approval",
+            "cancelled — the gate was decided first"
+          );
+          break;
+        }
+
         /* An escalate did not fail — it correctly declined to decide — so it stays
            "approval" toned, the same as the still-open gate it hands back to. */
         const verdict = frame.data.verdict;
@@ -533,19 +547,6 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
           index,
           verdict === "approve" ? "done" : verdict === "deny" ? "error" : "approval",
           frame.data.reason ?? undefined
-        );
-        break;
-      }
-      case "auto_approval_evaluation_superseded": {
-        /* Cancelled, not failed — the gate was answered elsewhere. Neutral-toned so a
-           waterfall full of them does not read as a run full of errors. */
-        closeOpenSpan(
-          openEvaluation,
-          keyedTool(scope, frame.data.evaluation_id),
-          timestamp,
-          index,
-          "approval",
-          "cancelled — the gate was decided first"
         );
         break;
       }

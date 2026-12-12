@@ -22,6 +22,13 @@
  */
 export type AutoApprovalVerdict = "approve" | "deny" | "escalate";
 /**
+ * Why something was cancelled.
+ *
+ * - `failover`: the agent went down, and its retry may not make the same call.
+ * - `superseded`: the user stepped in.
+ */
+export type CancellationReason = "failover" | "superseded";
+/**
  * Why an agent closed: on the `agent_closed` event and `AgentStatus.close_reason`.
  */
 export type CloseReason = "requested" | "idle_timeout_expired";
@@ -123,13 +130,15 @@ export interface AgentEvent {
     | ToolApprovalRequested
     | AutoApprovalEvaluationStarted
     | AutoApprovalEvaluationEnded
-    | AutoApprovalEvaluationSuperseded
     | AutoApprovalEvaluationError
     | ToolApprovalResolved
+    | ToolApprovalCancelled
     | ToolStartEvent
     | ToolEndEvent
     | ToolProgressDelta
     | ToolErrorEvent
+    | ToolCancelled
+    | CancellationRequested
     | CallbackRequested
     | CallbackResolved
     | SubagentStarted
@@ -192,7 +201,7 @@ export interface AgentStateSnapshot {
   };
 }
 /**
- * An automatic approval evaluator returned a verdict, closing its bracket.
+ * An automatic approval evaluator returned a verdict or was cancelled, closing its bracket.
  */
 export interface AutoApprovalEvaluationEnded {
   type: "auto_approval_evaluation_ended";
@@ -215,7 +224,7 @@ export interface AutoApprovalEvaluationEnded {
   /**
    * What the evaluator SAID — approve, deny, or escalate to a human. This is the evaluator's answer, not necessarily the call's outcome: see `applied`.
    */
-  verdict: AutoApprovalVerdict;
+  verdict: AutoApprovalVerdict | null;
   /**
    * The evaluator's one-line summary. On an approve or deny this is also the reason published on the resulting ToolApprovalResolved (and, on a deny, the error the model receives); on an escalate this event is the ONLY place it appears, because an escalate resolves nothing.
    */
@@ -226,6 +235,10 @@ export interface AutoApprovalEvaluationEnded {
   details: {
     [k: string]: unknown | undefined;
   };
+  /**
+   * Whether the evaluation was cancelled. A verdict is acted on only if it was not.
+   */
+  cancelled: boolean;
 }
 /**
  * An automatic approval evaluator raised instead of returning a verdict.
@@ -280,32 +293,6 @@ export interface AutoApprovalEvaluationStarted {
   evaluator: string;
 }
 /**
- * An automatic approval evaluator was cancelled because its gate was settled first.
- */
-export interface AutoApprovalEvaluationSuperseded {
-  type: "auto_approval_evaluation_superseded";
-  /**
-   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
-   */
-  tool_id: string;
-  /**
-   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
-   */
-  tool_name: string;
-  /**
-   * Correlates this evaluation's started event with its ended/error event. `tool_id` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.
-   */
-  evaluation_id: string;
-  /**
-   * What is doing the judging — `jev_evaluator` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its `__auto_mode_evaluator__` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.
-   */
-  evaluator: string;
-  /**
-   * What the evaluator had concluded before it was cut off, in the narrow race where its answer arrived in the same workflow activation as the decision that beat it. Normally None: a cancelled evaluator never reaches a verdict.
-   */
-  verdict: AutoApprovalVerdict | null;
-}
-/**
  * A callback tool call is awaiting a result from an external client.
  *
  * Sits between `ToolStartEvent` and `ToolEndEvent` for the same call, sharing
@@ -357,6 +344,30 @@ export interface CallbackResolved {
    * The client-reported failure message ('error'), the timeout/close note ('timeout'), or None on 'ok'.
    */
   error: string | null;
+}
+/**
+ * A request to cancel one step, with a reason.
+ */
+export interface CancellationRequested {
+  type: "cancellation_requested";
+  /**
+   * Why the work is cancelled.
+   */
+  reason: CancellationReason;
+  /**
+   * The step to cancel.
+   */
+  target: ToolTarget | ModelInteractionTarget | EvaluationTarget;
+}
+/**
+ * An approval evaluation to cancel.
+ */
+export interface EvaluationTarget {
+  type: "evaluation";
+  /**
+   * Correlates this evaluation's started event with its ended/error event. `tool_id` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.
+   */
+  evaluation_id: string;
 }
 /**
  * One inbound message passed admission — what was sent, and what it did to the turn.
@@ -446,6 +457,10 @@ export interface ModelInteractionEnded {
    * The call's TokenUsage when the provider reported it, or None if unavailable — e.g. the stream errored before completing.
    */
   usage: TokenUsage | null;
+  /**
+   * Whether the model interaction was cancelled.
+   */
+  cancelled: boolean;
 }
 /**
  * One streaming model call has begun — opening a span of MODEL work.
@@ -463,6 +478,16 @@ export interface ModelInteractionStarted {
    * The model the call was issued against (the requested id), when the producer knows it — None otherwise.
    */
   model: string | null;
+}
+/**
+ * A model interaction to cancel.
+ */
+export interface ModelInteractionTarget {
+  type: "model_interaction";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
 }
 /**
  * An incremental text chunk of the agent's reply.
@@ -734,6 +759,24 @@ export interface TokenUsage {
   total_tokens: number | null;
 }
 /**
+ * A pending tool approval was cancelled.
+ */
+export interface ToolApprovalCancelled {
+  type: "tool_approval_cancelled";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+  /**
+   * Whether the approval was cancelled.
+   */
+  cancelled: boolean;
+}
+/**
  * A gated tool call is awaiting a human approval decision.
  *
  * Sits between `ToolRequested` and `ToolStartEvent`, sharing their
@@ -781,6 +824,24 @@ export interface ToolApprovalResolved {
    * Whether THIS decision asked to be remembered — i.e. an 'approve, and stop asking me about this tool' decision that allow-lists the tool on the live ToolApprovalPolicy. False for a one-off decision and for a call swept up by a policy change (e.g. the cascade that auto-approves other pending calls of a now-allow-listed tool, whose reason is the auto-approval note).
    */
   remember: boolean;
+}
+/**
+ * A tool invocation was cancelled before it finished.
+ */
+export interface ToolCancelled {
+  type: "tool_cancelled";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+  /**
+   * Whether the tool was cancelled.
+   */
+  cancelled: boolean;
 }
 /**
  * A tool invocation has completed.
@@ -897,6 +958,16 @@ export interface ToolStartEvent {
   };
 }
 /**
+ * A tool call to cancel.
+ */
+export interface ToolTarget {
+  type: "tool";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+}
+/**
  * A turn has fully completed and the agent is idle, awaiting the next message.
  *
  * Closes the bracket opened by `TurnStarted`. Published for EVERY turn, when its
@@ -938,13 +1009,15 @@ export type AgentStreamItem =
   | ToolApprovalRequested
   | AutoApprovalEvaluationStarted
   | AutoApprovalEvaluationEnded
-  | AutoApprovalEvaluationSuperseded
   | AutoApprovalEvaluationError
   | ToolApprovalResolved
+  | ToolApprovalCancelled
   | ToolStartEvent
   | ToolEndEvent
   | ToolProgressDelta
   | ToolErrorEvent
+  | ToolCancelled
+  | CancellationRequested
   | CallbackRequested
   | CallbackResolved
   | SubagentStarted

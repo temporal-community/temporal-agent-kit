@@ -412,6 +412,7 @@ _ID_FIELDS = {
     "steering_id": "steering",
 }
 _ID_LIST_FIELDS = {"steering_ids": "steering"}
+_CANCELLATION_TARGET_FIELD = "target"
 
 
 class _Ids:
@@ -439,6 +440,8 @@ class _Ids:
             return [
                 self.name(_ID_LIST_FIELDS[key], v) if isinstance(v, str) else v for v in value
             ]
+        if key == _CANCELLATION_TARGET_FIELD and isinstance(value, dict):
+            return self.replace(value)
         return value
 
 

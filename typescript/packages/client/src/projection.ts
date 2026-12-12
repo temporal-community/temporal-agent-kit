@@ -263,13 +263,20 @@ export class AgentProjection {
           type: "model_interaction",
           model: frame.data.model,
           status: "running",
-          usage: null
+          usage: null,
+          cancelled: false
         });
       case "model_interaction_ended": {
         const d = frame.data;
         return this.#replaceLast(id, "model_interaction", (p) =>
           p.status === "running"
-            ? { ...p, status: "done", usage: d.usage, model: d.model ?? p.model }
+            ? {
+                ...p,
+                status: "done",
+                usage: d.usage,
+                model: d.model ?? p.model,
+                cancelled: d.cancelled
+              }
             : null
         );
       }
@@ -304,7 +311,8 @@ export class AgentProjection {
               verdict: null,
               reason: null,
               details: {},
-              error: null
+              error: null,
+              cancelled: false
             }
           ]
         }));
@@ -315,14 +323,10 @@ export class AgentProjection {
           status: "ended",
           verdict: d.verdict,
           reason: d.reason,
-          details: d.details
+          details: d.details,
+          cancelled: d.cancelled
         });
       }
-      case "auto_approval_evaluation_superseded":
-        return this.#evaluation(frame, frame.data.evaluation_id, {
-          status: "superseded",
-          verdict: frame.data.verdict
-        });
       case "auto_approval_evaluation_error":
         return this.#evaluation(frame, frame.data.evaluation_id, {
           status: "error",
@@ -336,6 +340,8 @@ export class AgentProjection {
           approval: { approved: d.approved, reason: d.reason, remember: d.remember }
         }));
       }
+      case "tool_approval_cancelled":
+        return this.#tool(frame, (p) => ({ ...p, state: "cancelled", cancelled: frame.data.cancelled }));
       case "tool_start":
         return this.#tool(frame, (p) => ({ ...p, state: "running", input: frame.data.tool_input }));
       case "tool_progress_delta":
@@ -362,6 +368,8 @@ export class AgentProjection {
         return this.#tool(frame, (p) => ({ ...p, state: "done", output: frame.data.tool_output }));
       case "tool_error":
         return this.#tool(frame, (p) => ({ ...p, state: "failed", error: frame.data.message }));
+      case "tool_cancelled":
+        return this.#tool(frame, (p) => ({ ...p, state: "cancelled", cancelled: frame.data.cancelled }));
       case "subagent_message_sent": {
         const d = frame.data;
         const message = this.#message(id);
@@ -383,6 +391,7 @@ export class AgentProjection {
       case "subagent_started":
       case "subagent_stopped":
       case "subagent_stream_unavailable":
+      case "cancellation_requested":
         return;
       case "state_snapshot": {
         const d = frame.data;
@@ -517,7 +526,8 @@ export class AgentProjection {
         progress: null,
         approval: null,
         evaluations: [],
-        callback: null
+        callback: null,
+        cancelled: false
       });
     }
     const part = this.#message(location.messageId)?.parts[location.index];

@@ -4,7 +4,7 @@
 {"agent_id": "agent-1", "event": {"type": "message_handler_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "tool_id": "call-hold", "tool_input": {"question": "Continue?"}, "tool_name": "ask_client", "type": "tool_requested"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"tool_id": "call-hold", "tool_input": {"question": "Continue?"}, "tool_name": "ask_client", "type": "tool_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output_schema": {"type": "string"}, "tool_id": "call-hold", "tool_input": {"question": "Continue?"}, "tool_name": "ask_client", "type": "callback_requested"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"disposition": "queued", "handler": "run_enqueue", "payload": {"steps": [{"id": "model-call-3", "model": "scripted", "reply": ["Second."], "step": "model", "tool_calls": [], "usage": null}]}, "type": "message_accepted"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
@@ -12,13 +12,13 @@
 {"agent_id": "agent-1", "event": {"tool_id": "call-hold", "tool_name": "ask_client", "tool_output": "Yes.", "type": "tool_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-2", "text": "First.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "First."}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_started"}, "message_id": null, "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"type": "message_handler_start"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-3", "type": "model_interaction_started"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-3", "text": "Second.", "type": "reply_delta"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-3", "type": "model_interaction_ended", "usage": null}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-3", "type": "model_interaction_ended", "usage": null}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"output": {"text": "Second."}, "type": "message_handler_end"}, "message_id": "message-2", "turn_id": "turn-2", "turn_number": 2}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-2", "turn_number": 2}

@@ -17,6 +17,10 @@ from temporalio.workflow import ActivityConfig
 from temporal_agent_kit import AgentWorkflowRunner, agent
 from temporal_agent_kit.agent_protocol import (
     AgentConfig,
+    AutoApprovalContext,
+    AutoApprovalCriteria,
+    AutoApprovalCriteriaSet,
+    AutoApprovalDecision,
     MidTurn,
     ToolApprovalPolicy,
 )
@@ -108,6 +112,23 @@ TOOLS: dict[str, Callable[..., Awaitable[Any]]] = {
     "ask_client": ask_client,
 }
 
+CRITERIA = AutoApprovalCriteria(
+    sets={
+        "actions": AutoApprovalCriteriaSet(
+            effect=(
+                "Runs the named action, such as a deploy or a delete. A delete cannot be undone."
+            ),
+            escalate_when=("The action deletes something.",),
+        )
+    },
+    default="actions",
+)
+
+
+async def evaluate_until_cancelled(ctx: AutoApprovalContext) -> AutoApprovalDecision:
+    await workflow.wait_condition(lambda: False)
+    raise AssertionError("unreachable")
+
 
 class Entries(AgentState):
     values: dict[str, str] = {}
@@ -125,6 +146,8 @@ class ScriptedAgent:
             approval_policy_default=ToolApprovalPolicy.allow_tools(
                 ["add", "lookup", "echo", "noop", "fail", "ask_client"]
             ),
+            auto_approval_criteria_default=CRITERIA,
+            auto_mode_evaluator=evaluate_until_cancelled,
         )
         self._subagents: dict[str, str] = {}
 

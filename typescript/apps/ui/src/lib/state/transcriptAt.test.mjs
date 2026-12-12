@@ -31,7 +31,7 @@ const interleavedFrames = [
   frame("text_annotation", 4, { message_id: "m1", delta: { annotations: [{ type: "file_citation", file_id: "f", filename: "a.md", index: 0 }] } }),
   frame("auto_approval_evaluation_started", 5, { ...tool("t1"), evaluator: "policy" }),
   frame("reply_delta", 5, { message_id: "m1", text: "more" }),
-  frame("auto_approval_evaluation_superseded", 6, { ...tool("t1"), evaluator: "policy" }),
+  frame("auto_approval_evaluation_ended", 6, { ...tool("t1"), evaluator: "policy", cancelled: true }),
   frame("tool_approval_resolved", 6, { ...tool("t1"), approved: true }),
   frame("tool_requested", 6, tool("t2")),
   frame("auto_approval_evaluation_started", 7, { ...tool("t2"), evaluator: "policy" }),

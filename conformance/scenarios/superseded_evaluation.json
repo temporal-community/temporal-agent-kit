@@ -1,0 +1,48 @@
+{
+  "description": "Under auto mode, a person approves a gated call while the evaluator still judges it, superseding the evaluation.",
+  "config": {
+    "approval_policy": {
+      "auto_mode_enabled": true
+    }
+  },
+  "actions": [
+    {
+      "action": "send",
+      "handler": "run_reject",
+      "script": {
+        "steps": [
+          {
+            "step": "model",
+            "id": "model-call-1",
+            "tool_calls": [
+              {
+                "id": "call-deploy",
+                "name": "gated",
+                "args": {
+                  "action": "deploy"
+                }
+              }
+            ]
+          },
+          {
+            "step": "model",
+            "id": "model-call-2",
+            "reply": [
+              "Done."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "await",
+      "event": "auto_approval_evaluation_started",
+      "tool_id": "call-deploy"
+    },
+    {
+      "action": "approve",
+      "tool_id": "call-deploy",
+      "approved": true
+    }
+  ]
+}

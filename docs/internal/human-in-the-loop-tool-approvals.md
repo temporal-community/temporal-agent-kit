@@ -94,7 +94,7 @@
 > 2. **A decision that beats the evaluator CANCELS it.** The evaluator runs as its own
 >    asyncio task, raced against the gate being settled by anyone (a `tool_approval`, a policy
 >    cascade, agent close). If the gate settles first the task is cancelled and awaited out,
->    and the bracket closes on `..._superseded`. An evaluator left running would keep paying
+>    and the bracket closes on `..._ended` with `cancelled: true`. An evaluator left running would keep paying
 >    for a model call — and holding an activity worker slot — to answer a question nobody is
 >    waiting for.
 > 3. **A raising evaluator — or one returning a non-`AutoApprovalDecision`, the same class of
@@ -105,7 +105,7 @@
 >    extra model call per pending call per policy change, and is impossible anyway from a sync
 >    update handler.
 >
-> ### The evaluation bracket — `auto_approval_evaluation_started` / `_ended` / `_superseded` / `_error`
+> ### The evaluation bracket — `auto_approval_evaluation_started` / `_ended` / `_error`
 >
 > The harness publishes a **bracket** around EVERY auto mode evaluator, whatever it decided.
 > Published by the runner, so a developer gets it by wiring a fallback at all, never by
@@ -115,8 +115,7 @@
 > tool_approval_requested
 >   auto_approval_evaluation_started      evaluator named; nothing decided yet
 >      … arbitrarily slow work …
->   auto_approval_evaluation_ended        verdict + reason + details
->   auto_approval_evaluation_superseded   …or: cancelled, the gate was decided first
+>   auto_approval_evaluation_ended        verdict + reason + details, or cancelled
 >   auto_approval_evaluation_error        …or: it raised; escalate substituted
 > tool_approval_resolved                  only if a verdict settled the gate
 > ```
@@ -145,11 +144,12 @@
 >   not off a returned decision — two of the three events have no decision to read it from.
 > - **`details`** is the evaluator's free-form structured reasoning, from
 >   `AutoApprovalDecision.details`. Empty for an evaluator that fills in nothing.
-> - **`..._superseded`** is the cancellation terminal, and carries the verdict the evaluator
->   had reached if the race was tight enough that it reached one — an evaluator that would
->   have denied a call a human waved through is exactly what an audit is looking for. A
->   verdict on `..._ended` is therefore always one that was ACTED ON, which is why there is
->   no `applied` flag.
+> - **`cancelled`** on `..._ended` marks a cancelled evaluation, such as one whose gate
+>   was settled first. Its `verdict` is the one the evaluator had reached if the race was
+>   tight enough that it reached one, and is otherwise null — an evaluator that would have
+>   denied a call a human waved through is exactly what an audit is looking for. A verdict on
+>   an `..._ended` without `cancelled` is therefore always one that was ACTED ON, which is why
+>   there is no `applied` flag.
 > - **`..._error`** is a separate terminal, mirroring `tool_error` against `tool_end`. A
 >   TypeSafe outage is a *failed* evaluation, not an abstention, and flattening the two would
 >   hide "the approver was broken and everything silently went to humans for three hours".

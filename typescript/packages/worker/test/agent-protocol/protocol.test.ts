@@ -548,6 +548,7 @@ const EVENTS: AgentStreamItem[] = [
     model_interaction_id: "mi-1",
     model: "gpt-5.1",
     usage: null,
+    cancelled: false,
   },
   { type: "state_patch", state_id: "plan", version: 1, ops: [{ op: "remove", path: "/steps/0" }] },
 ];

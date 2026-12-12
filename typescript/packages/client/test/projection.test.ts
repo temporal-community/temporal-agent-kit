@@ -218,13 +218,40 @@ test("steps bracket model calls, and reasoning accumulates", () => {
     f.make("thought_summary", { delta: { delta: "think" } }, a),
     f.make("thought_summary", { delta: { text: " hard.", signature: "sig" } }, a),
     f.make("reply_delta", { text: "Hi" }, a),
-    f.make("model_interaction_ended", { model: "m", usage: { input_tokens: 3 } }, a)
+    f.make("model_interaction_ended", { model: "m", usage: { input_tokens: 3 }, cancelled: false }, a)
   ]);
   assert.deepEqual(p.root!.messages[0]!.parts, [
-    { type: "model_interaction", model: "m", status: "done", usage: { input_tokens: 3 } },
+    { type: "model_interaction", model: "m", status: "done", usage: { input_tokens: 3 }, cancelled: false },
     { type: "thought_summary", text: "Let me think hard." },
     { type: "reply_delta", text: "Hi" }
   ]);
+});
+
+test("cancelled tools, approvals and model calls are marked cancelled", () => {
+  const f = new Frames();
+  const a = { message_id: "a" };
+  const gated = { tool_id: "t1", tool_name: "delete_file" };
+  const running = { tool_id: "t2", tool_name: "file_search" };
+  const p = project([
+    f.make("message_accepted", { handler: "ask", payload: {}, disposition: "opened" }, a),
+    f.make("model_interaction_started", { model: "m" }, a),
+    f.make("tool_approval_requested", { ...gated, tool_input: {} }, a),
+    f.make("tool_start", { ...running, tool_input: { q: "x" } }, a),
+    f.make("tool_approval_cancelled", { ...gated, cancelled: true }, a),
+    f.make("tool_cancelled", { ...running, cancelled: true }, a),
+    f.make("model_interaction_ended", { model: "m", cancelled: true }, a)
+  ]);
+
+  const parts = p.root!.messages[0]!.parts;
+  const tools = parts.filter((part) => part.type === "tool");
+  assert.deepEqual(tools.map((t) => [t.toolId, t.state, t.cancelled]), [
+    ["t1", "cancelled", true],
+    ["t2", "cancelled", true]
+  ]);
+
+  const model = parts.find((part) => part.type === "model_interaction");
+  assert.ok(model && model.type === "model_interaction");
+  assert.deepEqual([model.status, model.cancelled], ["done", true]);
 });
 
 test("state follows its snapshot and patches, and stops at a gap", () => {

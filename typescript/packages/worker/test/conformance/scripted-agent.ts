@@ -7,6 +7,7 @@
 import { condition, workflowInfo } from "@temporalio/workflow";
 import { z } from "zod";
 import {
+  AutoApprovalCriteria,
   MidTurn,
   ToolApprovalPolicy,
   activityTool,
@@ -16,6 +17,7 @@ import {
   tool,
   type AgentWorkflowRunner,
   type AnyKitTool,
+  type AutoApprovalDecision,
 } from "@temporalio/agent-kit";
 import { Script, ScriptReply, TOOL_NAMES } from "./script.ts";
 
@@ -93,6 +95,24 @@ const TOOLS: Record<(typeof TOOL_NAMES)[number], AnyKitTool> = {
   ask_client: askClient,
 };
 
+const CRITERIA = AutoApprovalCriteria.parse({
+  sets: {
+    actions: {
+      effect: "Runs the named action, such as a deploy or a delete. A delete cannot be undone.",
+      escalate_when: ["The action deletes something."],
+    },
+  },
+  default: "actions",
+});
+
+const evaluateUntilCancelled = Object.assign(
+  async (): Promise<AutoApprovalDecision> => {
+    await condition(() => false);
+    throw new Error("unreachable");
+  },
+  { evaluatorLabel: "evaluate_until_cancelled" },
+);
+
 const Entries = z.object({ values: z.record(z.string(), z.string()).default({}) });
 
 const play = (description: string, midTurn: MidTurn) =>
@@ -137,6 +157,7 @@ async function playScript(
           model_interaction_id: step.id,
           model: step.model,
           usage: step.usage,
+          cancelled: false,
         });
         for (const call of step.tool_calls) {
           await runTool(runner, call);
@@ -198,6 +219,8 @@ export const ScriptedAgent = defineAgent({
     "fail",
     "ask_client",
   ]),
+  autoApprovalCriteriaDefault: CRITERIA,
+  autoModeEvaluator: evaluateUntilCancelled,
   states: { entries: state(Entries) },
   handlers: {
     run_reject: play("Play the script; refused while a turn is open.", MidTurn.REJECT),

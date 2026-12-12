@@ -8,7 +8,7 @@
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "tool_id": "call-echo", "tool_input": {"text": "hi"}, "tool_name": "echo", "type": "tool_requested"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "tool_id": "call-noop", "tool_input": {"text": "x"}, "tool_name": "noop", "type": "tool_requested"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-1", "tool_id": "call-fail", "tool_input": {"message": "broken"}, "tool_name": "fail", "type": "tool_requested"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-1", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"tool_id": "call-add", "tool_input": {"a": 2, "b": 3}, "tool_name": "add", "type": "tool_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"tool_id": "call-add", "tool_name": "add", "tool_output": 5, "type": "tool_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"tool_id": "call-lookup", "tool_input": {"key": "k1"}, "tool_name": "lookup", "type": "tool_start"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
@@ -21,6 +21,6 @@
 {"agent_id": "agent-1", "event": {"message": "broken", "tool_id": "call-fail", "tool_name": "fail", "type": "tool_error"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_started"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"model_interaction_id": "model-call-2", "text": "Done.", "type": "reply_delta"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
-{"agent_id": "agent-1", "event": {"model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
+{"agent_id": "agent-1", "event": {"cancelled": false, "model": "scripted", "model_interaction_id": "model-call-2", "type": "model_interaction_ended", "usage": null}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"output": {"text": "Done."}, "type": "message_handler_end"}, "message_id": "message-1", "turn_id": "turn-1", "turn_number": 1}
 {"agent_id": "agent-1", "event": {"type": "turn_end"}, "message_id": null, "turn_id": "turn-1", "turn_number": 1}

@@ -44,6 +44,7 @@ import {
   safeActivityTool,
   searchItems,
   heartbeatTool,
+  untilCancelledTool,
 } from "./fixtures/workflows.ts";
 
 const NAMESPACE = "default";
@@ -127,6 +128,7 @@ function fixturePlugin() {
       toolActivity(failingTool, async () => {
         throw new Error("tool broke");
       }),
+      toolActivity(untilCancelledTool, () => new Promise<string>(() => {})),
       toolActivity(
         heartbeatTool,
         async ({ text }) =>
@@ -271,6 +273,11 @@ export function one<T extends AgentEventType>(events: AgentEvent[], type: T): St
   if (matches.length !== 1) throw new Error(`expected exactly one ${type}, got ${matches.length}`);
   return matches[0]!.event as StreamEventOf<T>;
 }
+
+export const toolEvents = (events: AgentEvent[]): AgentEvent["event"][] =>
+  events.flatMap((e) =>
+    "tool_id" in e.event || e.event.type === "cancellation_requested" ? [e.event] : [],
+  );
 
 /** The text of the first handler reply. */
 export const replyText = (events: AgentEvent[]) =>

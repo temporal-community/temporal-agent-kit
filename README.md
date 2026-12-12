@@ -20,6 +20,8 @@ human interaction so you can focus on the agent's behavior.
 - **Code Mode:** let the model orchestrate tools and subagents with sandboxed code.
 - **Product interfaces:** inspect runs in the console or build a typed React/Svelte application.
 
+https://github.com/user-attachments/assets/d11b4317-a64d-482e-9fd4-dbc641fe89be
+
 ## An agent in Python and TypeScript
 
 Both SDKs turn a typed message handler into a durable Temporal workflow. These agents use the

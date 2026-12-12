@@ -430,6 +430,33 @@ _CURRENT_MESSAGE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar
     "agent_message_id", default=None
 )
 
+# The full :class:`MessageContext` of the message whose dispatch is running in THIS asyncio
+# task. Same scope as ``_CURRENT_MESSAGE_ID`` and set beside it in ``_run_participant``: it is
+# how a tool, which the model calls and so cannot be handed the handler's injected context,
+# learns which message it is serving and who sent it.
+_CURRENT_MESSAGE_CONTEXT: contextvars.ContextVar[MessageContext | None] = contextvars.ContextVar(
+    "agent_message_context", default=None
+)
+
+
+def current_message_context() -> MessageContext | None:
+    """The :class:`MessageContext` of the message being handled, or ``None`` outside one.
+
+    For code the handler runs but does not call with its own context, chiefly tools: a tool
+    the model calls during a handler's turn reads who sent the message here, rather than
+    taking the sender as an argument the model would fill in::
+
+        @agent.tool_defn()
+        async def file_ticket(summary: str) -> str:
+            ctx = agent.current_message_context()
+            requester = ctx.sender.user_id if ctx and ctx.sender else None
+            ...
+
+    It works in workflow code only: in an inline tool, a handler, or anything they await. An
+    activity runs outside the workflow and sees ``None``; pass what it needs as an argument.
+    """
+    return _CURRENT_MESSAGE_CONTEXT.get()
+
 
 class _Ambient:
     """Sentinel for ``_pub(message_id=...)`` meaning "read :data:`_CURRENT_MESSAGE_ID`".
@@ -3220,9 +3247,17 @@ class AgentWorkflowRunner:
         """
         turn_id, turn_number = admitted.turn_id, admitted.turn_number
         _CURRENT_MESSAGE_ID.set(admitted.message_id)
+        ctx = MessageContext(
+            joined_turn=joined,
+            turn_id=turn_id,
+            turn_number=turn_number,
+            message_id=admitted.message_id,
+            sender=admitted.message.sender,
+        )
+        _CURRENT_MESSAGE_CONTEXT.set(ctx)
         self._pub(turn_id, turn_number, MessageHandlerStart())
         try:
-            result = await self._dispatch_turn(agent, admitted, joined=joined)
+            result = await self._dispatch_turn(agent, admitted, ctx)
         except Exception as e:  # noqa: BLE001 — surface ANY failure, keep the agent alive
             self._pub(turn_id, turn_number, MessageHandlerError(message=str(e)))
         except BaseException:
@@ -3257,7 +3292,7 @@ class AgentWorkflowRunner:
             self._pub(turn_id, turn_number, TurnEnded(), message_id=None)
 
     async def _dispatch_turn(
-        self, agent: object, admitted: _Admission, *, joined: bool
+        self, agent: object, admitted: _Admission, ctx: MessageContext
     ) -> BaseModel:
         """Dispatch one already-validated envelope to its handler, returning its reply model.
 
@@ -3272,12 +3307,7 @@ class AgentWorkflowRunner:
         arg = handler.input_type.model_validate(envelope.payload)
         kwargs: dict[str, Any] = {}
         if handler.ctx_param is not None:
-            kwargs[handler.ctx_param] = MessageContext(
-                joined_turn=joined,
-                turn_id=admitted.turn_id,
-                turn_number=admitted.turn_number,
-                message_id=admitted.message_id,
-            )
+            kwargs[handler.ctx_param] = ctx
         result = await getattr(agent, handler.name)(arg, **kwargs)
         if not isinstance(result, handler.output_type):
             raise ApplicationError(

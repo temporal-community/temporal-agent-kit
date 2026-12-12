@@ -644,6 +644,33 @@ class ToolApprovalPolicy(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class MessageSender(BaseModel):
+    """Who sent a message, as the caller that delivered it identifies them.
+
+    ``platform`` names the system the ids belong to (``"slack"``, ``"teams"``, ``"linear"``,
+    or any name a caller chooses), since a bare id means nothing without it. The ids are that
+    platform's own, not display names.
+
+    ``user_id`` is always a person, never a bot's own account, even when the platform gives
+    the bot one. ``bot_id`` is set when a bot or app sent the message. Together they mean
+    the bot sent it on behalf of that person: the person is the bot's claim, which the
+    platform does not verify, so trust it only as far as you trust the bot. All optional:
+    a person alone sets ``user_id``, a bot acting for no one sets only ``bot_id``, and a
+    sender with neither says only which platform it came from.
+
+    Agent Kit does not authenticate it: it is exactly as trustworthy as whoever may send
+    ``send_agent_message`` to the agent's workflow. A connector that verifies the platform's
+    request (the Slack connector checks Slack's request signature) sets it from that verified
+    request; an unauthenticated caller leaves it unset.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    platform: str
+    user_id: str | None = None
+    bot_id: str | None = None
+
+
 class AgentMessage(BaseModel):
     """The payload of the ``send_agent_message`` update — a tool-call envelope.
 
@@ -671,10 +698,17 @@ class AgentMessage(BaseModel):
 
     It is carried on the envelope itself — the ``send_agent_message`` update takes a bare
     :class:`AgentMessage`, with no separate wrapper.
+
+    ``sender`` is who the message is from, when the caller knows: a chat connector sets it from
+    the platform's authenticated user. It rides beside ``payload``, never inside it, so it
+    never appears in a handler's input schema and a model cannot choose it. The handler reads
+    it from :class:`MessageContext`, and a tool from
+    :func:`~temporal_agent_kit.agent.current_message_context`.
     """
 
     type: str
     payload: dict[str, Any] = Field(default_factory=dict)
+    sender: MessageSender | None = None
 
 
 def title_from_message(message: AgentMessage) -> str:
@@ -923,12 +957,17 @@ class MessageContext(BaseModel):
     from ``send_agent_message`` — so a handler can correlate its own work with the event
     stream without reaching into the runner. When a turn is shared, ``message_id`` is the one
     that distinguishes THIS handler's events from a concurrent participant's.
+
+    ``sender`` is the envelope's :attr:`AgentMessage.sender`: who sent this message, or
+    ``None`` when the caller did not say. Tools the handler runs read the same context through
+    :func:`~temporal_agent_kit.agent.current_message_context`.
     """
 
     joined_turn: bool
     turn_id: str
     turn_number: int
     message_id: str
+    sender: MessageSender | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -1140,6 +1140,113 @@ class CloseSessionOutput:
     """True when the session had already ended before this call"""
 
 
+class _MessageSenderTransferTypeConverter(
+    temporalio.converter.TransferTypeConverter["MessageSender", typing.Any]
+):
+    @typing_extensions.override
+    def from_transfer_type(
+        self, value: typing.Any, type_hint: type["MessageSender"]
+    ) -> "MessageSender":
+        violations: list[Violation] = []
+        if not isinstance(value, dict):
+            raise temporalio.converter.create_payload_validation_error([Violation(path="", reason="expected object")])
+        raw = typing.cast("dict[str, typing.Any]", value)
+
+        platform_value: str = typing.cast("typing.Any", None)
+        if "platform" not in raw or raw["platform"] is None:
+            violations.append(Violation(path="platform", reason="required"))
+        else:
+            platform_value_raw = raw["platform"]
+            if not isinstance(platform_value_raw, str):
+                violations.append(Violation(path="platform", reason="expected string"))
+            else:
+                platform_value = platform_value_raw
+
+        user_id_value: str | None = None
+        if "userId" in raw:
+            user_id_value_raw = raw["userId"]
+            if user_id_value_raw is None:
+                violations.append(Violation(path="userId", reason="explicit null not allowed"))
+            else:
+                if not isinstance(user_id_value_raw, str):
+                    violations.append(Violation(path="userId", reason="expected string"))
+                else:
+                    user_id_value = user_id_value_raw
+
+        bot_id_value: str | None = None
+        if "botId" in raw:
+            bot_id_value_raw = raw["botId"]
+            if bot_id_value_raw is None:
+                violations.append(Violation(path="botId", reason="explicit null not allowed"))
+            else:
+                if not isinstance(bot_id_value_raw, str):
+                    violations.append(Violation(path="botId", reason="expected string"))
+                else:
+                    bot_id_value = bot_id_value_raw
+
+        for key in raw:
+            if key != "platform" and key != "userId" and key != "botId":
+                violations.append(Violation(path=_member_path(key), reason="unknown field"))
+        if violations:
+            raise temporalio.converter.create_payload_validation_error(violations)
+        return MessageSender(
+            platform=platform_value,
+            user_id=user_id_value,
+            bot_id=bot_id_value,
+        )
+
+    @typing_extensions.override
+    def to_transfer_type(self, value: "MessageSender") -> typing.Any:
+        runtime_value: typing.Any = value
+        if not isinstance(runtime_value, MessageSender):
+            raise temporalio.converter.create_payload_validation_error([Violation(path="", reason="expected object")])
+        violations: list[Violation] = []
+        out: dict[str, typing.Any] = {}
+        platform_value: typing.Any = runtime_value.platform
+        if platform_value is None:
+            violations.append(Violation(path="platform", reason="required"))
+        else:
+            if not (isinstance(platform_value, str)):
+                violations.append(Violation(path="platform", reason="expected string"))
+            out["platform"] = platform_value
+        user_id_value: typing.Any = runtime_value.user_id
+        if user_id_value is not None:
+            if not (isinstance(user_id_value, str)):
+                violations.append(Violation(path="userId", reason="expected string"))
+            out["userId"] = user_id_value
+        bot_id_value: typing.Any = runtime_value.bot_id
+        if bot_id_value is not None:
+            if not (isinstance(bot_id_value, str)):
+                violations.append(Violation(path="botId", reason="expected string"))
+            out["botId"] = bot_id_value
+        if violations:
+            raise temporalio.converter.create_payload_validation_error(violations)
+        return out
+
+
+@_transfer_type_convertible(_MessageSenderTransferTypeConverter)
+@dataclasses.dataclass(slots=True, kw_only=True)
+class MessageSender:
+    """Who sent the message, when the caller knows: a chat connector sets it from the
+    platform's verified sender, a person or a bot. The agent's handler and tools read it
+    from MessageContext; it never enters the handler's payload, so the model cannot set
+    it. Agent Kit does not authenticate it, so it is as trustworthy as the callers
+    allowed to reach this endpoint.
+    """
+
+    platform: str
+    """The system the IDs belong to, e.g. slack, teams, linear"""
+
+    user_id: str | None = None
+    """A person: the one who sent the message, or, with botId, the one the bot says it
+    sent the message for. Never a bot's own account. With botId, the platform verifies
+    only the bot, so this is the bot's claim
+    """
+
+    bot_id: str | None = None
+    """The bot or app that sent the message, when one did"""
+
+
 class _PendingApprovalTransferTypeConverter(
     temporalio.converter.TransferTypeConverter["PendingApproval", typing.Any]
 ):
@@ -2285,8 +2392,19 @@ class _SendAgentMessageInputTransferTypeConverter(
                 except temporalio.exceptions.ApplicationError as error:
                     _collect(violations, "startData", error)
 
+        sender_value: MessageSender | None = None
+        if "sender" in raw:
+            sender_value_raw = raw["sender"]
+            if sender_value_raw is None:
+                violations.append(Violation(path="sender", reason="explicit null not allowed"))
+            else:
+                try:
+                    sender_value = _MessageSenderTransferTypeConverter().from_transfer_type(sender_value_raw, MessageSender)
+                except temporalio.exceptions.ApplicationError as error:
+                    _collect(violations, "sender", error)
+
         for key in raw:
-            if key != "sessionId" and key != "msgType" and key != "payload" and key != "startConfig" and key != "startData":
+            if key != "sessionId" and key != "msgType" and key != "payload" and key != "startConfig" and key != "startData" and key != "sender":
                 violations.append(Violation(path=_member_path(key), reason="unknown field"))
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
@@ -2296,6 +2414,7 @@ class _SendAgentMessageInputTransferTypeConverter(
             payload=payload_value,
             start_config=start_config_value,
             start_data=start_data_value,
+            sender=sender_value,
         )
 
     @typing_extensions.override
@@ -2345,6 +2464,14 @@ class _SendAgentMessageInputTransferTypeConverter(
                     out["startData"] = _SendAgentMessageInputStartDataTransferTypeConverter().to_transfer_type(start_data_value)
                 except temporalio.exceptions.ApplicationError as error:
                     _collect(violations, "startData", error)
+        sender_value: typing.Any = runtime_value.sender
+        if sender_value is not None:
+            sender_violation_count = len(violations)
+            if len(violations) == sender_violation_count:
+                try:
+                    out["sender"] = _MessageSenderTransferTypeConverter().to_transfer_type(sender_value)
+                except temporalio.exceptions.ApplicationError as error:
+                    _collect(violations, "sender", error)
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -2365,6 +2492,8 @@ class SendAgentMessageInput:
     start_config: StartConfig | None = None
 
     start_data: SendAgentMessageInputStartData | None = None
+
+    sender: MessageSender | None = None
 
 
 class _SendAgentMessageInputPayloadTransferTypeConverter(

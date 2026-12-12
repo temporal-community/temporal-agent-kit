@@ -6,11 +6,15 @@ and namespace. Worker task queues must match the registry.
 
 ## Discover and start
 
-`GET /api/agents` lists registered workflow types, init-data schemas, and worker poller status.
+`GET /api/agents` lists registered workflow types, init-data schemas, handlers, and worker poller
+status. Each agent's `handlers` lists its handlers in name order as `name`, `description`,
+`mid_turn`, and `input`, the input model's self-contained JSON Schema; it is `null` for an agent
+registered without a schema document.
 A poller indicates availability on a queue, not proof that it hosts a particular workflow type.
 `GET /api/sessions` lists sessions a page at a time, newest first, from Temporal visibility:
-pass the response's `next_page_token` as `page_token` for the next page.
-`GET /api/sessions/{session_id}` returns one. Create a session using the **workflow type**, not
+pass the response's `next_page_token` as `page_token` for the next page. It lists top-level agent
+workflows only. `GET /api/sessions/{session_id}` returns one, and also returns a child agent
+workflow, such as a subagent or an experiment's trial agent, by its ID. Create a session using the **workflow type**, not
 the registry key:
 
 ```bash
@@ -113,7 +117,34 @@ curl --fail-with-body http://localhost:8000/api/evals \
 
 `GET /api/evals` lists the registered suites' runs a page at a time, newest first, whoever started
 them, each with the turn it evaluates as `source` and, once it completes, the suite's `verdict`. `GET /api/evals/{workflow_id}` returns one run
-with its `EvalSuiteResult` once it completes, or its error's type and message when it fails.
+with its `EvalSuiteResult` once it completes, or its error's type and message when it fails. The
+result's `usage` lists the evaluated turn's token totals by model.
+
+## Run experiments
+
+`POST /api/experiments` starts an `AgentExperiment` on the eval suite's task queue, where
+`AgentKitPlugin` registers it beside the suite. Name the agent and the suite by registry key:
+
+```bash
+curl --fail-with-body http://localhost:8000/api/experiments \
+  -H 'Content-Type: application/json' \
+  -d '{"agent":"openai-hello","eval_suite":"openai-hello-evals",
+       "tasks":[{"id":"weather","handler":"ask","payload":{"text":"Weather in Paris?"}}],
+       "variants":[{"id":"default"}],"repetitions":2}'
+```
+
+`repetitions`, `max_concurrency` and `trial_timeout_seconds` default as in `AgentExperimentInput`,
+and `experiment_id` sets the workflow ID instead of a minted `agent-experiment-{uuid}`. An unknown
+key returns 404 (`unknown_agent`, `unknown_eval_suite`), a retired one 409 (`agent_retired`,
+`eval_suite_retired`), an invalid matrix 422, and the ID of a running workflow 409
+(`experiment_id_taken`).
+
+`GET /api/experiments` lists the experiments on the registered suites' task queues a page at a
+time, newest first, whoever started them, each with its `summary` (agent and suite workflow
+types and the number of tasks, variants and repetitions) from its memo.
+`GET /api/experiments/{workflow_id}` returns one with its `input`, and its
+`AgentExperimentResult` once it completes, including each trial's token usage and cost, or its
+error's type and message when it fails.
 
 ## Registry and deployment
 

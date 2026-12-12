@@ -65,7 +65,7 @@
   import { latestLogRowForNode } from "$lib/state/nodeLogRows";
   import { countPendingRequests, pendingRequestLabel } from "$lib/state/pendingRequests";
   import { focusReturnTarget } from "$lib/state/quickSwitch";
-  import { sessionHeadline } from "$lib/state/sessionHistory";
+  import { pageTitle, sessionHeadline } from "$lib/state/sessionHistory";
 
   const savedPrefs = readOperatorPrefs();
 
@@ -549,6 +549,11 @@
       sending: run.sending
     })
   );
+
+  /* The tab names the open view, so tabs and a screen reader's window list tell sessions apart. */
+  $effect(() => {
+    document.title = pageTitle(run.session && { session: run.session, agent: run.runInfo.agentLabel, pendingLabel });
+  });
 
   /* What the Logs pane is asked to bring forward; the nonce makes a second press on the same
      card a second request. */

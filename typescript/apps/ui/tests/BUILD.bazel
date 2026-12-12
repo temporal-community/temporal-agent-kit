@@ -130,6 +130,16 @@ vitest_test(
 )
 
 vitest_test(
+    name = "page-title_test",
+    src = "page-title.test.mjs",
+    deps = [
+        "//typescript/apps/ui:index_html",
+        "//typescript/apps/ui/src:App",
+        "//typescript/apps/ui/src/lib/state:sessionHistory",
+    ],
+)
+
+vitest_test(
     name = "empty-runtime-boundary_test",
     src = "empty-runtime-boundary.test.mjs",
     deps = [

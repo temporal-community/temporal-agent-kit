@@ -23,20 +23,11 @@ py_library(
     ],
 )
 
-py_library(
-    name = "conftest",
-    testonly = True,
-    srcs = ["conftest.py"],
-    imports = ["../../.."],
-    visibility = ["//:__subpackages__"],
-)
-
 agent_kit_pytest_test(
     name = "test_kit_mcp_server",
     srcs = ["test_kit_mcp_server.py"],
     imports = ["../../.."],
     deps = [
-        ":conftest",
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",
@@ -49,12 +40,26 @@ agent_kit_pytest_test(
 )
 
 agent_kit_pytest_test(
+    name = "test_nexus_mcp",
+    srcs = ["test_nexus_mcp.py"],
+    imports = ["../../.."],
+    deps = [
+        "//python/temporal_agent_kit/ai_sdks/openai_agents",
+        "//python/tests:conftest",
+        "@pypi//nexus_rpc",
+        "@pypi//pydantic",
+        "@pypi//pytest_asyncio",
+        "@pypi//temporalio",
+        "@pypi//temporalio_nexus_mcp",
+    ],
+)
+
+agent_kit_pytest_test(
     name = "test_mcp_streaming_e2e",
     srcs = ["test_mcp_streaming_e2e.py"],
     imports = ["../../.."],
     deps = [
         ":_mcp_e2e_workflow",
-        ":conftest",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",
         "//python/tests:conftest",
@@ -72,7 +77,6 @@ agent_kit_pytest_test(
     srcs = ["test_stream_observer.py"],
     imports = ["../../.."],
     deps = [
-        ":conftest",
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
@@ -88,7 +92,6 @@ agent_kit_pytest_test(
     srcs = ["test_model_activity_credentials.py"],
     imports = ["../../.."],
     deps = [
-        ":conftest",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",
         "//python/tests:conftest",
         "@pypi//openai",

@@ -20,11 +20,8 @@ load("//bazel:python_dists.bzl", "python_dists")
 # gazelle:map_kind py_binary agent_kit_module_binary //bazel:binary.bzl
 # gazelle:map_kind py_test agent_kit_pytest_test //bazel:pytest.bzl
 #
-# The Nexus projects under nexus/, and the code that imports them, are not built by Bazel.
+# The nexus_hello example is not built by Bazel.
 # gazelle:exclude examples/nexus_hello
-# gazelle:exclude tests/nexus_mcp
-# gazelle:exclude tests/ai_sdks/openai_agents/test_nexus_mcp.py
-# gazelle:resolve py nexus_mcp //bazel/excluded:temporal_nexus_mcp
 #
 # The coding agent's OpenCode shim converts tokonomics and exxec models when those are installed;
 # neither is in uv.lock.

@@ -104,23 +104,14 @@ ui = [
 code-mode = [
     "pydantic-monty==1.0.0",
 ]
-# Nexus-brokered MCP servers: temporal_agent_kit.ai_sdks.openai_agents.workflow.
-# nexus_brokered_mcp_server. Lets an Agent reach an MCP tool over a Temporal Nexus endpoint,
-# one server per Nexus service, passed directly via Agent(mcp_servers=[...]). Needs the
-# `openai-agents` extra's deps too (restated here so this extra is self-sufficient). Only
-# resolvable from an editable checkout of this repo — temporal-nexus-mcp isn't published to
-# PyPI, which is the one reason installs still legitimately go without it.
-#
-# NOTE: the distribution is named `temporal-nexus-mcp`, NOT `nexus-mcp`. An unrelated
-# third-party project already owns `nexus-mcp` on PyPI, so a bare `nexus-mcp` requirement here
-# would resolve to that stranger's package for anyone installing outside a checkout of this repo
-# (the [tool.uv.sources] path below is workspace-local and does NOT travel in built metadata).
-# The extra keeps the short `nexus-mcp` name; only the dependency changed.
+# Nexus-backed MCP servers: temporal_agent_kit.ai_sdks.openai_agents.workflow.
+# nexus_native_mcp_server. Lets an Agent call the MCP tools of a Temporal Nexus service.
+# Needs the `openai-agents` extra's deps too, restated so this extra is self-sufficient.
 nexus-mcp = [
-    "temporal-nexus-mcp",
+    "temporalio-nexus-mcp>=0.1.0,<0.2",
     "openai-agents>=0.22.0",
     "mcp>=2.1.1,<3",
-    "temporalio[opentelemetry]>=1.35.0",
+    "temporalio[opentelemetry]>=1.38.0",
 ]
 # TypeSafe System One calls through the canonical temporalio-typesafe plugin:
 # temporal_agent_kit.ai_sdks.typesafe, and the Jev auto mode evaluator in
@@ -180,9 +171,8 @@ dev = [
     "botocore>=1.40.61,<2",
     "mcp-types>=2.2.0,<3",
     "temporalio-mcp>=0.2.0,<0.3",
-    # Nexus-brokered MCP server tests. No version marker: temporal-nexus-mcp runs on every
-    # Python this project supports, so `uv run pytest` collects the same suite on all of them.
-    "temporal-nexus-mcp",
+    # Nexus-backed MCP server tests — mirrors the `nexus-mcp` extra.
+    "temporalio-nexus-mcp>=0.1.0,<0.2",
     { include-group = "examples" },
 ]
 
@@ -201,9 +191,6 @@ include = ["temporal_agent_kit*"]
     "dist/*",
     "dist/assets/*",
 ]
-
-[tool.uv.sources]
-temporal-nexus-mcp = { path = "../nexus/mcp", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

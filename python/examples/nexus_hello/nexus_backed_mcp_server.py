@@ -1,12 +1,11 @@
-"""Demo native Nexus service that exposes MCP-shaped tools.
+"""Demo Nexus service that exposes its operations as MCP tools.
 
-Demonstrates authoring ergonomics with Nexus MCP:
-- `@nexus_mcp_tool` decorator marks methods as tools.
-- `@nexus_mcp_operation` exposes a workflow-backed Nexus operation as a tool.
-- `MCPOverNexusServiceHandler` base class derives list_tools from the decorated methods.
+- `@nexusmcp.service` adds the `list_tools` operation to the service definition.
+- `@nexusmcp.service_handler` implements `list_tools` from the marked operations.
+- `@nexusmcp.tool` marks an operation as a tool. The tool name is the operation name.
 
 Run the worker with (from the repo root):
-    uv run --extra nexus-mcp python -m examples.nexus_hello.nexus_tool_service
+    uv run --extra nexus-mcp python -m examples.nexus_hello.nexus_backed_mcp_server
 """
 
 from __future__ import annotations
@@ -14,28 +13,27 @@ from __future__ import annotations
 import asyncio
 import random
 
+import nexusrpc
 import nexusrpc.handler
 from mcp.types import ToolAnnotations
-from nexus_mcp.authoring import (
-    MCPOverNexusServiceHandler,
-    nexus_mcp_operation,
-    nexus_mcp_tool,
-)
 from pydantic import BaseModel
-from temporalio import nexus, workflow
+from temporalio import nexus, nexusmcp, workflow
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.envconfig import ClientConfig
 from temporalio.worker import Worker
 
-# The Nexus endpoint name this service is reached through — created (if missing) by
-# `just setup-nexus`, which maps it to NEXUS_TASK_QUEUE on this namespace.
+# The Nexus endpoint name this service is reached through. `just setup-nexus` creates it
+# and maps it to NEXUS_TASK_QUEUE on this namespace.
 NEXUS_ENDPOINT = "nexus-hello-demo-endpoint"
 NEXUS_TASK_QUEUE = "nexus-hello-nexus-tools"
-
-# The service name and the full generated tool name must each match
-# [a-zA-Z0-9_-]{1,64}. A hyphen is valid in the service name.
 SERVICE_NAME = "demo-nexus"
+
+
+class LuckyNumberInput(BaseModel):
+    """Set the topic for a lucky-number request."""
+
+    topic: str
 
 
 class DelayedLuckyNumberInput(BaseModel):
@@ -51,6 +49,15 @@ class DelayedLuckyNumberOutput(BaseModel):
     message: str
 
 
+@nexusrpc.service(name=SERVICE_NAME)
+@nexusmcp.service
+class DemoNexusToolsService:
+    get_lucky_number: nexusrpc.Operation[LuckyNumberInput, str]
+    get_delayed_lucky_number: nexusrpc.Operation[
+        DelayedLuckyNumberInput, DelayedLuckyNumberOutput
+    ]
+
+
 @workflow.defn(sandboxed=False)
 class DelayedLuckyNumberWorkflow:
     """Wait with a durable timer before it returns a lucky number."""
@@ -64,35 +71,26 @@ class DelayedLuckyNumberWorkflow:
         )
 
 
-@nexusrpc.handler.service_handler(name=SERVICE_NAME)
-class DemoNexusToolsServiceHandler(MCPOverNexusServiceHandler):
-    """Expose short and workflow-backed tools directly through Nexus.
+@nexusrpc.handler.service_handler(service=DemoNexusToolsService)
+@nexusmcp.service_handler
+class DemoNexusToolsServiceHandler:
+    """Expose a sync tool and a workflow-backed tool through Nexus."""
 
-    MCPOverNexusServiceHandler derives list_tools from the marked operations.
-    """
-
-    # This decorator creates the input model and the Nexus operation.
-    # Allows author to write a simple method and have it exposed as a Nexus tool
-    # without caring too much about SerDe or Nexus operation details.
-    @nexus_mcp_tool
-    async def get_lucky_number(self, topic: str) -> str:
+    @nexusmcp.tool()
+    @nexusrpc.handler.sync_operation
+    async def get_lucky_number(
+        self, ctx: nexusrpc.handler.StartOperationContext, input: LuckyNumberInput
+    ) -> str:
         """Return a (canned) lucky number for the given topic."""
-        return f"{topic}'s lucky number today is {random.randint(1, 100)}."
+        return f"{input.topic}'s lucky number today is {random.randint(1, 100)}."
 
-    # This decorator exposes an existing Nexus operation as an MCP tool.
-    # Allows more advanced user to define their input/output model and also
-    # have access to the operation context, etc...
-    @nexus_mcp_operation(
+    @nexusmcp.tool(
         title="Get a delayed lucky number",
-        annotations=ToolAnnotations(
-            read_only_hint=True,
-            idempotent_hint=True,
-        ),
+        annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
     )
     @nexus.temporal_operation
     async def get_delayed_lucky_number(
         self,
-        ctx: nexus.TemporalStartOperationContext,
         client: nexus.TemporalNexusClient,
         input: DelayedLuckyNumberInput,
     ) -> nexus.TemporalOperationResult[DelayedLuckyNumberOutput]:
@@ -100,7 +98,7 @@ class DemoNexusToolsServiceHandler(MCPOverNexusServiceHandler):
         return await client.start_workflow(
             DelayedLuckyNumberWorkflow.run,
             input,
-            id=f"delayed-lucky-number-{ctx.request_id}",
+            id=f"delayed-lucky-number-{nexus.info().request_id}",
             task_queue=NEXUS_TASK_QUEUE,
         )
 

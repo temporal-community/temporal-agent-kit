@@ -139,7 +139,7 @@ class TemporalOpenAIRunner(AgentRunner):
             for s in starting_agent.mcp_servers:
                 # Checked by mark, not by isinstance. An isinstance tuple must name every
                 # durable server type, so it must import every package that defines one,
-                # including the optional nexus_mcp. The factory sets the mark.
+                # including the optional temporalio.nexusmcp. The factory sets the mark.
                 if not is_durable_mcp_server(s):
                     raise ValueError(
                         f"Unknown mcp_server type {type(s)} may not work durably. "

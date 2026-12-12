@@ -16,14 +16,14 @@ trap 'rm -rf "$work"' EXIT
 
 echo "Installing $(basename "$wheel") into an empty environment"
 uv venv --quiet --python "${PYTHON_VERSION:-3.13}" "$work/venv"
-# Every extra a user can install from PyPI alone (nexus-mcp and typesafe need other sources), plus
+# Every extra a user can install from PyPI alone (typesafe needs another source), plus
 # what the conformance tests need. Third-party versions are held to python/uv.lock's, the
 # combination the test suite runs against; the lockfile's editable workspace entries are not
 # constraints.
 (cd python && uv export --frozen --no-hashes --no-emit-project --all-extras --quiet \
   | grep -v '^-e ' > "$work/constraints.txt")
 uv pip install --quiet --python "$work/venv" --constraint "$work/constraints.txt" \
-  "temporal-agent-kit[ui,genai,openai-agents,pydantic-ai,code-mode] @ file://$wheel" \
+  "temporal-agent-kit[ui,genai,openai-agents,pydantic-ai,code-mode,nexus-mcp] @ file://$wheel" \
   pytest pytest-asyncio jsonschema
 venv="$work/venv/bin"
 

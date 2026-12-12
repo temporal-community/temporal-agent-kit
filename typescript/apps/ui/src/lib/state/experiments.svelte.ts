@@ -1,3 +1,4 @@
+import { SvelteSet } from "svelte/reactivity";
 import type { AgentApi } from "$lib/api/client";
 import type { ExperimentDetail, ExperimentRun, StartExperimentRequest } from "$lib/api/types";
 import type { EvalErrorPolicy, PassCriterion } from "./experimentStats";
@@ -22,8 +23,15 @@ export type Opened = { detail: ExperimentDetail | null; readError: string | null
 
 class Experiments {
   runs = $state<ExperimentRun[]>([]);
-  /** The run ID of the experiment open in evals, or null. */
-  selected = $state<string | null>(null);
+  #selected = $state<string | null>(null);
+  /** The run ID of the experiment open in evals, or null. Opening another closes its task rows. */
+  get selected(): string | null {
+    return this.#selected;
+  }
+  set selected(runId: string | null) {
+    if (runId !== this.#selected) this.openTasks.clear();
+    this.#selected = runId;
+  }
   /** By run ID; an experiment's input and result are read when it is opened. */
   opened = $state<Record<string, Opened>>({});
   loaded = $state(false);
@@ -40,6 +48,12 @@ class Experiments {
   diagnosticsVariant = $state<string | null>(null);
   /** The agent variant Cost compares the others with, by id; the first when unset or gone. */
   costReference = $state<string | null>(null);
+  /** The task IDs whose rows Results has opened to show every evaluator. */
+  readonly openTasks = new SvelteSet<string>();
+
+  toggleTask(task: string): void {
+    if (!this.openTasks.delete(task)) this.openTasks.add(task);
+  }
 
   #api: AgentApi | null = null;
   #loading: Promise<void> | null = null;

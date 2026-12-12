@@ -64,4 +64,16 @@ describe("experiments store", () => {
     await experiments.retry("run-FAILED");
     assert.equal(api.calls.get, 2);
   });
+
+  it("opening_another_experiment_closes_its_open_task_rows", () => {
+    experiments.selected = "run-a";
+    experiments.toggleTask("refund");
+    experiments.toggleTask("status");
+    experiments.toggleTask("status");
+    assert.deepEqual([...experiments.openTasks], ["refund"], "a second toggle closes a row");
+    experiments.selected = "run-a";
+    assert.deepEqual([...experiments.openTasks], ["refund"], "the same experiment keeps them");
+    experiments.selected = "run-b";
+    assert.deepEqual([...experiments.openTasks], []);
+  });
 });

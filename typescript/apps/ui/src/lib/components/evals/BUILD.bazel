@@ -144,6 +144,7 @@ js_library(
         ":ExperimentFrame",
         ":ExperimentSection",
         ":experimentFormat",
+        "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui/src/lib/components/primitives:DataTable",
         "//typescript/apps/ui/src/lib/state:experimentStats",
         "//typescript/apps/ui/src/lib/state:experiments.svelte",

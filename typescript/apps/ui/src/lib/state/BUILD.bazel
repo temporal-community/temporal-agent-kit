@@ -1161,6 +1161,7 @@ js_library(
     name = "experiments.svelte",
     srcs = ["experiments.svelte.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui:node_modules/svelte"],
 )
 
 js_library(

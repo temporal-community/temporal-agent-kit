@@ -58,13 +58,15 @@
   const frontierStatus = (row: CostRow) =>
     row.cost.meanUsd === null || row.score === null ? "—" : row.dominatedBy ? `Dominated by ${row.dominatedBy}` : "On the frontier";
 
+  /* Sized so the four columns every reader needs fit a 500px table, then each of the others shows
+     only once the table is wide enough for it: a column adds its size plus the gutter before it. */
   const VARIANT_COLUMNS = (k: number): DataColumn<CostRow>[] => [
-    { id: "variant", header: "Agent variant", value: (r) => r.cost.variant, cell: variantCell, rowHeader: true, size: 168, minSize: 120 },
-    { id: "calls", header: "Calls / trial", value: (r) => r.cost.calls, cell: callsCell, align: "end", size: 96, hideBelow: 560 },
-    { id: "tokens", header: "Tokens / trial", value: (r) => r.cost.input + r.cost.cached + r.cost.output, cell: tokensCell, size: 200, minSize: 140 },
-    { id: "cost", header: "Cost / trial", value: (r) => r.cost.meanUsd ?? -1, cell: costCell, align: "end", size: 132 },
-    { id: "perPass", header: "Cost / passing trial", value: (r) => r.cost.perPassUsd ?? -1, cell: perPassCell, align: "end", size: 140, hideBelow: 640 },
-    { id: "failed", header: "On failed trials", value: (r) => (r.cost.failedUsd ?? 0) / (r.cost.totalUsd || 1), cell: failedCell, align: "end", size: 120, hideBelow: 720 },
+    { id: "variant", header: "Agent variant", value: (r) => r.cost.variant, cell: variantCell, rowHeader: true, size: 140, minSize: 112 },
+    { id: "calls", header: "Calls / trial", value: (r) => r.cost.calls, cell: callsCell, align: "end", size: 88, hideBelow: 950 },
+    { id: "tokens", header: "Tokens / trial", value: (r) => r.cost.input + r.cost.cached + r.cost.output, cell: tokensCell, size: 180, minSize: 140, hideBelow: 700 },
+    { id: "cost", header: "Cost / trial", value: (r) => r.cost.meanUsd ?? -1, cell: costCell, align: "end", size: 140 },
+    { id: "perPass", header: "Cost / passing trial", value: (r) => r.cost.perPassUsd ?? -1, cell: perPassCell, align: "end", size: 120, hideBelow: 840 },
+    { id: "failed", header: "On failed trials", value: (r) => (r.cost.failedUsd ?? 0) / (r.cost.totalUsd || 1), cell: failedCell, align: "end", size: 104, hideBelow: 1070 },
     { id: "score", header: `pass^${k}`, value: (r) => r.score ?? -1, cell: scoreCell, align: "end", size: 72 },
     { id: "total", header: "Total", value: (r) => r.cost.totalUsd ?? -1, cell: totalCell, align: "end", size: 88 }
   ];
@@ -79,7 +81,7 @@
   const MODEL_COLUMNS: DataColumn<ModelTotal>[] = [
     { id: "model", header: "Model", value: (m) => m.model ?? "", cell: modelCell, rowHeader: true, size: 180, minSize: 120 },
     { id: "calls", header: "Calls", value: (m) => m.calls, cell: modelCallsCell, align: "end", size: 72 },
-    { id: "tokens", header: "Tokens", value: (m) => m.input + m.cached + m.output, cell: modelTokensCell, size: 200, hideBelow: 560 },
+    { id: "tokens", header: "Tokens", value: (m) => m.input + m.cached + m.output, cell: modelTokensCell, size: 140, hideBelow: 720 },
     { id: "cost", header: "Cost", value: (m) => m.costUsd ?? -1, cell: modelCostCell, align: "end", size: 88 },
     { id: "price", header: "Priced as", value: (m) => (m.price ? `${m.price.provider}/${m.price.model}` : (m.priceError ?? "")), cell: priceCell, sortable: false }
   ];
@@ -197,6 +199,9 @@
             <span class="key"><span class="swatch cached"></span>cached input</span>
             <span class="key"><span class="swatch output"></span>output, thinking included</span>
           </span>
+          {#if rows.some((r) => r.cost.measured < r.cost.trials)}
+            <p class="estimate-note"><span class="estimate" aria-hidden="true">*</span> A total that includes trials with no reported usage, such as a trial that timed out before its eval suite ran; each is counted at its agent variant's average cost per trial.</p>
+          {/if}
         {/snippet}
       </ExperimentSection>
 
@@ -233,16 +238,24 @@
       <span class="seg cached" style:width={`${(r.cost.cached / total) * 100}%`}></span>
       <span class="seg output" style:width={`${(r.cost.output / total) * 100}%`}></span>
     </span>
-    <span class="figure muted small">{tokens(r.cost.input)} in · {tokens(r.cost.cached)} cached · {tokens(r.cost.output)} out</span>
+    <span class="figure muted small" title={`${tokens(r.cost.input)} in · ${tokens(r.cost.cached)} cached · ${tokens(r.cost.output)} out`}>{tokens(r.cost.input + r.cost.cached + r.cost.output)}</span>
   </span>
 {/snippet}
 {#snippet costCell(r: CostRow)}
-  <span class="stacked"><span class="figure strong">{usd(r.cost.meanUsd, 4)}</span><span class="figure muted small">p50 {usd(r.cost.p50Usd, 4)} · p90 {usd(r.cost.p90Usd, 4)}</span></span>
+  <span class="stacked" title={`Mean ${usd(r.cost.meanUsd, 4)} · p50 ${usd(r.cost.p50Usd, 4)} · p90 ${usd(r.cost.p90Usd, 4)}`}><span class="figure strong">{usd(r.cost.meanUsd, 4)}</span><span class="figure muted small">p90 {usd(r.cost.p90Usd, 4)}</span></span>
 {/snippet}
 {#snippet perPassCell(r: CostRow)}<span class="figure muted">{usd(r.cost.perPassUsd, 4)}</span>{/snippet}
 {#snippet failedCell(r: CostRow)}<span class="figure muted">{r.cost.totalUsd ? pct((r.cost.failedUsd ?? 0) / r.cost.totalUsd) : "—"}</span>{/snippet}
 {#snippet scoreCell(r: CostRow)}<span class="figure muted">{pct(r.score)}</span>{/snippet}
-{#snippet totalCell(r: CostRow)}<span class="figure muted">{usd(r.cost.totalUsd)}</span>{/snippet}
+<!-- A total with trials that reported no usage counts them at the variant's mean, so it says so. -->
+{#snippet totalCell(r: CostRow)}
+  {@const estimated = r.cost.trials - r.cost.measured}
+  {#if estimated > 0 && r.cost.totalUsd !== null}
+    <span class="figure muted" title={`Includes ${count(estimated, "trial")} with no reported usage, each estimated at this agent variant's average of ${usd(r.cost.meanUsd, 4)} per trial`}>{usd(r.cost.totalUsd)}<span class="estimate" aria-label="estimated">*</span></span>
+  {:else}
+    <span class="figure muted">{usd(r.cost.totalUsd)}</span>
+  {/if}
+{/snippet}
 {#snippet deltaCostCell(r: CostRow)}
   {#if r.isReference}
     <span class="figure muted">{usd(r.cost.meanUsd, 4)} · reference</span>
@@ -260,7 +273,7 @@
 {#snippet modelCallsCell(m: ModelTotal)}
   <span class="figure muted" title={m.unreportedCalls ? `${m.unreportedCalls} reported no usage` : undefined}>{m.calls}{m.unreportedCalls ? ` +${m.unreportedCalls}` : ""}</span>
 {/snippet}
-{#snippet modelTokensCell(m: ModelTotal)}<span class="figure muted small">{tokens(m.input)} in · {tokens(m.cached)} cached · {tokens(m.output)} out</span>{/snippet}
+{#snippet modelTokensCell(m: ModelTotal)}<span class="figure muted small" title={`${tokens(m.input)} in · ${tokens(m.cached)} cached · ${tokens(m.output)} out`}>{tokens(m.input + m.cached + m.output)}</span>{/snippet}
 {#snippet modelCostCell(m: ModelTotal)}<span class="figure muted">{usd(m.costUsd)}</span>{/snippet}
 {#snippet priceCell(m: ModelTotal)}
   {#if m.price}
@@ -408,6 +421,17 @@
     margin: 0;
     color: var(--text-3);
     font-size: var(--font-sm);
+  }
+
+  /* Marks a figure that is part estimate: quiet, but never read as part of the amount. */
+  .estimate {
+    color: var(--warning);
+    font-size: var(--font-xs);
+    font-weight: 500;
+  }
+
+  .estimate-note {
+    margin: var(--gap-xs) 0 0;
   }
 
   .key {

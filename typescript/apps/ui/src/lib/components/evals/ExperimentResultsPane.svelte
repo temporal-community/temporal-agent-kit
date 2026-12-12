@@ -26,7 +26,16 @@
      variant is. */
   import type { AgentApi } from "$lib/api/client";
   import DataTable, { type DataColumn } from "$lib/components/primitives/DataTable.svelte";
-  import { cellsOf, variantScores, type Outcome, type VariantScore } from "$lib/state/experimentStats";
+  import {
+    cellsByCriterion,
+    cellsOf,
+    criteriaOf,
+    criterionKey,
+    variantScores,
+    type Outcome,
+    type VariantScore
+  } from "$lib/state/experimentStats";
+  import { ChevronDown, ChevronRight } from "@lucide/svelte";
   import { experiments } from "$lib/state/experiments.svelte";
   import ExperimentControls from "./ExperimentControls.svelte";
   import ExperimentSection from "./ExperimentSection.svelte";
@@ -93,6 +102,8 @@
   {#snippet children(view: ExperimentView)}
     {@const options = { criterion: experiments.criterion, policy: experiments.policy }}
     {@const cells = cellsOf(view.result, view.matrix, options)}
+    {@const anyOpen = view.matrix.tasks.some((task) => experiments.openTasks.has(task))}
+    {@const criteria = anyOpen ? cellsByCriterion(view.result, view.matrix, criteriaOf(view.checks), experiments.policy) : []}
     {@const shownK = Math.min(view.maxK, 20)}
     {@const scores = variantScores(cells, view.matrix, shownK)}
     {@const rows = rowsOf(scores, view.k)}
@@ -150,39 +161,44 @@
               {/each}
             </tr>
           </thead>
-          <tbody>
-            {#each cells as row, t (view.matrix.tasks[t])}
-              {@const best = bestIn(row, view.k)}
-              <tr>
-                <th scope="row" class="mono task">{view.matrix.tasks[t]}</th>
-                {#each row as cell, v (cell.variant)}
-                  {@const at = estimate(cell, view.k, "at")}
-                  {@const hat = estimate(cell, view.k, "hat")}
-                  <td>
-                    <div class="cell">
-                      <span class="figures">
-                        <span class={["at", at !== null && at === best.at && "best"]}>{pct(at)}</span>
-                        <span class={["hat", hat !== null && hat === best.hat && best.hat > 0 && "best"]}>{pct(hat)}</span>
-                        <span class="count">{cell.c}/{cell.n}</span>
-                      </span>
-                      <span class="dots">
-                        {#each trialsOf(view, cell) as trial, r (r)}
-                          {@const outcome = cell.outcomes[r]}
-                          {@const session = trial.agent_execution?.workflow_id}
-                          {@const tip = `Repetition ${trial.repetition}: ${OUTCOME_WORD[outcome]}${trial.agent_error ? ` (${trial.agent_error})` : trial.eval_error ? ` (${trial.eval_error})` : ""}`}
-                          {#if session}
-                            <a class={["dot", outcome]} href={sessionHref(session)} title={`${tip}. Open its session.`} aria-label={`${tip}. Open its session.`} onclick={(event) => openSession(event, session)}></a>
-                          {:else}
-                            <span class={["dot", outcome]} title={tip} role="img" aria-label={tip}></span>
-                          {/if}
-                        {/each}
-                      </span>
-                    </div>
-                  </td>
+          {#each cells as row, t (view.matrix.tasks[t])}
+            {@const task = view.matrix.tasks[t]}
+            {@const open = experiments.openTasks.has(task)}
+            <tbody class={[open && "open"]}>
+              {#if open}
+                <tr class="task-head">
+                  <th scope="rowgroup" colspan={view.matrix.variants.length + 1}>{@render toggle(task, true)}</th>
+                </tr>
+                {#each criteria as { criterion, cells: byTask } (criterionKey(criterion))}
+                  {@const chosen = criterionKey(criterion) === criterionKey(experiments.criterion)}
+                  {@const subRow = byTask[t]}
+                  {@const subBest = bestIn(subRow, view.k)}
+                  <tr class={["sub", chosen && "selected"]}>
+                    <th scope="row" class="sub-label">
+                      <button
+                        type="button"
+                        class="pick"
+                        aria-pressed={chosen}
+                        title={chosen ? "What Pass counts" : "Count this as the pass"}
+                        onclick={() => (experiments.criterion = criterion)}
+                      >{#if criterion.kind === "verdict"}Suite verdict{:else}<span class="mono">{criterion.name}</span>{/if}</button>
+                    </th>
+                    {#each subRow as cell (cell.variant)}
+                      <td>{@render passCell(view, cell, subBest)}</td>
+                    {/each}
+                  </tr>
                 {/each}
-              </tr>
-            {/each}
-          </tbody>
+              {:else}
+                {@const best = bestIn(row, view.k)}
+                <tr>
+                  <th scope="row" class="mono task">{@render toggle(task, false)}</th>
+                  {#each row as cell (cell.variant)}
+                    <td>{@render passCell(view, cell, best)}</td>
+                  {/each}
+                </tr>
+              {/if}
+            </tbody>
+          {/each}
         </table>
       </div>
       {#snippet footer()}
@@ -192,6 +208,9 @@
         <span class="key"><span class="dot fail"></span>fail</span>
         <span class="key"><span class="dot agentError"></span>agent error, a fail</span>
         <span class="key"><span class="dot evalError"></span>eval error, {experiments.policy === "fail" ? "a fail" : "left out"}</span>
+        <span class="line">
+          A task's row opens to show every evaluator: a row for the suite verdict and one for each check, the one Pass counts tinted (pick another by its name).
+        </span>
       {/snippet}
     </ExperimentSection>
 
@@ -200,6 +219,37 @@
     </section>
   {/snippet}
 </ExperimentFrame>
+
+{#snippet toggle(task: string, open: boolean)}
+  <button type="button" class="toggle" aria-expanded={open} onclick={() => experiments.toggleTask(task)}>
+    {#if open}<ChevronDown size={13} aria-hidden="true" />{:else}<ChevronRight size={13} aria-hidden="true" />{/if}
+    <span class="mono task-name">{task}</span>
+  </button>
+{/snippet}
+
+{#snippet passCell(view: ExperimentView, cell: Cell, best: { at: number; hat: number })}
+  {@const at = estimate(cell, view.k, "at")}
+  {@const hat = estimate(cell, view.k, "hat")}
+  <div class="cell">
+    <span class="figures">
+      <span class={["at", at !== null && at === best.at && "best"]}>{pct(at)}</span>
+      <span class={["hat", hat !== null && hat === best.hat && best.hat > 0 && "best"]}>{pct(hat)}</span>
+      <span class="count">{cell.c}/{cell.n}</span>
+    </span>
+    <span class="dots">
+      {#each trialsOf(view, cell) as trial, r (r)}
+        {@const outcome = cell.outcomes[r]}
+        {@const session = trial.agent_execution?.workflow_id}
+        {@const tip = `Repetition ${trial.repetition}: ${OUTCOME_WORD[outcome]}${trial.agent_error ? ` (${trial.agent_error})` : trial.eval_error ? ` (${trial.eval_error})` : ""}`}
+        {#if session}
+          <a class={["dot", outcome]} href={sessionHref(session)} title={`${tip}. Open its session.`} aria-label={`${tip}. Open its session.`} onclick={(event) => openSession(event, session)}></a>
+        {:else}
+          <span class={["dot", outcome]} title={tip} role="img" aria-label={tip}></span>
+        {/if}
+      {/each}
+    </span>
+  </div>
+{/snippet}
 
 {#snippet variantCell(row: Row)}
   <span class="variant"><span class="swatch" style:background={variantHue(row.index)}></span><span class="mono name">{row.score.variant}</span></span>
@@ -357,6 +407,104 @@
     color: var(--text-1);
     font-weight: 500;
     overflow-wrap: anywhere;
+  }
+
+  .toggle {
+    display: inline-flex;
+    gap: var(--gap-xs);
+    align-items: baseline;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .toggle :global(svg) {
+    flex: none;
+    align-self: center;
+    color: var(--text-3);
+  }
+
+  .task-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .toggle:focus-visible,
+  .pick:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) {
+    .toggle:hover .task-name,
+    .pick:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+
+  .open .task-head th {
+    padding-bottom: var(--gap-xs);
+    border-bottom: 0;
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    font-weight: 500;
+  }
+
+  .sub th,
+  .sub td {
+    border-bottom-color: color-mix(in srgb, var(--border) 50%, transparent);
+  }
+
+  .sub-label {
+    padding-inline-start: calc(var(--gap-md) + 13px + var(--gap-xs));
+    color: var(--text-2);
+    font-size: var(--font-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
+  .pick {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .sub.selected > th,
+  .sub.selected > td {
+    background: var(--selected-bg);
+  }
+
+  .sub.selected .pick {
+    color: var(--text-1);
+    font-weight: 500;
+  }
+
+
+
+
+
+
+  .open > tr:last-child > * {
+    border-bottom: 1px solid var(--border);
+  }
+
+  .line {
+    display: block;
+    margin-top: var(--gap-xs);
   }
 
   .cell {

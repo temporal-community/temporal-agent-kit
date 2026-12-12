@@ -7,10 +7,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import {
+  cellsByCriterion,
   cellsOf,
   checkHealth,
   checksOf,
   choose,
+  criteriaOf,
+  criterionKey,
   diagnosticsOf,
   dominatedBy,
   matrixOf,
@@ -85,6 +88,19 @@ describe("outcomes", () => {
     assert.equal(outcomeOf(t, { kind: "verdict" }), "fail");
     assert.equal(outcomeOf(t, { kind: "check", name: "a" }), "pass");
     assert.equal(outcomeOf(t, { kind: "check", name: "missing" }), "evalError");
+  });
+});
+
+describe("every criterion", () => {
+  it("lists_the_verdict_then_each_check_and_counts_each_by_the_same_policy", () => {
+    const criteria = criteriaOf(["a", "b"]);
+    assert.deepEqual(criteria.map(criterionKey), ["verdict", "check:a", "check:b"]);
+    assert.equal(criterionKey({ kind: "check", name: "a" }), criterionKey(criteria[1]));
+    const result = experiment([trial("t", "v", 1, { a: "pass", b: "fail" }), trial("t", "v", 2, { a: "pass", b: "error" }), trial("t", "v", 3, "agent")]);
+    const matrix = matrixOf(result, null);
+    const read = (policy) => cellsByCriterion(result, matrix, criteria, policy).map(({ cells: [[cell]] }) => `${cell.c}/${cell.n}`);
+    assert.deepEqual(read("exclude"), ["0/2", "2/3", "0/2"], "the verdict's and b's eval errors are left out of n");
+    assert.deepEqual(read("fail"), ["0/3", "2/3", "0/3"]);
   });
 });
 

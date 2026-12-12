@@ -117,6 +117,25 @@ export function cellsOf(result: AgentExperimentResult, matrix: Matrix, options: 
   );
 }
 
+/** Every pass criterion a task can be read by: the suite verdict, then each check in the order
+    of `checks`. */
+export function criteriaOf(checks: string[]): PassCriterion[] {
+  return [{ kind: "verdict" }, ...checks.map((name): PassCriterion => ({ kind: "check", name }))];
+}
+
+/** A criterion as one string, the same for two equal criteria. */
+export const criterionKey = (criterion: PassCriterion): string => (criterion.kind === "verdict" ? "verdict" : `check:${criterion.name}`);
+
+/** The cells under each of `criteria`, all counted by the same `policy`. */
+export function cellsByCriterion(
+  result: AgentExperimentResult,
+  matrix: Matrix,
+  criteria: PassCriterion[],
+  policy: EvalErrorPolicy
+): { criterion: PassCriterion; cells: Cell[][] }[] {
+  return criteria.map((criterion) => ({ criterion, cells: cellsOf(result, matrix, { criterion, policy }) }));
+}
+
 /** An agent variant's scores: the mean over tasks of each task's estimate, skipping tasks where
     fewer than k trials counted, for every k from 1 to `maxK`. */
 export interface VariantScore {

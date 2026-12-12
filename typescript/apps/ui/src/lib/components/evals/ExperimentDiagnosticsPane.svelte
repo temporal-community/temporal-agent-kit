@@ -7,7 +7,7 @@
   const L = 36;
   const R = 8;
   const T = 18;
-  const B = 44;
+  const B = 4;
   const yOf = (v: number) => H - B - Math.max(0, Math.min(1, v)) * (H - T - B);
 
   interface Bar {
@@ -16,6 +16,8 @@
     width: number;
     total: boolean;
     label: string;
+    /* What the axis under the bar shows: the step's number in the key for a check, else its label. */
+    mark: string;
     value: string;
   }
 
@@ -23,16 +25,21 @@
     const slot = (W - L - R) / Math.max(1, steps.length);
     return steps.map((step, i) => {
       const total = step.check === null;
+      const label = total ? (i === 0 ? "Observed" : "All fixed") : step.check!;
       return {
         step,
         x: L + i * slot + slot * 0.18,
         width: slot * 0.64,
         total,
-        label: total ? (i === 0 ? "Observed" : "All fixed") : step.check!,
+        label,
+        mark: total ? label : String(i),
         value: total ? pctOf(step.to) : ptsOf(step.to - step.from)
       };
     });
   }
+
+  /* The HTML axis under the waterfall sits inside the plot's frame, so its columns line up with the bars. */
+  const axisInset = `padding-inline: ${((L / W) * 100).toFixed(2)}% ${((R / W) * 100).toFixed(2)}%`;
 
   const pctOf = (v: number) => `${Math.round(v * 100)}%`;
   const ptsOf = (v: number) => {
@@ -84,11 +91,11 @@
 
   const HEALTH_COLUMNS: DataColumn<CheckHealth>[] = [
     { id: "check", header: "Check", value: (h) => h.check, cell: healthCheckCell, rowHeader: true, size: 180, minSize: 120 },
-    { id: "errors", header: "Eval errors", value: (h) => h.errors, cell: errorsCell, align: "end", size: 96, tip: "Results whose evaluator or rule errored" },
-    { id: "skips", header: "Skipped", value: (h) => h.skips, cell: skipsCell, align: "end", size: 88, tip: "Results whose evaluator found nothing to score, such as no reply: no fault, but no signal either" },
     { id: "rate", header: "Pass rate", value: (h) => h.passRate ?? -1, cell: rateCell, align: "end", size: 88, tip: "Passes over passes and fails, every agent variant: errors and skips left out" },
     { id: "spread", header: "Variant spread", value: (h) => h.spread ?? -1, cell: spreadCell, align: "end", size: 112, tip: "The best agent variant's pass rate less the worst's. Near zero: the check scores them alike" },
-    { id: "near", header: "Near limit", value: (h) => h.nearShare ?? -1, cell: nearCell, align: "end", size: 96, tip: "Values within 10% of the check's limit: a small change in a reply can flip them" }
+    { id: "near", header: "Near limit", value: (h) => h.nearShare ?? -1, cell: nearCell, align: "end", size: 96, tip: "Values within 10% of the check's limit: a small change in a reply can flip them" },
+    { id: "errors", header: "Eval errors", value: (h) => h.errors, cell: errorsCell, align: "end", size: 96, tip: "Results whose evaluator or rule errored" },
+    { id: "skips", header: "Skipped", value: (h) => h.skips, cell: skipsCell, align: "end", size: 88, tip: "Results whose evaluator found nothing to score, such as no reply: no fault, but no signal either" }
   ];
 </script>
 
@@ -114,30 +121,49 @@
         />
       </div>
 
-      <ExperimentSection index={1} label="What to fix first" title={`Suite pass^${view.k} for ${variant}, observed and with each check's failures counted as passes`}>
+      <ExperimentSection index={1} label="What to fix first: fixed in order" title={`Suite pass^${view.k} for ${variant} as checks are fixed one after another, each bar adding to the fixes before it`}>
+        {@const bars = barsOf(diag.steps)}
+        {@const fixes = bars.filter((bar) => !bar.total)}
         <figure class="chart">
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Suite pass^${view.k} observed, then with each check's failures counted as passes in order of greatest gain`}>
-            {#each [0, 0.5, 1] as v (v)}
-              <line class="grid" x1={L} x2={W - R} y1={yOf(v)} y2={yOf(v)} />
-              <text class="tick" x={L - 6} y={yOf(v) + 3} text-anchor="end">{pctOf(v)}</text>
-            {/each}
-            {#each barsOf(diag.steps) as bar, i (i)}
-              {@const top = yOf(Math.max(bar.step.from, bar.step.to))}
-              {@const height = Math.max(1.5, Math.abs(yOf(bar.step.from) - yOf(bar.step.to)))}
-              {@const mid = bar.x + bar.width / 2}
-              <rect class={["bar", bar.total ? "total" : "gain"]} x={bar.x} y={top} width={bar.width} {height} rx="2" />
-              <line class="whisker" x1={mid} x2={mid} y1={yOf(bar.step.interval.high)} y2={yOf(bar.step.interval.low)} />
-              <text class="value" x={mid} y={Math.min(top, yOf(bar.step.interval.high)) - 5} text-anchor="middle">{bar.value}</text>
-              <text class="label" x={mid} y={H - B + 14} text-anchor="middle">{bar.label.length > 14 ? `${bar.label.slice(0, 13)}…` : bar.label}<title>{bar.label}</title></text>
-            {/each}
-          </svg>
+          <div class="plot">
+            <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Suite pass^${view.k} observed, then with each check's failures counted as passes in order of greatest gain${fixes.length ? `: ${fixes.map((bar) => bar.label).join(", ")}` : ""}`}>
+              {#each [0, 0.5, 1] as v (v)}
+                <line class="grid" x1={L} x2={W - R} y1={yOf(v)} y2={yOf(v)} />
+                <text class="tick" x={L - 6} y={yOf(v) + 3} text-anchor="end">{pctOf(v)}</text>
+              {/each}
+              {#each bars as bar, i (i)}
+                {@const top = yOf(Math.max(bar.step.from, bar.step.to))}
+                {@const height = Math.max(1.5, Math.abs(yOf(bar.step.from) - yOf(bar.step.to)))}
+                {@const mid = bar.x + bar.width / 2}
+                <rect class={["bar", bar.total ? "total" : "gain"]} x={bar.x} y={top} width={bar.width} {height}><title>{bar.label}</title></rect>
+                <line class="whisker" x1={mid} x2={mid} y1={yOf(bar.step.interval.high)} y2={yOf(bar.step.interval.low)} />
+                <text class="value" x={mid} y={Math.min(top, yOf(bar.step.interval.high)) - 5} text-anchor="middle">{bar.value}</text>
+              {/each}
+            </svg>
+            <ol class="axis" style={`grid-template-columns: repeat(${bars.length}, minmax(0, 1fr)); ${axisInset}`} aria-hidden="true">
+              {#each bars as bar, i (i)}
+                <li class={["mark", !bar.total && "mono"]} title={bar.label}>{bar.mark}</li>
+              {/each}
+            </ol>
+          </div>
+          {#if fixes.length}
+            <ol class="key" aria-label="Checks in the order fixed">
+              {#each fixes as bar (bar.label)}
+                <li>
+                  <span class="key-mark mono">{bar.mark}</span>
+                  <span class="key-name mono" title={bar.label}>{bar.label}</span>
+                  <span class="key-gain mono">{bar.value}</span>
+                </li>
+              {/each}
+            </ol>
+          {/if}
         </figure>
         {#snippet footer()}
           Each bar adds one check's failures counted as passes, in order of greatest gain; the line on a bar spans its 90% interval over {count(diag.resamples, "resampled experiment")}. Upper bounds: a real fix can move the other checks too.
         {/snippet}
       </ExperimentSection>
 
-      <ExperimentSection index={2} label="Checks by gain" title={`What fixing each check alone would add to pass^${view.k}, and how sure that is`} flush>
+      <ExperimentSection index={2} label="Checks by gain: each fixed alone" title={`What fixing each check alone, with every other check as it was, would add to pass^${view.k}, and how sure that is`} flush>
         <DataTable
           label="Checks by gain"
           rows={diag.fixes}
@@ -182,7 +208,7 @@
         {#snippet footer()}A one-check row is a trial that check alone failed.{/snippet}
       </ExperimentSection>
 
-      <ExperimentSection index={4} label="Can you trust the signal" title="Each check's errors, skips and pass rate, how far it separates the agent variants, and how many values sit near its limit" flush>
+      <ExperimentSection index={4} label="Can you trust the signal" title="Each check's pass rate, how far it separates the agent variants, how many values sit near its limit, and its errors and skips" flush>
         <DataTable label="Evaluator health" rows={health} columns={HEALTH_COLUMNS} rowKey={(h) => h.check}
           fit
           selected={experiments.criterion.kind === "check" ? experiments.criterion.name : null}
@@ -293,11 +319,65 @@
     gap: var(--gap-sm);
   }
 
-  .chart svg {
+  .plot {
+    max-width: 680px;
+  }
+
+  .plot svg {
     display: block;
     width: 100%;
-    max-width: 680px;
     height: auto;
+  }
+
+  /* One column per bar, so a label can only shorten inside its own column, never run into the next. */
+  .axis {
+    display: grid;
+    margin: 0;
+    list-style: none;
+  }
+
+  .mark {
+    overflow: hidden;
+    padding-inline: var(--gap-2xs);
+    color: var(--text-3);
+    font-size: var(--font-xs);
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .key {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    gap: var(--gap-2xs) var(--gap-lg);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--font-sm);
+  }
+
+  .key li {
+    display: grid;
+    grid-template-columns: 2ch minmax(0, 1fr) auto;
+    gap: var(--gap-sm);
+    align-items: baseline;
+  }
+
+  .key-mark {
+    color: var(--text-3);
+    text-align: end;
+  }
+
+  .key-name {
+    overflow: hidden;
+    color: var(--text-1);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .key-gain {
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
 
 
@@ -305,8 +385,7 @@
     stroke: var(--border);
   }
 
-  .tick,
-  .label {
+  .tick {
     fill: var(--text-3);
     font-size: 10px;
   }

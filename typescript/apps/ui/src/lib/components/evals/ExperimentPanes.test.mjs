@@ -87,11 +87,58 @@ describe("experiment panes", () => {
     assert.match(body, /href="\?v=agents&amp;s=agent-experiment%2Frun%2Frefund-request-baseline-1%2Fagent"/);
   });
 
+  /* A task's rows in the Tasks × agent variants grid: its <tbody>. */
+  const taskBody = (body, task) => {
+    const bodies = [...body.matchAll(/<tbody[^>]*>([\s\S]*?)<\/tbody>/g)].map((m) => m[0]);
+    return bodies.find((b) => b.includes(`>${task}</span>`));
+  };
+  /* Each row, without the hydration comments SSR leaves between blocks. */
+  const rowsOf = (tbody) => [...tbody.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
+
+  it("results_a_collapsed_task_row_shows_the_criterion_pass_picks_with_a_closed_toggle", () => {
+    open();
+    experiments.criterion = { kind: "verdict" };
+    const tbody = taskBody(render(ExperimentResultsPane).body, "refund-request");
+    const rows = rowsOf(tbody);
+    assert.equal(rows.length, 1, "one row per task, as before");
+    assert.match(rows[0], /<button type="button" class="toggle[^"]*" aria-expanded="false"[^>]*>[\s\S]*?<svg[\s\S]*?<span class="mono task-name[^"]*">refund-request<\/span><\/button>/);
+    assert.equal(rows[0].match(/<div class="cell/g)?.length, 2, "a cell per agent variant");
+    /* refund-request fails reply_relevance on repetition 1 and baseline runs long on 3... */
+    assert.deepEqual([...rows[0].matchAll(/<span class="count[^"]*">([^<]+)<\/span>/g)].map((m) => m[1]), ["1/3", "2/3"]);
+    assert.doesNotMatch(tbody, /class="sub/);
+    experiments.criterion = { kind: "check", name: "reply_word_count" };
+    const words = rowsOf(taskBody(render(ExperimentResultsPane).body, "refund-request"))[0];
+    assert.deepEqual([...words.matchAll(/<span class="count[^"]*">([^<]+)<\/span>/g)].map((m) => m[1]), ["2/3", "3/3"], "...and the Pass select picks what it counts");
+    experiments.criterion = { kind: "verdict" };
+  });
+
+  it("results_an_open_task_shows_a_row_per_criterion_with_the_picked_one_tinted_and_not_repeated", () => {
+    open();
+    experiments.criterion = { kind: "check", name: "reply_relevance" };
+    experiments.openTasks.add("refund-request");
+    const body = render(ExperimentResultsPane).body;
+    const rows = rowsOf(taskBody(body, "refund-request"));
+    assert.match(rows[0], /<tr class="task-head[^"]*"><th scope="rowgroup" colspan="3"[^>]*><button type="button" class="toggle[^"]*" aria-expanded="true"/, "the task's own row heads its sub-rows");
+    assert.doesNotMatch(rows[0], /<td/, "with no cells of its own");
+    const subs = rows.filter((r) => /<tr class="sub(?! obs)/.test(r));
+    const label = (r) => r.match(/<button type="button" class="pick[^"]*"[^>]*>(?:<span class="mono[^"]*">)?([^<]+)/)[1];
+    assert.deepEqual(subs.map(label), ["Suite verdict", "reply_word_count", "reply_relevance"]);
+    assert.deepEqual(subs.map((r) => /<tr class="sub selected/.test(r)), [false, false, true], "only the picked criterion is tinted");
+    assert.deepEqual(subs.map((r) => r.match(/aria-pressed="(true|false)"/)[1]), ["false", "false", "true"]);
+    assert.ok(subs.every((r) => r.match(/<div class="cell/g)?.length === 2), "each sub-row has a cell per agent variant");
+    assert.deepEqual(subs.map((r) => [...r.matchAll(/<span class="count[^"]*">([^<]+)<\/span>/g)].map((m) => m[1]).join(" ")), ["1/3 2/3", "2/3 3/3", "2/3 2/3"]);
+    assert.equal(rows.filter((r) => /<div class="cell/.test(r)).length, 3, "no row repeats the picked criterion's cells");
+    assert.match(subs[2], /href="\?v=agents&amp;s=agent-experiment%2Frun%2Frefund-request-baseline-1%2Fagent"/, "the sub-rows' dots still open their sessions");
+    assert.equal(rowsOf(taskBody(body, "order-status")).length, 1, "another task stays closed");
+    assert.match(body, /A task's row opens to show every evaluator/);
+    experiments.criterion = { kind: "verdict" };
+  });
+
   it("each_pane_reads_as_numbered_sections_each_on_its_own_panel", () => {
     open();
     const kickers = (body) => [...body.matchAll(/<span class="number[^"]*">(\d+)<\/span>([^<]+)<\/span>/g)].map((m) => `${m[1]} ${m[2]}`);
     assert.deepEqual(kickers(render(ExperimentResultsPane).body), ["01 Agent variants", "02 As k grows", "03 Tasks × agent variants"]);
-    assert.deepEqual(kickers(render(ExperimentDiagnosticsPane).body), ["01 What to fix first", "02 Checks by gain", "03 Failing together", "04 Can you trust the signal", "05 Values against the limit"]);
+    assert.deepEqual(kickers(render(ExperimentDiagnosticsPane).body), ["01 What to fix first: fixed in order", "02 Checks by gain: each fixed alone", "03 Failing together", "04 Can you trust the signal", "05 Values against the limit"]);
     assert.deepEqual(kickers(render(ExperimentCostPane).body), ["01 Cost for reliability", "02 Compared with baseline", "03 Cost by agent variant", "04 Models and prices"]);
     assert.match(render(ExperimentResultsPane).body, /<section class="exp-section[^"]*" aria-labelledby="[^"]+-title">[\s\S]*?<div class="panel flush[^"]*">/);
   });
@@ -103,7 +150,26 @@ describe("experiment panes", () => {
     assert.match(body, /reply_relevance/);
     assert.match(body, /reply_word_count values, baseline/);
     assert.match(body, /limit 150/);
-    assert.match(body, /Eval errors[\s\S]*?Skipped[\s\S]*?Pass rate/, "the signal table counts errors and skips apart");
+    assert.match(body, /Pass rate[\s\S]*?Near limit[\s\S]*?Eval errors[\s\S]*?Skipped/, "the signal table counts errors and skips apart, last");
+  });
+
+  it("diagnostics_label_each_waterfall_bar_in_its_own_column_and_name_every_check_in_a_key", () => {
+    open();
+    const { body } = render(ExperimentDiagnosticsPane);
+    const axis = body.match(/<ol class="axis(?: [^"]*)?" style="grid-template-columns: repeat\((\d+), minmax\(0, 1fr\)\);[^"]*"[^>]*>([\s\S]*?)<\/ol>/);
+    assert.ok(axis, "the bar labels render as an HTML grid under the chart, not as SVG text");
+    const marks = [...axis[2].matchAll(/<li class="mark[^"]*" title="([^"]+)">([^<]+)<\/li>/g)].map((m) => [m[1], m[2]]);
+    assert.equal(marks.length, Number(axis[1]), "one column per bar");
+    assert.deepEqual(marks.at(0), ["Observed", "Observed"]);
+    assert.deepEqual(marks.at(-1), ["All fixed", "All fixed"]);
+    const checks = marks.slice(1, -1);
+    assert.deepEqual(checks.map(([name]) => name).sort(), ["reply_relevance", "reply_word_count"]);
+    assert.deepEqual(checks.map(([, mark]) => mark), checks.map((_, i) => String(i + 1)), "a check's bar is labelled by its number in the key");
+    const key = body.match(/<ol class="key(?: [^"]*)?"[^>]*>([\s\S]*?)<\/ol>/);
+    assert.ok(key, "the checks are named in a key under the chart");
+    const named = [...key[1].matchAll(/<span class="key-mark[^"]*">(\d+)<\/span>\s*<span class="key-name[^"]*" title="([^"]+)">([^<]+)<\/span>/g)].map((m) => [m[1], m[2], m[3]]);
+    assert.deepEqual(named, checks.map(([name, mark]) => [mark, name, name]));
+    assert.doesNotMatch(body, /<text class="label"/);
   });
 
   it("cost_prices_the_agents_usage_and_says_evaluator_cost_is_not_recorded", () => {
@@ -114,6 +180,21 @@ describe("experiment panes", () => {
     assert.match(body, /openai\/gpt-5\.1/);
     assert.match(body, /Evaluator cost isn't recorded yet/);
     assert.match(body, /genai-prices 0\.1\.13/);
+    /* Cells a narrow column would clip keep their breakdown in a tip, not on a second long line. */
+    assert.match(body, /title="[^"]+ in · [^"]+ cached · [^"]+ out"/, "a token breakdown is its total's tip");
+    assert.match(body, /title="Mean [^"]+ · p50 [^"]+ · p90 [^"]+"/, "the cost percentiles are its tip");
+    assert.doesNotMatch(body, />[^<]* in · [^<]* cached · [^<]* out</, "no long breakdown line in a cell");
+  });
+
+  it("cost_marks_a_total_that_estimates_a_trial_with_no_reported_usage", () => {
+    open();
+    assert.doesNotMatch(render(ExperimentCostPane).body, /class="estimate/, "every trial reported its usage");
+    const [first, ...rest] = DETAIL.result.trials;
+    open(RUN, { ...DETAIL, result: { ...DETAIL.result, trials: [{ ...first, usage: null }, ...rest] } });
+    const { body } = render(ExperimentCostPane);
+    assert.equal(body.match(/<span class="estimate[^"]*" aria-label="estimated">\*<\/span><\/span>/g)?.length, 1, "only that variant's total");
+    assert.match(body, /title="Includes 1 trial with no reported usage, each estimated at this agent variant's average of \$[\d.]+ per trial"/);
+    assert.match(body, /A total that includes trials with no reported usage/);
   });
 
   it("cost_says_why_when_no_trial_recorded_usage", () => {

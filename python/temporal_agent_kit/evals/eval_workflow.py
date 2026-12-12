@@ -32,6 +32,7 @@ from temporal_agent_kit.evals.trajectory_activities import (
     AgentTurn,
     TrajectoryActivities,
 )
+from temporal_agent_kit.evals.trial_usage import ModelTokens, model_tokens
 
 __all__ = [
     "EVAL_SOURCE_MEMO",
@@ -115,6 +116,9 @@ class EvalSuiteResult(BaseModel):
     checks: dict[str, CheckResult]
     observations: dict[str, EvaluatorResult[JsonValue]]
     verdict: _SuiteVerdict
+    # The evaluated turn's token totals by model, its subagents included, read from the
+    # trajectory the suite captured. ``None`` when the suite did not report them.
+    usage: list[ModelTokens] | None = None
 
 
 _Suite = TypeVar("_Suite", bound=type)
@@ -135,7 +139,8 @@ def eval_suite_defn(
 
     Register the class in the worker's workflows and pass its combined ``evaluators``
     list to ``AgentKitPlugin``. Start the Workflow with an ``AgentTurn`` to capture once
-    and run the evaluators concurrently. The Workflow type defaults to the class name.
+    and run the evaluators concurrently. The result also reports the turn's token usage by model,
+    totaled from the same capture. The Workflow type defaults to the class name.
     """
 
     def decorate(suite: _Suite) -> _Suite:
@@ -276,11 +281,13 @@ def _suite_run(
                 observations[name] = _serialize_result(outcome)
         verdict = _determine_suite_verdict(tuple(checks.values()))
         workflow.upsert_memo({EVAL_VERDICT_MEMO: verdict})
+        turn_tree = AgentEvents(trajectory.events)._for_turn_tree(trajectory.turn_id)
         return EvalSuiteResult(
             source=source,
             checks=checks,
             observations=observations,
             verdict=verdict,
+            usage=model_tokens(turn_tree.all),
         )
 
     run.__qualname__ = f"{suite.__qualname__}.run"

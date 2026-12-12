@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from urllib.parse import quote
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TypeVar
 
@@ -193,10 +194,11 @@ async def test_a_closed_session_is_still_listed_as_closed(env, registry) -> None
     assert (await _eventually(closed)).execution_status == "COMPLETED"
 
 
-async def test_subagents_and_other_queues_are_not_sessions(env, registry) -> None:
+async def test_subagents_and_other_queues_are_not_listed(env, registry) -> None:
     (agent_,) = registry.agents
     session = await start_session(env.client, agent_, registry)
-    child_id = f"listed-subagent-{uuid.uuid4()}"
+    # Named as an experiment names its trials' agents, which are children like a subagent.
+    child_id = f"agent-experiment/{uuid.uuid4()}/0/agent"
     await env.client.start_workflow(
         ListedAgentParent.run,
         args=[child_id, agent_.task_queue],
@@ -218,7 +220,10 @@ async def test_subagents_and_other_queues_are_not_sessions(env, registry) -> Non
         )
 
     assert await _listed_ids(env.client, registry, 1) == [session.workflow_id]
-    assert await get_session(env.client, registry, child_id) is None
+    child = await get_session(env.client, registry, child_id)
+    assert child is not None, "a child agent is not listed, but opens by its ID"
+    assert child.workflow_id == child_id
+    assert await get_session(env.client, registry, elsewhere_id) is None
 
 
 async def test_a_running_session_id_is_started_once(env, registry) -> None:
@@ -287,6 +292,23 @@ async def test_the_routes_start_list_and_get_sessions(env, registry) -> None:
         assert one.status_code == 200
         assert one.json()["label"] == "Listed"
         assert (await http.get("/api/sessions/no-such-session")).status_code == 404
+
+
+async def test_the_routes_read_and_close_a_session_whose_id_has_slashes(env, registry) -> None:
+    """An experiment names its trials' sessions with slashes, and the console sends an ID as
+    one encoded path segment, which the server decodes before it routes."""
+    slashed = f"agent-experiment/{uuid.uuid4()}/0/agent"
+    async with await _http(env, registry) as http:
+        created = await http.post(
+            "/api/sessions", json={"agent_workflow_type": "ListedAgent", "session_id": slashed}
+        )
+        assert created.status_code == 200, created.text
+
+        one = await http.get(f"/api/sessions/{quote(slashed, safe='')}")
+        assert one.status_code == 200, one.text
+        assert one.json()["workflow_id"] == slashed
+        closed = await http.post(f"/api/sessions/{quote(slashed, safe='')}/close")
+        assert closed.json() == {"ok": True}
 
 
 async def test_the_routes_refuse_what_is_not_theirs(env, registry) -> None:

@@ -28,7 +28,11 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from temporal_agent_kit.agent_schema import agent_init_data_schema_from_document
+from temporal_agent_kit.agent_protocol import MidTurn
+from temporal_agent_kit.agent_schema import (
+    agent_handlers_from_document,
+    agent_init_data_schema_from_document,
+)
 from temporal_agent_kit.utils.task_queue import task_queue_name
 from temporal_agent_kit.web.registry_changes import registered, registered_eval_suites
 from temporal_agent_kit.web.registry_store import (
@@ -37,6 +41,17 @@ from temporal_agent_kit.web.registry_store import (
     RegisteredEvalSuite,
     RegistrySnapshot,
 )
+
+
+@dataclass
+class AgentHandler:
+    """One ``@agent.accepts`` handler, as the agent's schema document declares it."""
+
+    name: str
+    description: str
+    mid_turn: MidTurn | None
+    # The handler's input model as JSON Schema, self-contained with its own ``$defs``.
+    input: dict[str, Any]
 
 
 @dataclass
@@ -54,6 +69,9 @@ class AgentDescriptor:
     start: AgentStart | None = None
     # A retired agent cannot be started, but its sessions are still listed.
     retired: bool = False
+    # Its handlers in name order, read from its schema document. ``None`` when it was
+    # registered without one.
+    handlers: list[AgentHandler] | None = None
 
 
 @dataclass
@@ -112,6 +130,7 @@ def registry_view(snapshot: RegistrySnapshot) -> AgentRegistry:
                 description=agent.description,
                 start=agent.start,
                 retired=agent.retired,
+                handlers=_handlers(agent.schema_document),
             )
             for agent in sorted(snapshot.agents.values(), key=lambda agent: agent.key)
         ],
@@ -200,6 +219,12 @@ def registered_agent(registration: AgentRegistration) -> RegisteredAgent:
             raise InvalidRegistration(
                 f"{registration.key!r}: the schema document's init_data cannot be read ({e!r})."
             ) from e
+        try:
+            _handlers(document)
+        except (KeyError, TypeError, AttributeError, ValueError) as e:
+            raise InvalidRegistration(
+                f"{registration.key!r}: the schema document's handlers cannot be read ({e!r})."
+            ) from e
     return RegisteredAgent(
         key=registration.key,
         workflow_type=registration.workflow_type,
@@ -209,6 +234,20 @@ def registered_agent(registration: AgentRegistration) -> RegisteredAgent:
         schema_document=document,
         start=start,
     )
+
+
+def _handlers(document: dict[str, JsonValue] | None) -> list[AgentHandler] | None:
+    if document is None:
+        return None
+    return [
+        AgentHandler(
+            name=handler["name"],
+            description=handler["description"],
+            mid_turn=MidTurn(handler["mid_turn"]) if handler["mid_turn"] is not None else None,
+            input=handler["input"],
+        )
+        for handler in agent_handlers_from_document(document)
+    ]
 
 
 def registered_eval_suite(registration: EvalSuiteRegistration) -> RegisteredEvalSuite:

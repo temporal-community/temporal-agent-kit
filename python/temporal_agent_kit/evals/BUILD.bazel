@@ -11,6 +11,7 @@ py_library(
         ":eval_workflow",
         ":evaluators",
         ":trajectory_activities",
+        ":trial_usage",
     ],
 )
 
@@ -34,6 +35,7 @@ py_library(
         ":agent_events",
         ":evaluators",
         ":trajectory_activities",
+        ":trial_usage",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
         "@pypi//temporalio",
@@ -76,7 +78,21 @@ py_library(
     deps = [
         ":eval_workflow",
         ":trajectory_activities",
+        ":trial_usage",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "trial_usage",
+    srcs = ["trial_usage.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//genai_prices",
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],

@@ -20,12 +20,20 @@
   import EmptyState from "$lib/components/primitives/EmptyState.svelte";
   import { restoredDrawerSize } from "$lib/components/primitives/resizeKeys";
   import { Keyboard, PanelLeft, Plus, Search } from "@lucide/svelte";
-  import Breadcrumbs, { type Place } from "$lib/panes/Breadcrumbs.svelte";
+  import Breadcrumbs, { type Place, type Sections } from "$lib/panes/Breadcrumbs.svelte";
   import { HttpAgentApi } from "$lib/api/httpClient";
   import EvalSuitesDialog from "$lib/components/evals/EvalSuitesDialog.svelte";
   import RunsPane from "$lib/components/evals/RunsPane.svelte";
   import ScoresPane from "$lib/components/evals/ScoresPane.svelte";
+  import ExperimentsPane from "$lib/components/evals/ExperimentsPane.svelte";
+  import EvalsOverview, { type EvalsSection } from "$lib/components/evals/EvalsOverview.svelte";
+  import ExperimentResultsPane from "$lib/components/evals/ExperimentResultsPane.svelte";
+  import ExperimentDiagnosticsPane from "$lib/components/evals/ExperimentDiagnosticsPane.svelte";
+  import ExperimentCostPane from "$lib/components/evals/ExperimentCostPane.svelte";
+  import ExperimentOverviewPane from "$lib/components/evals/ExperimentOverviewPane.svelte";
+  import NewExperimentDialog from "$lib/components/evals/NewExperimentDialog.svelte";
   import { evals } from "$lib/state/evalRuns.svelte";
+  import { experiments } from "$lib/state/experiments.svelte";
   import { tick, untrack } from "svelte";
   import AgentChatPanel from "$lib/components/agent/AgentChatPanel.svelte";
   import ApprovalDecisionPanel, { verdictTone } from "$lib/components/agent/ApprovalDecisionPanel.svelte";
@@ -37,7 +45,7 @@
   } from "$lib/panes/PaneRail.svelte";
   import PaneMinimap from "$lib/panes/PaneMinimap.svelte";
   import PaneLinkNotice from "$lib/panes/PaneLinkNotice.svelte";
-  import { chatPaneTitle, PANE_KINDS, PANE_META, type PaneKind } from "$lib/panes/registry";
+  import { chatPaneTitle, EXPERIMENT_REPORTS, isExperimentReport, PANE_KINDS, PANE_META, type Desk, type ExperimentReport, type PaneKind } from "$lib/panes/registry";
   import type { AgentRegistryActions } from "$lib/state/agentRegistration";
   import { AgentRunController } from "$lib/state/agentRun.svelte";
   import { createPaneStack, dockFocusedPane, makePane, openDefaultDrawer, type Pane } from "$lib/state/paneStack.svelte";
@@ -121,6 +129,15 @@
     if (!homeStack.has(kind) && !homeDrawer.has(kind)) homeStack.openPane({ kind });
   }
 
+  /* Evals' landing: what its eval runs and experiments are for, and the way into each. */
+  const evalsHomeStack = createPaneStack({ initial: [[makePane({ kind: "evalsOverview" })]], fixed: true });
+  const evalsHomeDrawer = createPaneStack({ initial: [], single: true, fixed: true, peer: evalsHomeStack });
+  evalsHomeStack.enterSession("evals-home-desk");
+  evalsHomeDrawer.enterSession("evals-home-desk-drawer");
+  keepDesk(evalsHomeStack, ["evalsOverview"]);
+  keepDesk(evalsHomeDrawer, ["evalsOverview"]);
+  if (!evalsHomeStack.has("evalsOverview") && !evalsHomeDrawer.has("evalsOverview")) evalsHomeStack.openPane({ kind: "evalsOverview" });
+
   /* The evals desk: the run picked in the sidebar's list of eval runs, its results. Fixed and
      kept under its own key, like Home's. */
   const evalsStack = createPaneStack({ initial: [[makePane({ kind: "evalScores" })]], fixed: true });
@@ -130,6 +147,40 @@
   keepDesk(evalsStack, ["evalScores"]);
   keepDesk(evalsDrawer, ["evalScores"]);
   if (!evalsStack.has("evalScores") && !evalsDrawer.has("evalScores")) evalsStack.openPane({ kind: "evalScores" });
+
+  /* The experiments desk: the experiment picked in the sidebar's list, first, and one of its
+     reports beside it, taking the rest of the width. The experiment's own pane switches the
+     report; all three at once is more than anyone reads. Fixed and kept like evals'. */
+  const experimentsStack = createPaneStack({
+    initial: [[makePane({ kind: "experimentOverview" })], [makePane({ kind: "experimentResults" })]],
+    fixed: true
+  });
+  const experimentsDrawer = createPaneStack({ initial: [], single: true, fixed: true, peer: experimentsStack });
+  experimentsStack.enterSession("experiments-desk");
+  experimentsDrawer.enterSession("experiments-desk-drawer");
+  /* The report on the experiments desk, wherever on it the reader put it. */
+  const experimentReport = $derived<ExperimentReport | null>(
+    EXPERIMENT_REPORTS.find((kind) => experimentsStack.has(kind) || experimentsDrawer.has(kind)) ?? null
+  );
+  /* Show `report` beside the experiment in place of the one there; one already open stays where
+     it is and comes to the front. */
+  function showReport(report: ExperimentReport): void {
+    keepDesk(experimentsStack, ["experimentOverview", report]);
+    keepDesk(experimentsDrawer, ["experimentOverview", report]);
+    if (!experimentsStack.has("experimentOverview") && !experimentsDrawer.has("experimentOverview")) {
+      experimentsStack.groups = [[makePane({ kind: "experimentOverview" })], ...experimentsStack.groups];
+    }
+    experimentsStack.exitBleed();
+    experimentsDrawer.exitBleed();
+    if (experimentsDrawer.has(report)) experimentsDrawer.openPane({ kind: report });
+    else experimentsStack.openPane({ kind: report }, experimentsStack.has(report) ? null : "experimentOverview");
+  }
+  /* A desk saved before reports took turns can hold all three: it keeps its first. */
+  showReport(
+    EXPERIMENT_REPORTS.find((kind) => experimentsStack.has(kind)) ??
+      EXPERIMENT_REPORTS.find((kind) => experimentsDrawer.has(kind)) ??
+      "experimentResults"
+  );
 
   /* Both the smallest drawer worth drawing and the point below which it shuts, which
      is one constant on purpose: the drawer is either shut or tall enough for a trace,
@@ -162,10 +213,22 @@
     homeDrawer.persistActiveDesk();
   });
   $effect(() => {
+    void evalsHomeStack.groups;
+    void evalsHomeDrawer.groups;
+    evalsHomeStack.persistActiveDesk();
+    evalsHomeDrawer.persistActiveDesk();
+  });
+  $effect(() => {
     void evalsStack.groups;
     void evalsDrawer.groups;
     evalsStack.persistActiveDesk();
     evalsDrawer.persistActiveDesk();
+  });
+  $effect(() => {
+    void experimentsStack.groups;
+    void experimentsDrawer.groups;
+    experimentsStack.persistActiveDesk();
+    experimentsDrawer.persistActiveDesk();
   });
 
   let rail = $state<PaneRail | null>(null);
@@ -189,10 +252,40 @@
   /* A link to evals can name its open run. */
   const linkedRun = new URLSearchParams(window.location.search).get("r");
   if (linkedRun) evals.selected = linkedRun;
+  /* Evals opens on its landing, which offers its eval runs and its experiments, each with its own
+     desk. `?r` is the eval runs list and `?r=` names an open run; `?x` and `?x=` are the same for
+     experiments. A link with neither lands on the landing. */
+  const linkedExperiment = new URLSearchParams(window.location.search).get("x");
+  if (linkedExperiment) experiments.selected = linkedExperiment;
+  let evalsView = $state<"overview" | EvalsSection>(linkedExperiment !== null ? "experiments" : linkedRun !== null ? "runs" : "overview");
+  const atEvalsHome = $derived(atEvals && evalsView === "overview");
+  const atEvalRuns = $derived(atEvals && evalsView === "runs");
+  const atExperiments = $derived(atEvals && evalsView === "experiments");
+  /* The desk on screen with no session open, which says which panes it can open. */
+  const listingDesk = $derived<Desk>(atEvalsHome ? "evalsHome" : atExperiments ? "experiments" : atEvals ? "evals" : "home");
+  /* The trail names which of the two evals shows, and switches between them; on the landing it
+     offers both. */
+  const evalsSections = $derived<Sections<EvalsSection> | null>(
+    atEvals
+      ? {
+          current: evalsView === "overview" ? null : evalsView,
+          options: [
+            { id: "runs", label: "eval runs" },
+            { id: "experiments", label: "experiments" }
+          ],
+          tip: "Switch between eval runs and experiments",
+          onSection: (next) => (evalsView = next)
+        }
+      : null
+  );
+  /* The new experiment form, opened from the experiments desk's + and its empty state. */
+  let newExperimentOpen = $state(false);
 
-  /* Leaving agents leaves its open session running, as Home always has. */
+  /* Leaving agents leaves its open session running, as Home always has. Going to evals lands on
+     its landing, from wherever the reader was. */
   function goTo(next: Place): void {
     if (next !== "agents") run.closeSessionView();
+    if (next === "evals") evalsView = "overview";
     chosenPlace = next;
   }
 
@@ -288,8 +381,8 @@
   /* The rail and drawer on screen: the home desk's with no session open, the session's
      otherwise. One rail, one drawer and one transport row draw either, so the home desk
      gets every behavior a session's desk has, not a copy of it. */
-  const deskStack = $derived(home ? homeStack : atEvals ? evalsStack : listing ? vacantStack : stack);
-  const deskDrawer = $derived(home ? homeDrawer : atEvals ? evalsDrawer : listing ? vacantDrawer : drawer);
+  const deskStack = $derived(home ? homeStack : atEvalsHome ? evalsHomeStack : atExperiments ? experimentsStack : atEvals ? evalsStack : listing ? vacantStack : stack);
+  const deskDrawer = $derived(home ? homeDrawer : atEvalsHome ? evalsHomeDrawer : atExperiments ? experimentsDrawer : atEvals ? evalsDrawer : listing ? vacantDrawer : drawer);
 
   /* A session opened from anywhere is in agents, and closing it stays there. */
   $effect(() => {
@@ -299,8 +392,10 @@
     const url = new URL(window.location.href);
     if (home) url.searchParams.delete("v");
     else url.searchParams.set("v", place);
-    if (atEvals && evals.selected) url.searchParams.set("r", evals.selected);
+    if (atEvalRuns) url.searchParams.set("r", evals.selected ?? "");
     else url.searchParams.delete("r");
+    if (atExperiments) url.searchParams.set("x", experiments.selected ?? "");
+    else url.searchParams.delete("x");
     if (url.href !== window.location.href) history.replaceState(history.state, "", url);
   });
   const activeStack = $derived(drawerActive && deskDrawer.groups.length > 0 ? deskDrawer : deskStack);
@@ -572,10 +667,17 @@
         return { title: PANE_META.releases.kindLabel };
       case "capabilities":
         return { title: PANE_META.capabilities.kindLabel };
+      case "evalsOverview":
+        return { title: PANE_META.evalsOverview.kindLabel };
       case "evalScores":
         return evals.current
           ? { title: `${evals.suiteName(evals.current.suite)}, turn ${evals.current.turn}` }
           : { title: PANE_META.evalScores.kindLabel };
+      case "experimentResults":
+      case "experimentDiagnostics":
+      case "experimentCost":
+      case "experimentOverview":
+        return { title: experiments.current?.workflow_id ?? PANE_META[pane.kind].kindLabel };
       default: {
         const _exhaustive: never = pane.kind;
         throw new Error(`unhandled pane kind: ${_exhaustive}`);
@@ -660,7 +762,9 @@
   }
   /* The panes the desk on screen can open: the home desk's own, or a session's. */
   const paletteKinds = $derived(
-    home || atEvals ? (Object.keys(PANE_META) as PaneKind[]).filter((kind) => PANE_META[kind].desk === place) : PANE_KINDS
+    home || atEvals
+      ? (Object.keys(PANE_META) as PaneKind[]).filter((kind) => PANE_META[kind].desk === listingDesk)
+      : PANE_KINDS
   );
 
   function handleWindowKeydown(event: KeyboardEvent): void {
@@ -858,7 +962,8 @@
   }
 
   /* The left panel is a place's own list, sessions in agents and runs in evals; Home has none. */
-  const sidebarShown = $derived(sessionManagerHeld && !home);
+  /* Home and evals' landing list nothing to pick from, so neither has a sidebar. */
+  const sidebarShown = $derived(sessionManagerHeld && !home && !atEvalsHome);
   /* Each place's list keeps its own width. */
   const sidebarWidth = $derived(atEvals ? evalRunsWidth : sessionDrawerWidth);
   const sidebarDefaultWidth = $derived(atEvals ? EVAL_RUNS_DEFAULT_W : SESSION_DRAWER_DEFAULT_W);
@@ -1007,12 +1112,12 @@
       atHome={home}
     >
       {#snippet lead()}
-        {#if !home}
+        {#if !home && !atEvalsHome}
         <button
           type="button"
           class={["head-button session-drawer-trigger", sessionDrawerOpen && "on"]}
-          aria-label={atEvals ? "Eval runs" : "Sessions"}
-          data-tip={atEvals ? "Eval runs\nS" : "Sessions\nS"}
+          aria-label={atExperiments ? "Experiments" : atEvals ? "Eval runs" : "Sessions"}
+          data-tip={atExperiments ? "Experiments\nS" : atEvals ? "Eval runs\nS" : "Sessions\nS"}
           aria-pressed={sessionDrawerOpen}
           aria-expanded={sessionDrawerOpen}
           aria-controls="session-manager-drawer"
@@ -1025,7 +1130,12 @@
 
         {/if}
 
-        <Breadcrumbs {place} openId={atEvals ? (evals.current?.workflowId ?? null) : (run.session?.workflow_id ?? null)} onPlace={goTo} />
+        <Breadcrumbs
+          {place}
+          sections={evalsSections}
+          openId={atExperiments ? (experiments.current?.workflow_id ?? null) : atEvalRuns ? (evals.current?.workflowId ?? null) : atEvals ? null : (run.session?.workflow_id ?? null)}
+          onPlace={goTo}
+        />
 
         <!-- History, creation, and the current run have distinct roles in the nav. Agents only:
              evals start runs, and Home starts nothing of its own. -->
@@ -1053,7 +1163,19 @@
           bind:newSessionOpen
           preferredAgent={palettePreferred}
         />
-        {:else if atEvals}
+        {:else if atExperiments}
+          <button
+            type="button"
+            class="head-button experiment-new"
+            aria-label="New experiment"
+            data-tip="New experiment"
+            data-tip-below
+            aria-haspopup="dialog"
+            onclick={() => (newExperimentOpen = true)}
+          >
+            <Plus size={13} aria-hidden="true" />
+          </button>
+        {:else if atEvalRuns}
           <button
             type="button"
             class="head-button eval-run-new"
@@ -1107,7 +1229,7 @@
     <aside class="session-drawer" id="session-manager-drawer">
       <DockedDrawer
         edge="left"
-        label={atEvals ? "Eval runs" : "Session Manager"}
+        label={atExperiments ? "Experiments" : atEvals ? "Eval runs" : "Session Manager"}
         size={sidebarWidth}
         minSize={SESSION_DRAWER_MIN_W}
         maxSize={windowWidth * DRAWER_MAX_FRACTION}
@@ -1116,7 +1238,11 @@
       >
         <!-- The place's list, then the foot the sidebar keeps its links in. -->
         <div class="session-sidebar">
-          {#if atEvals}
+          {#if atExperiments}
+            <ExperimentsPane api={evalApi} />
+            <!-- An experiment starting or ending, said while the list is open. -->
+            <p class="visually-hidden" role="status">{experiments.announcement}</p>
+          {:else if atEvals}
             <RunsPane api={evalApi} />
             <!-- A run starting or ending, said while the list is open. -->
             <p class="visually-hidden" role="status">{evals.announcement}</p>
@@ -1311,6 +1437,13 @@
         <HomeView part="capabilities" {...homeProps} />
       {:else if pane.kind === "suiteBay"}
         <HomeView part="suites" {...homeProps} />
+      {:else if pane.kind === "evalsOverview"}
+        <EvalsOverview
+          api={evalApi}
+          onSection={(section) => (evalsView = section)}
+          onNewRun={() => (suitesDialog = { suite: null })}
+          onNewExperiment={() => (newExperimentOpen = true)}
+        />
       {:else if pane.kind === "evalScores"}
         <ScoresPane
           api={evalApi}
@@ -1320,6 +1453,21 @@
             void run.selectSession(sessionId);
           }}
         />
+      {:else if pane.kind === "experimentResults"}
+        <ExperimentResultsPane
+          api={evalApi}
+          onNewExperiment={() => (newExperimentOpen = true)}
+          onOpenSession={(sessionId) => {
+            chosenPlace = "agents";
+            void run.selectSession(sessionId);
+          }}
+        />
+      {:else if pane.kind === "experimentDiagnostics"}
+        <ExperimentDiagnosticsPane api={evalApi} onNewExperiment={() => (newExperimentOpen = true)} />
+      {:else if pane.kind === "experimentCost"}
+        <ExperimentCostPane api={evalApi} onNewExperiment={() => (newExperimentOpen = true)} />
+      {:else if pane.kind === "experimentOverview"}
+        <ExperimentOverviewPane api={evalApi} report={experimentReport} onReport={showReport} onNewExperiment={() => (newExperimentOpen = true)} />
       {/if}
     </div>
   {/snippet}
@@ -1448,13 +1596,28 @@
       loadOlder: () => run.loadOlderSessions(),
       ensure: () => run.ensureSessionsEnriched()
     }}
-    onStarted={() => goTo("evals")}
+    onStarted={() => {
+      goTo("evals");
+      evalsView = "runs";
+    }}
     onClose={() => (suitesDialog = null)}
   />
 {/if}
 
 {#if addingSuites}
   <RegisterAgentsDialog kind="eval_suites" actions={suiteRegistryActions} onClose={() => (addingSuites = false)} />
+{/if}
+
+{#if newExperimentOpen}
+  <NewExperimentDialog
+    agents={run.agents}
+    suites={evals.suites}
+    onStarted={() => {
+      goTo("evals");
+      evalsView = "experiments";
+    }}
+    onClose={() => (newExperimentOpen = false)}
+  />
 {/if}
 
 <SearchPalette
@@ -1465,11 +1628,14 @@
   closedWorkflowIds={run.closedWorkflowIds}
   paneKinds={paletteKinds}
   onSession={(workflowId) => run.selectSession(workflowId)}
+  onFindSession={(workflowId) => run.findSession(workflowId)}
   onAgent={(workflowType) => {
     palettePreferred = workflowType;
     newSessionOpen = true;
   }}
   onPane={(kind) => {
+    /* An experiment's report takes the place of the one open, as its own switch does. */
+    if (isExperimentReport(kind)) return showReport(kind);
     /* Out of full screen first, or the pane opens behind the one holding the screen. */
     deskStack.exitBleed();
     deskDrawer.exitBleed();

@@ -118,6 +118,8 @@ export interface AgentHandler {
   description: string;
   /** What a message does while a turn is running: queued, taken at once, or refused. */
   mid_turn?: "enqueue" | "accept" | "reject" | null;
+  /** Its input model's JSON Schema, self-contained (its own `$defs`). */
+  input?: JsonRecord | null;
 }
 
 export interface AgentRegistryResponse {
@@ -205,6 +207,21 @@ export interface EvalSuiteResult {
   checks: Record<string, CheckResult>;
   observations: Record<string, EvaluatorResult>;
   verdict: "pass" | "fail" | "incomplete" | "unscored";
+  /** The agent's model usage on the evaluated turn, subagents included, from the events the
+      suite captured; null when it couldn't be read. */
+  usage?: ModelTokens[] | null;
+}
+
+/** One model's calls and tokens on a turn, unpriced. `input_tokens` includes `cached_tokens`;
+    `output_tokens` is billed output, thinking included where the provider counts it apart. */
+export interface ModelTokens {
+  model: string | null;
+  calls: number;
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  thought_tokens: number;
+  unreported_calls: number;
 }
 
 /** What `POST /api/evals` takes: a suite by key, on one turn of a session's current run. */
@@ -247,6 +264,139 @@ export interface EvalRunDetail {
   run: EvalRunSummary;
   result: EvalSuiteResult | null;
   failure: EvalRunFailure | null;
+}
+
+/** One input to an agent handler: the message a trial's fresh agent starts with. */
+export interface ExperimentTask {
+  id: string;
+  handler: string;
+  payload: JsonRecord;
+}
+
+/** An agent's complete init data for one variant; none starts it as a session starts. */
+export interface AgentVariant {
+  id: string;
+  start_data?: JsonRecord | null;
+}
+
+/** What an experiment runs, as `AgentExperimentInput` serializes. Workflow types and queues,
+    not registry keys. */
+export interface AgentExperimentInput {
+  agent: string;
+  agent_task_queue: string;
+  eval_suite: string;
+  tasks: ExperimentTask[];
+  variants: AgentVariant[];
+  repetitions: number;
+  max_concurrency: number;
+  trial_timeout_seconds: number;
+}
+
+/** An exact Temporal workflow execution. */
+export interface WorkflowExecutionRef {
+  workflow_id: WorkflowId;
+  run_id: string;
+}
+
+/** The genai-prices entry a model's calls were priced by. */
+export interface ModelPriceRef {
+  provider: string;
+  model: string;
+  /** Its rates as genai-prices describes them, per million tokens. */
+  rates: string;
+}
+
+/** One model's calls in a trial, across the agent and its subagents. `input_tokens` includes
+    `cached_tokens`; `output_tokens` is billed output, thinking included where the provider counts
+    it apart. Calls that reported no usage are counted in `unreported_calls` only. */
+export interface ModelUsage {
+  model: string | null;
+  calls: number;
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  thought_tokens: number;
+  unreported_calls: number;
+  /** USD at the prices the experiment read when the trial ran; null when no call was priced. */
+  cost_usd: number | null;
+  price: ModelPriceRef | null;
+  price_error: string | null;
+}
+
+/** A trial's model usage, read from its event stream after the agent closed. */
+export interface TrialUsage {
+  models: ModelUsage[];
+  /** The price table it was priced with, e.g. "genai-prices 0.1.13"; null when none was. */
+  pricing: string | null;
+}
+
+/** One trial's outcome: agent and scoring failures recorded apart. */
+export interface ExperimentTrialResult {
+  task_id: string;
+  variant_id: string;
+  /** One-based. */
+  repetition: number;
+  agent_execution: WorkflowExecutionRef | null;
+  agent_turn: AgentTurn | null;
+  agent_error: string | null;
+  eval_execution: WorkflowExecutionRef | null;
+  eval_result: EvalSuiteResult | null;
+  eval_error: string | null;
+  usage?: TrialUsage | null;
+  usage_error?: string | null;
+}
+
+export interface AgentExperimentResult {
+  experiment_id: WorkflowId;
+  experiment_run_id: string;
+  /** In task, variant, then repetition order. */
+  trials: ExperimentTrialResult[];
+}
+
+/** What an experiment records about itself as it starts, so a list shows it without its input. */
+export interface ExperimentSummary {
+  agent: string;
+  eval_suite: string;
+  tasks: number;
+  variants: number;
+  repetitions: number;
+}
+
+/** One experiment, as `GET /api/experiments` lists it and `POST /api/experiments` returns it. */
+export interface ExperimentRun {
+  workflow_id: WorkflowId;
+  run_id: string;
+  created_at: UnixEpochSeconds;
+  closed_at: UnixEpochSeconds | null;
+  execution_status: string;
+  closed: boolean;
+  /** Null until the experiment's first workflow task records it. */
+  summary: ExperimentSummary | null;
+}
+
+export interface ExperimentRunsPage {
+  experiments: ExperimentRun[];
+  next_page_token: string | null;
+}
+
+/** One experiment with what it ran and its outcome; result and failure are null while it runs. */
+export interface ExperimentDetail {
+  experiment: ExperimentRun;
+  input: AgentExperimentInput | null;
+  result: AgentExperimentResult | null;
+  failure: EvalRunFailure | null;
+}
+
+/** What `POST /api/experiments` takes: an agent and a suite by registry key. */
+export interface StartExperimentRequest {
+  agent: string;
+  eval_suite: string;
+  tasks: ExperimentTask[];
+  variants: AgentVariant[];
+  repetitions: number;
+  max_concurrency: number;
+  trial_timeout_seconds: number;
+  experiment_id?: string | null;
 }
 
 export interface WorkflowExecutionState {

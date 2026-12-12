@@ -1,11 +1,11 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' or (python_full_version == '3.12.*' and sys_platform != 'emscripten')",
+    "(python_full_version < '3.13' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')",
 ]
 
 [[package]]
@@ -1117,8 +1117,8 @@ name = "httpcore2"
 version = "2.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "python_full_version != '3.12.*' or sys_platform != 'emscripten'" },
+    { name = "truststore", marker = "python_full_version != '3.12.*' or sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/be/ad/f4f0e57345f1870f3e8cb624e058d7eca6e5a27d33bcc3311d9b618734cd/httpcore2-2.12.0.tar.gz", hash = "sha256:9293522bba0aa7c4c8e9e3f040c16575bd8868e155a77fa30c7a9085a5eae648", size = 67548, upload-time = "2026-08-18T13:22:08.211Z" }
 wheels = [
@@ -3296,6 +3296,9 @@ claude-agent-sdk = [
 code-mode = [
     { name = "pydantic-monty" },
 ]
+experiments = [
+    { name = "genai-prices" },
+]
 genai = [
     { name = "google-auth" },
     { name = "google-genai" },
@@ -3336,6 +3339,7 @@ dev = [
     { name = "botocore" },
     { name = "claude-agent-sdk" },
     { name = "fastapi", extra = ["standard"] },
+    { name = "genai-prices" },
     { name = "google-auth" },
     { name = "google-genai" },
     { name = "httpx" },
@@ -3382,6 +3386,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'strands-agents'", specifier = ">=1.40.61,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.163,<0.2.169" },
     { name = "fastapi", extras = ["standard"], marker = "extra == 'ui'", specifier = ">=0.136.3" },
+    { name = "genai-prices", marker = "extra == 'experiments'", specifier = ">=0.1.13" },
     { name = "google-auth", marker = "extra == 'genai'", specifier = ">=2.53.0" },
     { name = "google-genai", marker = "extra == 'genai'", specifier = ">=2.0.0" },
     { name = "mcp", marker = "extra == 'claude-agent-sdk'", specifier = ">=2.1.1,<3" },
@@ -3406,13 +3411,14 @@ requires-dist = [
     { name = "temporalio-mcp", marker = "extra == 'strands-agents'", specifier = ">=0.2.0,<0.3" },
     { name = "temporalio-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.0.1,<0.1" },
 ]
-provides-extras = ["claude-agent-sdk", "genai", "s3", "openai-agents", "pydantic-ai", "strands-agents", "ui", "code-mode", "nexus-mcp", "typesafe"]
+provides-extras = ["claude-agent-sdk", "genai", "s3", "openai-agents", "pydantic-ai", "strands-agents", "ui", "experiments", "code-mode", "nexus-mcp", "typesafe"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "botocore", specifier = ">=1.40.61,<2" },
     { name = "claude-agent-sdk", specifier = ">=0.2.163,<0.2.169" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.136.3" },
+    { name = "genai-prices", specifier = ">=0.1.13" },
     { name = "google-auth", specifier = ">=2.53.0" },
     { name = "google-genai", specifier = ">=2.0.0" },
     { name = "httpx", specifier = ">=0.27" },

@@ -7,17 +7,25 @@ from itertools import product
 
 import pytest
 from pydantic import BaseModel, ValidationError
-from temporalio import workflow
+from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
 from temporalio.contrib.workflow_streams import WorkflowStream
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
 with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import AgentWorkflowRunner, agent
-    from temporal_agent_kit.agent_protocol import AgentConfig, ToolApprovalPolicy
+    from temporal_agent_kit.agent_protocol import (
+        AgentConfig,
+        ModelInteractionEnded,
+        ModelInteractionStarted,
+        TokenUsage,
+        ToolApprovalPolicy,
+    )
     from temporal_agent_kit.evals import (
+        EXPERIMENT_MEMO,
         AgentExperiment,
         AgentExperimentInput,
         AgentVariant,
@@ -25,9 +33,17 @@ with workflow.unsafe.imports_passed_through():
         CheckOutcome,
         EvaluatorInput,
         EvaluatorResult,
+        ExperimentSummary,
         ExperimentTask,
+        TrialUsage,
     )
+    from temporal_agent_kit import plugin as plugin_module
+    from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
+
+
+MODEL = "gpt-4o-mini"
+CALL_USAGE = TokenUsage(input_tokens=1_000, cached_tokens=200, output_tokens=500)
 
 
 class Settings(BaseModel):
@@ -62,6 +78,11 @@ class ExperimentTestAgent:
     @agent.accepts
     async def reply(self, request: Request) -> Reply:
         """Return the input with the suffix from start data."""
+        call_id = f"call-{workflow.info().workflow_id}"
+        self._runner.publish(ModelInteractionStarted(model_interaction_id=call_id, model=MODEL))
+        self._runner.publish(
+            ModelInteractionEnded(model_interaction_id=call_id, model=MODEL, usage=CALL_USAGE)
+        )
         if request.wait:
             await workflow.sleep(60)
         if request.text == self._settings.reject:
@@ -170,6 +191,12 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         assert row.eval_result.source == row.agent_turn
         assert row.agent_error is None
         assert row.eval_error is None
+        assert row.usage_error is None
+        (usage,) = row.usage.models
+        assert (usage.model, usage.calls, usage.unreported_calls) == (MODEL, 1, 0)
+        assert (usage.input_tokens, usage.cached_tokens, usage.output_tokens) == (1_000, 200, 500)
+        assert usage.cost_usd == pytest.approx(0.000435)
+        assert row.usage.pricing.startswith("genai-prices ")
         reply_check = row.eval_result.checks["count_replies"]
         if (row.task_id, row.variant_id) == ("beta", "variant"):
             assert reply_check.result.value == 0
@@ -191,6 +218,61 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     await Replayer(
         workflows=[AgentExperiment], data_converter=client.data_converter
     ).replay_workflow(history)
+
+
+async def test_experiment_memo_summarizes_its_agent_suite_and_matrix(experiment_env):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(variants=[AgentVariant(id="a"), AgentVariant(id="b")], repetitions=3),
+        id="memo",
+        task_queue="experiments",
+    )
+    await handle.result()
+
+    summary = await (await handle.describe()).memo_value(
+        EXPERIMENT_MEMO, type_hint=ExperimentSummary
+    )
+    assert summary == ExperimentSummary(
+        agent="ExperimentTestAgent",
+        eval_suite="ExperimentTestEvals",
+        tasks=1,
+        variants=2,
+        repetitions=3,
+    )
+
+
+@activity.defn(name=PRICE_USAGE_ACTIVITY)
+async def _unpriceable_usage(models: list[ModelTokens]) -> TrialUsage:
+    raise ApplicationError("prices unavailable", type="PricingUnavailable", non_retryable=True)
+
+
+async def test_pricing_failure_is_recorded_without_failing_the_trial_or_its_scores(
+    experiment_env, monkeypatch
+):
+    client = experiment_env
+    monkeypatch.setattr(plugin_module, "price_usage", _unpriceable_usage)
+    async with Worker(
+        client,
+        task_queue="experiments-without-usage",
+        workflows=[AgentExperiment, ExperimentTestEvals],
+    ):
+        (trial,) = (
+            await client.execute_workflow(
+                AgentExperiment.run,
+                _input(),
+                id="usage-failure",
+                task_queue="experiments-without-usage",
+            )
+        ).trials
+
+    assert trial.usage is None
+    assert trial.usage_error == "PricingUnavailable: prices unavailable"
+    assert trial.agent_error is None
+    assert trial.eval_error is None
+    assert trial.eval_result.verdict == "pass"
+    (totals,) = trial.eval_result.usage
+    assert (totals.model, totals.calls, totals.input_tokens) == (MODEL, 1, 1_000)
 
 
 async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
@@ -224,6 +306,8 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
         assert result.eval_execution is None
         assert result.eval_result is None
         assert result.eval_error is None
+        assert result.usage is None
+        assert result.usage_error is None
 
 
 async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):

@@ -14,6 +14,7 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit/ai_sdks/openai_agents",  # keep
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:trajectory_activities",
+        "//python/temporal_agent_kit/evals:trial_usage",
         "//python/temporal_agent_kit/utils:large_payload",
         "//python/tests:conftest",
         "@pypi//pytest",
@@ -73,6 +74,7 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:trial_usage",
         "//python/tests:conftest",
         "@pypi//pydantic",
         "@pypi//pytest",

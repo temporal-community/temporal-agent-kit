@@ -76,7 +76,9 @@ print(result.observations["count_model_calls"].value)
 
 A suite can evaluate turns from several agent types. The Kit captures retained events
 once per suite run and returns an `EvalSuiteResult`. The `checks` and `observations`
-mappings are keyed by evaluator name.
+mappings are keyed by evaluator name. Its `usage` lists the evaluated turn's token totals by
+model, its subagents included, read from the same capture; see
+[Token usage and cost](#token-usage-and-cost).
 When External Storage is configured, the Temporal SDK applies its size threshold and
 driver selection to the trajectory and scores. Payloads below the threshold stay inline
 in Workflow history. For offloaded payloads, history contains a native claim check and
@@ -321,8 +323,9 @@ one task with one variant. After the agent closes, the suite evaluates the trial
 turn, including completed turns whose handler reported an error.
 
 Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
-[Set up the eval suite](#run-an-eval-suite), then register `AgentExperiment` on the task queue
-that runs the suite.
+[Set up the eval suite](#run-an-eval-suite). `AgentKitPlugin` registers `AgentExperiment` on
+every worker that registers an eval suite, so experiments run on the suite's task queue.
+Registering it yourself as well is allowed.
 
 ### Experiment inputs
 
@@ -353,6 +356,75 @@ The workflow returns `AgentExperimentResult` with three fields.
 - `trials` contains the outcome of each trial. Each outcome identifies the task and variant by
   `task_id` and `variant_id` and includes the available workflow and turn references,
   evaluation results, and workflow errors.
+- Each trial whose suite completed also has `usage`, a `TrialUsage` with the agent's model
+  usage and cost, or `usage_error` when the usage could not be priced or the suite reported none.
+  A usage error does not fail the trial or its evaluation. See
+  [Token usage and cost](#token-usage-and-cost).
+
+The experiment records its agent, eval suite, and matrix size in its memo under
+`EXPERIMENT_MEMO` as it starts, so a visibility listing shows them without reading its history.
+
+### Token usage and cost
+
+Every suite run totals the model calls in the turn it captured, its subagents' included, and
+returns them as `EvalSuiteResult.usage`, so a standalone eval run reports the agent's token usage
+too. For each model it counts calls, input tokens (including cached tokens), cached tokens,
+output tokens, and thought tokens. A model's name comes from its `ModelInteractionEnded` event,
+or else from the matching `ModelInteractionStarted` event.
+
+An experiment does not capture the trial again: once the suite returns, it prices the suite's
+`usage` with the `agentkit.eval.price_usage` Activity and records the result as the trial's
+`usage`. Install the `experiments` extra on the suite's workers to price that usage:
+
+```bash
+pip install 'temporal-agent-kit[experiments]'
+```
+
+The extra installs [genai-prices](https://github.com/pydantic/genai-prices). Each model's totals
+are priced with the prices genai-prices ships at run time, and `pricing` names the version used.
+Pricing a total rather than each request approximates prices that tier by request size.
+A model named `provider/model` is looked up under that provider. A model genai-prices does not
+know keeps its token counts, with `cost_usd` set to `null` and the reason in `price_error`.
+Without the extra, every model is counted but unpriced.
+
+Providers report reasoning differently: Gemini reports thought tokens apart from output, while
+OpenAI and Pydantic AI include reasoning in output. A call's thought tokens are added to its
+billed output only when it reports both `thought_tokens` and `total_tokens`, and the total is at
+least input plus output plus thought tokens. Otherwise output is used as reported.
+
+A call whose usage is missing or lacks input or output counts is counted in `unreported_calls`
+and left out of the token sums, so it is not priced. The model calls an evaluator makes, such as
+an LLM judge's, are not recorded yet.
+
+### Run an experiment from the console
+
+Register the agent and the eval suite with the Agent Kit server. In the console, go to evals
+and pick **experiments**, from its landing page or its breadcrumb, to see every `AgentExperiment` on a registered
+suite's task queue, newest first, including those your own code starts. **New experiment** builds
+the tasks from the agent's handler schemas and the agent variants from its init data schema.
+
+An experiment opens as its own pane with one report beside it, Experiment results to start.
+
+The **Experiment** pane names the experiment and shows what it ran, as it was started and while it
+still runs: its run settings, the init data keys whose values differ between agent variants, each
+agent variant's init data, and each task's handler and payload. Its **Reports** switch which report
+is shown beside it. Each report is split into numbered sections, and the reports share k, what
+counts as a pass, and whether eval errors are left out of the counts or counted as fails:
+
+- **Experiment results** gives each agent variant's pass@k (at least one of k trials passes) and
+  pass^k (all k pass), how both move as k grows, and every task under every agent variant down to
+  its trials, each linked to its session. Agent errors always count as fails.
+- **Evaluator diagnostics** recounts one agent variant's suite verdict with each check's failures
+  counted as passes, to rank which check to fix first, with 90% bootstrap intervals. It also
+  shows which checks fail together, and each check's eval errors, skips, pass rate, spread across
+  agent variants, and share of values near its limit.
+- **Cost and performance** prices the agent's usage per trial, plots pass^k against cost per
+  trial with the agent variants no other beats on both, and lists each model with the price it
+  was read at.
+
+The console reads `GET /api/experiments` and starts experiments with `POST /api/experiments`, by
+the agent's and suite's registry keys, on the suite's task queue. See
+[the API reference](../api/README.md#run-experiments).
 
 ## Choose the events to inspect
 

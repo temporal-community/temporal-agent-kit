@@ -1,5 +1,5 @@
-// ABOUTME: Asserts the top bar's trail: Temporal Agent Kit, then the place, then the open session's
-// or eval run's ID. On Home both places are offered; in a place the segment switches to the other.
+// ABOUTME: Asserts the top bar's trail: Temporal Agent Kit, then the place, then its section, then the
+// open thing's ID. On Home both places are offered; in a place each menu segment switches siblings.
 
 import assert from "node:assert/strict";
 import { render } from "svelte/server";
@@ -28,5 +28,35 @@ describe("the breadcrumbs", () => {
     const body = html({ place: "agents" });
     assert.match(body, /class="crumb crumb-place[^"]*"[^>]*aria-current="page"/);
     assert.doesNotMatch(body, /crumb-id/);
+  });
+
+  const sections = {
+    current: "experiments",
+    options: [
+      { id: "runs", label: "eval runs" },
+      { id: "experiments", label: "experiments" }
+    ],
+    tip: "Switch between eval runs and experiments",
+    onSection() {}
+  };
+
+  it("names the place's section after it, with a menu of its sections, before the open ID", () => {
+    const body = html({ place: "evals", sections, openId: "experiment-1" });
+    assert.match(body, />evals<svg[\s\S]*?class="crumb crumb-place crumb-section[^"]*"[^>]*aria-haspopup="menu"[^>]*>experiments<svg[\s\S]*?crumb-id/);
+    assert.match(body, /role="menuitemradio" aria-checked="false"[^>]*>eval runs<\/button>[\s\S]*?role="menuitemradio" aria-checked="true"[^>]*>experiments<\/button>/);
+    assert.doesNotMatch(body, /class="crumb crumb-place"[^>]*aria-current="page"/, "the place is not where the reader is");
+  });
+
+  it("marks the section as current when nothing is open in it", () => {
+    const body = html({ place: "evals", sections });
+    assert.match(body, /class="crumb crumb-place crumb-section[^"]*"[^>]*aria-current="page"/);
+    assert.doesNotMatch(body, /crumb-id/);
+  });
+
+  it("offers every section as a link on the place's landing, which is where the reader is", () => {
+    const body = html({ place: "evals", sections: { ...sections, current: null } });
+    assert.match(body, /class="crumb crumb-place[^"]*"[^>]*aria-current="page"[^>]*>evals<svg/);
+    assert.match(body, /class="crumb crumb-section[^"]*">eval runs<\/button>[\s\S]*?·[\s\S]*?class="crumb crumb-section[^"]*">experiments<\/button>/);
+    assert.doesNotMatch(body, /s1-sections/, "no section menu on the landing");
   });
 });

@@ -14,6 +14,9 @@ import type {
   EvalRunSummary,
   EvalRunsPage,
   EvalSuitesResponse,
+  ExperimentDetail,
+  ExperimentRun,
+  ExperimentRunsPage,
   FileChunk,
   FileViewRequest,
   OKFConcept,
@@ -23,6 +26,7 @@ import type {
   Session,
   SessionsPage,
   StartEvalRunRequest,
+  StartExperimentRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -433,6 +437,19 @@ export class MockAgentApi implements AgentApi {
   }
 
   async getEvalRun(_workflowId: WorkflowId, _runId?: string): Promise<EvalRunDetail | null> {
+    return null;
+  }
+
+  /* No experiments: the fixture registers no eval suite to run one on. */
+  async startExperiment(_request: StartExperimentRequest): Promise<ExperimentRun> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async listExperiments(_options?: { pageToken?: string }): Promise<ExperimentRunsPage> {
+    return { experiments: [], next_page_token: null };
+  }
+
+  async getExperiment(_workflowId: WorkflowId, _runId?: string): Promise<ExperimentDetail | null> {
     return null;
   }
 }

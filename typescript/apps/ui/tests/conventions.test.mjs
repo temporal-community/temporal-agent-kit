@@ -42,6 +42,7 @@ const HREF_ALLOWED = [
   { file: "lib/components/agent/TranscriptPanel.svelte", expr: "link.url", why: "comes from citationLinks, which runs safeHref" },
   { file: "lib/components/chat/SessionControls.svelte", expr: "temporalHref", why: "temporalWorkflowUrl: an http(s) base plus an encoded workflow id" },
   { file: "lib/components/evals/ScoresPane.svelte", expr: "sessionHref(run.session.workflowId)", why: "this console's own ?v=agents&s= query with an encoded workflow id" },
+  { file: "lib/components/evals/ExperimentResultsPane.svelte", expr: "sessionHref(session)", why: "this console's own ?v=agents&s= query with a trial agent's encoded workflow id" },
   { file: "lib/components/chat/HomeView.svelte", expr: "RELEASES", why: "a fixed releases URL" },
   { file: "lib/components/chat/HomeView.svelte", expr: "sdk.quickstart", why: "a fixed quickstart URL the view builds from its own DOCS constant" },
   { file: "lib/components/chat/HomeView.svelte", expr: "item.packageUrl", why: "a fixed package registry URL from the view's own SDKS list" },
@@ -49,6 +50,7 @@ const HREF_ALLOWED = [
   { file: "lib/components/chat/HomeView.svelte", expr: "link.href", why: "a fixed resource URL from the view's own RESOURCES list" },
   { file: "lib/components/chat/SessionsFooter.svelte", expr: "RELEASES", why: "the fixed releases URL HomeView exports" },
   { file: "lib/components/chat/SessionsFooter.svelte", expr: "ISSUES", why: "a fixed new-issue URL built from HomeView's REPO" },
+  { file: "lib/components/evals/EvalsOverview.svelte", expr: "GUIDE", why: "the fixed evals guide URL built from HomeView's REPO" },
   { file: "lib/components/chat/SessionsFooter.svelte", expr: "link.href", why: "a fixed resource URL from HomeView's RESOURCES list" },
   { file: "lib/components/primitives/Chip.svelte", expr: "href", why: "forwards its prop; every caller's href is scanned here" },
   { file: "lib/components/chat/MarkdownMessage.svelte", expr: "href", why: "citation markup from citationLinks" },
@@ -129,6 +131,7 @@ const HOVER_LAYOUT_PROPERTY = /\b(transform|(?:min-|max-)?height|padding(?:-[\w-
 const DURATION_ALLOWED = [
   { file: "lib/components/chat/SessionControls.svelte", literal: "800ms", why: "the refresh button's spinner cycle" },
   { file: "lib/components/evals/RunsPane.svelte", literal: "800ms", why: "the refresh button's spinner cycle, as the sessions list's" },
+  { file: "lib/components/evals/ExperimentsPane.svelte", literal: "800ms", why: "the refresh button's spinner cycle, as the eval runs list's" },
   { file: "DevTools.svelte", literal: "800ms", why: "the dev tools mark's turn while Vite applies a change" },
   { file: "DevTools.svelte", literal: "1600ms", why: "the dev tools mark's two-beat pulse on hover" },
   { file: "lib/components/primitives/StateGlyph.svelte", literal: "1s", why: "the running glyph's spinner cycle" },

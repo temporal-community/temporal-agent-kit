@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.converter import ExternalStorage
 from temporalio.envconfig import ClientConfig
@@ -42,6 +43,14 @@ from temporal_agent_kit.web.evals import (
     get_eval_run,
     list_eval_runs,
     start_eval_run,
+)
+from temporal_agent_kit.web.experiments import (
+    AgentRetired,
+    ExperimentIdTaken,
+    ExperimentStart,
+    get_experiment,
+    list_experiments,
+    start_experiment,
 )
 from temporal_agent_kit.web.file_view import (
     FileViewError,
@@ -122,6 +131,15 @@ class StartEvalRunRequestBody(BaseModel):
     suite: str
     session_id: str
     turn_number: int = Field(ge=1)
+
+
+class StartExperimentRequestBody(ExperimentStart):
+    """An agent and an eval suite by registry key, and the matrix to run the agent on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str
+    eval_suite: str
 
 
 class CreateSessionRequestBody(BaseModel):
@@ -427,7 +445,7 @@ def create_agent_kit_app(
             content=run.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
         )
 
-    @app.get("/api/evals/{workflow_id}")
+    @app.get("/api/evals/{workflow_id:path}")
     async def get_eval_run_route(workflow_id: str, run_id: str | None = None):
         """One run with its result once it completes, or why it failed: ``run_id``'s, or the
         workflow ID's latest run."""
@@ -436,6 +454,56 @@ def create_agent_kit_app(
         )
         if detail is None:
             raise HTTPException(status_code=404, detail=f"No eval run {workflow_id!r}.")
+        return JSONResponse(
+            content=detail.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/api/experiments")
+    async def list_experiments_route(
+        page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+        page_token: str | None = None,
+    ):
+        """One page of the experiments on the registered suites' task queues, newest first,
+        whoever started them. Pass ``next_page_token`` back as ``page_token`` for the next; it
+        is ``null`` on the last page."""
+        page = await list_experiments(
+            app.state.temporal,
+            await current_registry(),
+            page_size=page_size,
+            page_token=page_token,
+        )
+        return JSONResponse(
+            content=page.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/experiments")
+    async def start_experiment_route(req: StartExperimentRequestBody):
+        """Start an experiment of a registered agent, scored by a registered suite, on the
+        suite's task queue."""
+        registry = await current_registry()
+        agent = registry.by_key(req.agent)
+        if agent is None:
+            raise UnknownAgent(req.agent)
+        suite = registry.eval_suite(req.eval_suite)
+        if suite is None:
+            raise UnknownEvalSuite(req.eval_suite)
+        try:
+            run = await start_experiment(app.state.temporal, agent, suite, req)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors(include_url=False)) from exc
+        return JSONResponse(
+            content=run.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/api/experiments/{workflow_id:path}")
+    async def get_experiment_route(workflow_id: str, run_id: str | None = None):
+        """One experiment with its input, and its result once it completes or why it failed:
+        ``run_id``'s, or the workflow ID's latest run."""
+        detail = await get_experiment(
+            app.state.temporal, await current_registry(), workflow_id, run_id
+        )
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"No experiment {workflow_id!r}.")
         return JSONResponse(
             content=detail.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
         )
@@ -458,7 +526,7 @@ def create_agent_kit_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/api/sessions/{session_id}")
+    @app.get("/api/sessions/{session_id:path}")
     async def get_session_route(session_id: str):
         """One session by id, for a session that is not on a page the caller has loaded."""
         session = await get_session(app.state.temporal, await current_registry(), session_id)
@@ -495,19 +563,19 @@ def create_agent_kit_app(
         )
         return _session_content(session, app.state.temporal_workflows_url)
 
-    @app.get("/api/workflow-status/{workflow_id}")
+    @app.get("/api/workflow-status/{workflow_id:path}")
     async def workflow_status(workflow_id: str):
         content = await _workflow_execution_state(app.state.temporal, workflow_id)
         return JSONResponse(content=content, headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/status/{session_id}")
+    @app.get("/api/status/{session_id:path}")
     async def get_status(session_id: str):
         client = AgentClient(temporal=app.state.temporal, workflow_id=session_id)
         status = await client.get_status()
         content = TypeAdapter(AgentStatus).dump_python(status, mode="json")
         return JSONResponse(content=content, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/sessions/{session_id}/close")
+    @app.post("/api/sessions/{session_id:path}/close")
     async def close_session(session_id: str):
         """Gracefully stop the agent workflow via the harness ``close`` signal: it winds down its
         turn loop and auto-denies any pending approvals/callbacks. Lets a client implement abort
@@ -516,7 +584,7 @@ def create_agent_kit_app(
         await handle.signal("close")
         return JSONResponse(content={"ok": True}, headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/agent-interface/{session_id}")
+    @app.get("/api/agent-interface/{session_id:path}")
     async def agent_interface(session_id: str):
         client = AgentClient(temporal=app.state.temporal, workflow_id=session_id)
         functions = await client.get_agent_interface()
@@ -662,6 +730,18 @@ def create_agent_kit_app(
             status_code=409, content={"error": "eval_suite_retired", "message": str(exc)}
         )
 
+    @app.exception_handler(AgentRetired)
+    async def agent_retired_handler(request, exc):
+        return JSONResponse(
+            status_code=409, content={"error": "agent_retired", "message": str(exc)}
+        )
+
+    @app.exception_handler(ExperimentIdTaken)
+    async def experiment_id_taken_handler(request, exc):
+        return JSONResponse(
+            status_code=409, content={"error": "experiment_id_taken", "message": str(exc)}
+        )
+
     @app.exception_handler(InvalidRegistration)
     async def invalid_registration_handler(request, exc):
         return JSONResponse(
@@ -743,6 +823,8 @@ def _agent_content(agent: AgentDescriptor) -> dict[str, object]:
     # {"required": bool, "schema": {...}}, or null when the agent takes no init data (or was
     # registered without a schema document).
     content["init_data"] = agent.start.init_data if agent.start is not None else None
+    # ``handlers`` comes through asdict: [{"name", "description", "mid_turn", "input"}, ...] in
+    # name order, or null without a schema document.
     return content
 
 

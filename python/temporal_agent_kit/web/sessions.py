@@ -2,7 +2,9 @@
 
 A session is a top-level workflow of an agent in the server's registry, on that agent's task
 queue. The server starts it directly and lists sessions with one visibility query, so nothing in
-the harness holds a list of sessions and no count of them is bounded by one workflow's state.
+the harness holds a list of sessions and no count of them is bounded by one workflow's state. A
+child agent workflow, a subagent or an experiment's trial agent, is never listed, but opens by its
+ID, as an eval run or an experiment's results link to it.
 """
 
 from __future__ import annotations
@@ -139,7 +141,8 @@ async def list_sessions(
 async def get_session(
     temporal: Client, registry: AgentRegistry, session_id: str
 ) -> Session | None:
-    """The session ``session_id`` names, or ``None`` when no session of ``registry`` has it."""
+    """The session ``session_id`` names, or ``None`` when no agent of ``registry`` runs under it.
+    A child agent workflow is one too: it is never listed, but it opens by its ID."""
     try:
         execution = await temporal.get_workflow_handle(session_id).describe()
     except RPCError as exc:
@@ -147,11 +150,7 @@ async def get_session(
             return None
         raise
     descriptor = registry.by_workflow_type(execution.workflow_type)
-    if (
-        descriptor is None
-        or execution.task_queue != descriptor.task_queue
-        or execution.parent_id is not None
-    ):
+    if descriptor is None or execution.task_queue != descriptor.task_queue:
         return None
     return await _session(execution, descriptor)
 

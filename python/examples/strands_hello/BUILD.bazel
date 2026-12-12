@@ -42,7 +42,7 @@ of tool a harness Strands agent takes: get_weather (inline), get_local_time (act
 (callback: it asks you and waits), and a scratch sandbox's sandbox_shell / sandbox_file_editor
 (each call waits for your approval). Shows the harness streaming path for the Strands
 integration end to end — model call → observer in the Strands model activity → live turn stream.""",
-    key = "strands-hello",
+    key = "10-strands-hello",
     label = "Strands Hello",
     task_queue = "strands-hello",
     deps = [":workflow"],

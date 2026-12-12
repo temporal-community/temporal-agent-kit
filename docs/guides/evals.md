@@ -343,6 +343,11 @@ Registering it yourself as well is allowed.
   positive.
 - `trial_timeout_seconds` gives each trial a shared time budget for running the agent and its
   eval suite. It defaults to 300 seconds and must be at least one second.
+- `stream_model_deltas` decides whether trial agents stream `reply_delta`, `thought_summary` and
+  `text_annotation` events. It defaults to `False`: nobody watches a trial live, and each batch of
+  deltas would add a Signal to the agent's History. Evaluators still get the reply from
+  `message_handler_end`, which `reply_text` reads. Set it to `True` for an evaluator that reads
+  `ReplyDelta` events.
 
 Invalid input fails the workflow with `ValidationError`. If you configure a workflow retry
 policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying invalid input.

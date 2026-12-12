@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/pydantic_ai_hello:agents_update`.
 
 [[agents]]
-key = "pydantic-ai-hello"
+key = "05-pydantic-ai-hello"
 workflow_type = "PydanticAIHelloAgent"
 task_queue = "pydantic-ai-hello"
 label = "Pydantic AI Hello"

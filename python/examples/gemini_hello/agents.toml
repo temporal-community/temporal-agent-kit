@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/gemini_hello:agents_update`.
 
 [[agents]]
-key = "gemini-hello"
+key = "02-gemini-hello"
 workflow_type = "GeminiHelloAgent"
 task_queue = "gemini-hello"
 label = "Gemini Hello"

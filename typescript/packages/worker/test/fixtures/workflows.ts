@@ -38,6 +38,7 @@ import {
   type AutoApprovalDecision,
   type AutoModeEvaluator,
 } from "@temporalio/agent-kit";
+import type { TurnStreamContext } from "@temporalio/agent-kit/agent-protocol";
 
 const TextInput = z.object({ text: z.string() });
 const lastReplyQuery = defineQuery<string | null>("last_reply");
@@ -692,6 +693,33 @@ export const VfsProbeAgent = defineAgent({
     };
   },
 });
+
+// -- model delta streaming ---------------------------------------------------------------------
+
+/** Runs the fixture `stream_model_call` activity, which publishes model deltas, and replies with its text. */
+function deltaProbeAgent<N extends string>(name: N, streamModelDeltasDefault?: boolean) {
+  return defineAgent({
+    name,
+    approvalPolicyDefault: ToolApprovalPolicy.dangerouslySkipAll(),
+    ...(streamModelDeltasDefault === undefined ? {} : { streamModelDeltasDefault }),
+    handlers: {
+      ask: handler({
+        description: "Run one streaming model call and reply with its text.",
+        input: TextMessage,
+        output: TextReply,
+      }),
+    },
+    create: ({ runner }) => {
+      const { stream_model_call } = proxyActivities<{
+        stream_model_call(context: TurnStreamContext): Promise<string>;
+      }>({ startToCloseTimeout: "30 seconds" });
+      return { ask: async () => ({ text: await stream_model_call(runner.currentStreamContext!) }) };
+    },
+  });
+}
+
+export const DeltaProbeAgent = deltaProbeAgent("DeltaProbeAgent");
+export const QuietDeltaProbeAgent = deltaProbeAgent("QuietDeltaProbeAgent", false);
 
 // -- subagents ----------------------------------------------------------------------------------
 

@@ -290,6 +290,8 @@ export interface AgentExperimentInput {
   repetitions: number;
   max_concurrency: number;
   trial_timeout_seconds: number;
+  /** Whether trial agents stream model text deltas; off unless an evaluator reads them. */
+  stream_model_deltas?: boolean;
 }
 
 /** An exact Temporal workflow execution. */

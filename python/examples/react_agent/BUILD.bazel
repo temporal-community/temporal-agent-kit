@@ -75,7 +75,7 @@ pulls Formula 1 data over an MCP server — chaining tools as needed and replyin
 the harness OpenAI streaming path with a multi-tool agentic loop end to end — model call →
 streaming activity → live turn stream (reply_delta / tool_requested / tool_start / tool_end /
 model_interaction_*).""",
-    key = "react-agent",
+    key = "06-react-agent",
     label = "ReAct Agent",
     task_queue = "react-agent",
     deps = [":workflow"],

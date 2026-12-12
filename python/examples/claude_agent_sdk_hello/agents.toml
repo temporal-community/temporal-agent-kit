@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/claude_agent_sdk_hello:agents_update`.
 
 [[agents]]
-key = "claude-agent-sdk-hello"
+key = "08-claude-agent-sdk-hello"
 workflow_type = "ClaudeAgentSDKHello"
 task_queue = "claude-agent-sdk-hello"
 label = "Claude Agent SDK Hello"

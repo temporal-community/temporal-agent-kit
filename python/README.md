@@ -474,6 +474,43 @@ session under the same workflow id. It starts fresh, without the closed session'
 > subagent, Agent Kit turns the subagent's idle timeout off, overriding any default the
 > subagent's own agent sets.
 
+### Turning off model text streaming
+
+While a model call runs, its activity streams `reply_delta`, `thought_summary` and
+`text_annotation` events to the workflow, so a UI can show the reply as the model writes it.
+Each batch of deltas reaches the workflow as a Signal, which adds events to its History. In a
+long session these deltas may even be most of the History, so a session that runs long enough 
+might reach Temporal's History limits.
+
+To let a session run more turns, turn the deltas off by default for the agent:
+
+```python
+self._runner = AgentWorkflowRunner(
+    config,
+    stream=WorkflowStream(),
+    approval_policy_default=ToolApprovalPolicy.allow_inherently_safe(),
+    stream_model_deltas_default=False,
+)
+```
+
+In TypeScript, it's: 
+```typescript
+defineAgent({ streamModelDeltasDefault: false, ... })
+```
+
+Model activities then drop these three event types before publishing, on every AI SDK
+integration. Every other event is unchanged: `model_interaction_started` and
+`model_interaction_ended`, the tool events, `tool_progress_delta`, and `turn_end`. Clients get
+the reply from `message_handler_end.output` when the handler returns, so a UI shows the whole
+reply at once instead of word by word. It loses thought summaries, citations, and any text the
+model writes between tool calls. A client that builds the reply only from `reply_delta` events
+shows nothing, so it must render the handler's output.
+
+A caller can override the agent's default when it starts a session, with
+`AgentConfig(stream_model_deltas=...)`. Set it to `False` for a session nobody watches live,
+such as a background job, or to `True` to stream for an agent whose default is off. Agent
+experiments start their trials with it off (see [Experiment inputs](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/evals.md#experiment-inputs)).
+
 ### Starting an agent on a Schedule
 
 A client starts a session and sends its first message in one call. A Temporal Schedule can

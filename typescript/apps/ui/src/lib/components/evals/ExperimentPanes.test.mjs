@@ -153,6 +153,7 @@ describe("experiment panes", () => {
     assert.match(body, /6 trials[\s\S]*?1 task × 2 agent variants × 3 repetitions/);
     assert.match(body, /4 trials[\s\S]*?at a time/);
     assert.match(body, /5 min/);
+    assert.match(body, /Model text deltas[\s\S]*?Not streamed/, "off unless the experiment asks");
     assert.match(body, /What differs[\s\S]*?baseline[\s\S]*?terse[\s\S]*?model[\s\S]*?not set[\s\S]*?gpt-5-mini/);
     assert.match(body, /No init data: the agent starts with its defaults/);
     assert.match(body, /refund-request[\s\S]*?sent to[\s\S]*?ask[\s\S]*?Where is my refund\?/);

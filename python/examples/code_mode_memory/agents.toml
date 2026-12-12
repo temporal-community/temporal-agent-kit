@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/code_mode_memory:agents_update`.
 
 [[agents]]
-key = "code-mode-memory"
+key = "09-code-mode-memory"
 workflow_type = "CodeModeMemoryAgent"
 task_queue = "code-mode-memory"
 label = "Code Mode Memory"

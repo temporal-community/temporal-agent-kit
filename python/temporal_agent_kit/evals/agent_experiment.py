@@ -63,6 +63,12 @@ class AgentExperimentInput(BaseModel):
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1)
     trial_timeout_seconds: int = Field(default=300, ge=1)
+    stream_model_deltas: bool = Field(
+        default=False,
+        description="Whether trial agents stream model text deltas. Off by default: nobody "
+        "watches a trial live, and the built-in evaluator helpers read the reply from "
+        "message_handler_end. Turn it on for an evaluator that reads ReplyDelta events.",
+    )
 
     @model_validator(mode="after")
     def validate_matrix(self) -> Self:
@@ -177,6 +183,7 @@ async def _run_trial(
             args: list[Any] = [
                 AgentConfig(
                     close_after_idle=timedelta(milliseconds=100),
+                    stream_model_deltas=request.stream_model_deltas,
                     initial_message=AgentMessage(
                         type=task.handler, payload=task.payload
                     ),

@@ -381,6 +381,23 @@ agent_kit_pytest_test(
 )
 
 agent_kit_pytest_test(
+    name = "test_stream_model_deltas",
+    srcs = ["test_stream_model_deltas.py"],
+    imports = [".."],
+    deps = [
+        ":conftest",
+        "//python/temporal_agent_kit:__init__",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:stream_context",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//pydantic",
+        "@pypi//pytest",
+        "@pypi//pytest_asyncio",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_pytest_test(
     name = "test_steering",
     srcs = ["test_steering.py"],
     imports = [".."],

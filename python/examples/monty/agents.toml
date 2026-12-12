@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/monty:agents_update`.
 
 [[agents]]
-key = "monty-chat"
+key = "03-monty-chat"
 workflow_type = "MontyChatAgent"
 task_queue = "monty-dynamic-agent"
 label = "Monty (Conversational)"
@@ -14,7 +14,7 @@ it via a tool to orchestrate durable flight/hotel search + booking activities,
 replying with the results."""
 
 [[agents]]
-key = "monty-chat-subagent"
+key = "04-monty-chat-subagent"
 workflow_type = "MontyChatSubagentAgent"
 task_queue = "monty-dynamic-agent"
 label = "Monty (Conversational, Subagent)"

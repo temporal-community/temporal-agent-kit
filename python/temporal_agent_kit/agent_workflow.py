@@ -92,6 +92,7 @@ from temporal_agent_kit.agent_protocol import (
     MessageHandlerStart,
     MidTurn,
     PendingApproval,
+    ReplyDelta,
     SteeringClaimed,
     SteeringDropped,
     SteeringEnqueued,
@@ -117,7 +118,9 @@ from temporal_agent_kit.agent_protocol import (
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
+    TextAnnotationDelta,
     TextReply,
+    ThoughtSummaryDelta,
     TurnEnded,
     TurnStarted,
     AgentMessageReply,
@@ -129,6 +132,10 @@ from temporal_agent_kit.agent_protocol import (
 # it without a circular import back through this module.
 from temporal_agent_kit.stream_context import TurnStreamContext
 from temporal_agent_kit.steering import ClaimedSteering, SteeringMessage
+
+# The model text deltas an agent drops when ``stream_model_deltas`` resolves to ``False``. ``ToolProgressDelta`` is
+# a tool event, not model output, so it streams either way.
+_MODEL_DELTA_EVENTS = (ReplyDelta, ThoughtSummaryDelta, TextAnnotationDelta)
 
 # ParamSpec/return-type vars for the tool decorators. They let each be typed as an
 # identity over the wrapped callable (``Callable[P, Awaitable[R]] -> Callable[P,
@@ -1334,7 +1341,12 @@ class TurnEventPublisher:
         activity boundary: the workflow side resolved the ambient one when it built the
         context, so an activity streaming a model call attributes its deltas to the right
         message without ever knowing there is such a thing.
+
+        Model text deltas are dropped here, before they reach the stream client, when the agent
+        turned them off (``TurnStreamContext.stream_model_deltas``).
         """
+        if not self._context.stream_model_deltas and isinstance(event, _MODEL_DELTA_EVENTS):
+            return
         self._events.publish(
             AgentEvent(
                 event=event,
@@ -1982,6 +1994,7 @@ class AgentWorkflowRunner:
         auto_approval_criteria_default: AutoApprovalCriteria | None = None,
         auto_mode_evaluator: AutoModeEvaluator | None = None,
         close_after_idle_default: timedelta | None = None,
+        stream_model_deltas_default: bool = True,
     ) -> None:
         """Construct the runner inside the agent's ``@agent.init``::
 
@@ -2012,6 +2025,15 @@ class AgentWorkflowRunner:
         when the turn loop starts and again whenever the agent goes idle; only an admitted
         message stops it. ``None`` or ``timedelta(0)`` never closes on idle. A caller's
         ``AgentConfig.close_after_idle`` overrides it, so a caller can also switch it off.
+
+        ``stream_model_deltas_default=False`` stops model activities from publishing
+        ``reply_delta``, ``thought_summary`` and ``text_annotation`` events. Each batch of deltas is a Signal, so in
+        a long session they can be most of the workflow History; without them a session runs many
+        more turns before it reaches History limits. Clients still get the reply from
+        ``message_handler_end.output`` when the handler returns, and every other event is
+        unchanged, but there is no live typing, no thought summaries, no citations, and no model
+        text written between tool calls. A caller's ``AgentConfig.stream_model_deltas`` overrides
+        it either way.
 
         The accepted messages are NOT configured here — they are
         discovered from the agent's ``@agent.accepts`` handler methods, which also declare
@@ -2071,6 +2093,11 @@ class AgentWorkflowRunner:
         _assert_async_auto_mode_evaluator(auto_mode_evaluator)
         _assert_auto_mode_has_an_evaluator(approval_policy, auto_mode_evaluator)
         self._auto_mode_evaluator = auto_mode_evaluator
+        self._stream_model_deltas: bool = (
+            config.stream_model_deltas
+            if config.stream_model_deltas is not None
+            else stream_model_deltas_default
+        )
         self._status = _WorkflowStatus(
             agent_id=self._agent_id,
             approval_policy=approval_policy,
@@ -3049,7 +3076,12 @@ class AgentWorkflowRunner:
         ctx = self._status.current_stream_context
         if ctx is None:
             return None
-        return ctx.model_copy(update={"message_id": _CURRENT_MESSAGE_ID.get()})
+        return ctx.model_copy(
+            update={
+                "message_id": _CURRENT_MESSAGE_ID.get(),
+                "stream_model_deltas": self._stream_model_deltas,
+            }
+        )
 
     def _handle_close(self) -> None:
         self._close(CloseReason.REQUESTED)

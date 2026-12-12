@@ -171,6 +171,7 @@ manifest:
     temporalio.exceptions: temporalio
     temporalio.mcp: temporalio_mcp
     temporalio.nexus: temporalio
+    temporalio.nexusmcp: temporalio_nexus_mcp
     temporalio.plugin: temporalio
     temporalio.runtime: temporalio
     temporalio.service: temporalio

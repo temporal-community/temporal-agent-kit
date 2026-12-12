@@ -26,7 +26,6 @@ py_library(
     imports = ["../../.."],
     visibility = ["//:__subpackages__"],
     deps = [
-        "//bazel/excluded:temporal_nexus_mcp",
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
@@ -40,6 +39,7 @@ py_library(
         "@pypi//opentelemetry_api",
         "@pypi//pydantic",
         "@pypi//temporalio",
+        "@pypi//temporalio_nexus_mcp",
         "@pypi//typing_extensions",
     ],
 )

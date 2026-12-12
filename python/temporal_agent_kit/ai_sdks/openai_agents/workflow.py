@@ -35,7 +35,6 @@ from temporalio.workflow import (
 if typing.TYPE_CHECKING:
     from agents.mcp import MCPServer
 
-    from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusGateway
     from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 
 
@@ -393,80 +392,44 @@ def nexus_native_mcp_server(
     inherently_safe: bool = False,
     **kwargs: Any,
 ) -> "MCPServer":
-    """OpenAI Agents MCP adapter for one native Nexus tool service.
+    """OpenAI Agents MCP adapter for the MCP tools of one Nexus service.
 
     Pass the result directly to ``Agent(mcp_servers=[...])``.
 
-    The service identified by `name` and `endpoint` must be a native Nexus tool
-    service that is reachable with the provided `name` and `endpoint`.
+    The service must list its tools with a ``list_tools`` operation. A service marked
+    with ``temporalio.nexusmcp`` and an upstream proxied by
+    ``temporalio.nexusmcp.outbound.MCPProxyPlugin`` both do.
 
-    Requires the `nexus-mcp` package.
+    Requires the `nexus-mcp` extra.
 
     Args:
-        name: The service's real Nexus service name.
+        name: The Nexus service name.
         endpoint: The Nexus endpoint name that reaches it.
         runner: See stateless_mcp_server.
         inherently_safe: See stateless_mcp_server.
-        **kwargs: Forwarded to agents.mcp.MCPServer.__init__.
+        **kwargs: Forwarded to NexusMCPServer, then to agents.mcp.MCPServer.__init__.
+            Pass ``nexus_operation_config`` to set the Nexus operation options.
 
     Example:
         # Use the "demo-nexus" service at the "nexus-hello-demo-endpoint" endpoint.
         Agent(mcp_servers=[
-            nexus_native_mcp_server("demo-nexus", "nexus-hello-demo-endpoint"),
+            nexus_native_mcp_server(
+                "demo-nexus", "nexus-hello-demo-endpoint", runner=self._runner
+            ),
         ])
     """
     with temporal_workflow.unsafe.imports_passed_through():
-        from nexus_mcp.integrations.openai_agents import WorkflowNexusMCPServer
-
         from temporal_agent_kit.ai_sdks.openai_agents._kit import (
             as_kit_mcp_server,
             mark_durable_mcp_server,
         )
+        from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusMCPServer
 
-    # Marked here, not in nexus_mcp. nexus_mcp is released separately and holds no
-    # harness imports.
     return as_kit_mcp_server(
-        mark_durable_mcp_server(
-            WorkflowNexusMCPServer.for_service(name, endpoint, **kwargs)
-        ),
+        mark_durable_mcp_server(NexusMCPServer(name, endpoint, **kwargs)),
         runner,
         inherently_safe=inherently_safe,
     )
-
-
-def nexus_tools_gateway(
-    agent_id: str | None = None,
-    *,
-    gateway_name: str = "RegistryService",
-    gateway_endpoint: str = "mcp-registry-endpoint",
-) -> "NexusGateway":
-    """A handle on the Durable Tools Gateway's 3rd-party servers registered for one
-    agent_id. This gateway will proxy calls between the agent and the registered servers.
-
-    Not an MCPServer itself. Call .mcp_servers(*aliases) to get one, scoped to whichever
-    registered aliases you pick -- see example usage.
-
-    Requires the `nexus-mcp` package and a Durable Tools Gateway worker running at
-    gateway_endpoint.
-
-    Args:
-        agent_id: The agent identity to look up. If omitted, inferred from the
-                  workflow_type of the current workflow in the agents.toml file.
-        gateway_name: The gateway's Nexus service name.
-        gateway_endpoint: The Nexus endpoint name that reaches the gateway.
-
-    Example:
-        nexus_gateway = nexus_tools_gateway()
-        Agent(mcp_servers=[
-            nexus_gateway.mcp_servers("foo-mcp", "bar-mcp"),
-        ])
-    """
-    # Passed through: see stateless_mcp_server.
-    with temporal_workflow.unsafe.imports_passed_through():
-        from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusGateway
-
-    resolved_agent_id = agent_id or temporal_workflow.info().workflow_type
-    return NexusGateway(resolved_agent_id, gateway_name=gateway_name, gateway_endpoint=gateway_endpoint)
 
 
 class ToolSerializationError(TemporalError):

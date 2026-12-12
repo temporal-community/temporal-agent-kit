@@ -1,11 +1,10 @@
 """Demo 3rd-party MCP server for the Nexus-hello example.
 
-Stands in for a real external MCP server. Registered with the Durable Tools Gateway's
-ToolRegistryWorkflow (seeded on gateway startup — see nexus_mcp/durable_tools_gateway/worker.py)
-and reached at call time through mcp_proxy_activity.
+Stands in for a real external MCP server. mcp_proxy.py exposes it as the Nexus service
+"demo".
 
 Run with (from the repo root):
-    uv run --extra nexus-mcp python -m examples.nexus_hello.tool_server
+    uv run --extra nexus-mcp python -m examples.nexus_hello.upstream_third_party_mcp_server
 """
 
 from __future__ import annotations

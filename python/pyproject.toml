@@ -102,7 +102,7 @@ ui = [
 # (temporal_agent_kit.evals.trial_usage). Needed by the eval suite workers that run
 # AgentExperiment; without it trials still record token counts, unpriced.
 experiments = [
-    "genai-prices>=0.1.13",
+    "genai-prices>=0.3.0",
 ]
 # Code Mode: the pydantic-monty sandbox that Code Mode runs model-authored scripts in
 # (temporal_agent_kit.code_mode). Needed by every worker that runs a Code Mode agent:
@@ -189,7 +189,7 @@ dev = [
     # Nexus-brokered MCP server tests. No version marker: temporal-nexus-mcp runs on every
     # Python this project supports, so `uv run pytest` collects the same suite on all of them.
     "temporal-nexus-mcp",
-    "genai-prices>=0.1.13",  # trial usage pricing (mirrors the `experiments` extra)
+    "genai-prices>=0.3.0",  # trial usage pricing (mirrors the `experiments` extra)
     { include-group = "examples" },
 ]
 

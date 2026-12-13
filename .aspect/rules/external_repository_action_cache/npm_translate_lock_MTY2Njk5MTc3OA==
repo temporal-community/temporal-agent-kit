@@ -3,15 +3,15 @@
 # This file should be checked into version control along with the pnpm-lock.yaml file.
 typescript/apps/chat-server/package.json=-1691838127
 typescript/apps/ui/package.json=613602730
-typescript/examples/monty/package.json=2101876219
-typescript/examples/openai_hello/package.json=2023258883
-typescript/examples/strands_hello/package.json=1758732322
+typescript/examples/monty/package.json=714129213
+typescript/examples/openai_hello/package.json=-504210687
+typescript/examples/strands_hello/package.json=-1368193760
 typescript/package.json=-1403332850
-typescript/packages/client/package.json=-1911724676
-typescript/packages/codegen/package.json=-1250767638
-typescript/packages/core/package.json=606375163
-typescript/packages/react/package.json=-642304008
-typescript/packages/svelte/package.json=-1087065573
-typescript/packages/worker/package.json=-111853937
-typescript/pnpm-lock.yaml=-1881847606
+typescript/packages/client/package.json=-1856729061
+typescript/packages/codegen/package.json=1590965129
+typescript/packages/core/package.json=-442111269
+typescript/packages/react/package.json=145843096
+typescript/packages/svelte/package.json=-1931032965
+typescript/packages/worker/package.json=215567600
+typescript/pnpm-lock.yaml=-1657779677
 typescript/pnpm-workspace.yaml=-1916117215

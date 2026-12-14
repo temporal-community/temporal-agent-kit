@@ -1,4 +1,4 @@
-import { Context, ApplicationFailure, CancelledFailure } from "@temporalio/activity";
+import { Context, ApplicationFailure } from "@temporalio/activity";
 import { WorkflowStreamClient } from "@temporalio/workflow-streams/client";
 import type { Duration } from "@temporalio/common";
 import type { AgentToolContext, KitTool } from "@temporalio/agent-kit";
@@ -7,7 +7,6 @@ import {
   TURN_EVENTS_TOPIC,
   type AgentEvent,
   type AgentStreamItem,
-  type JsonValue,
   type TurnStreamContext,
   validate,
 } from "@temporalio/agent-kit/agent-protocol";
@@ -87,11 +86,11 @@ export interface ToolActivity {
 
 /**
  * The activity body of an `activityTool` tool, for `AgentKitPlugin({ tools })`. Publishes
- * tool_start and then tool_end or tool_error from the activity itself, on
- * every attempt, so tool_start marks when an attempt actually began executing on a worker. A
- * cancelled attempt (its timeout included) publishes neither: it ends at the cancellation, as
- * Python's does. The body's third argument carries the call's `tool_id` (key idempotent side
- * effects on it) and `publish` (e.g. for `tool_progress_delta`).
+ * tool_start and then tool_end from the activity itself, on every attempt, so tool_start marks
+ * when an attempt actually began executing on a worker. The workflow publishes the call's
+ * tool_error or tool_cancelled once, as Python's does. The body's third argument carries the
+ * call's `tool_id` (key idempotent side effects on it) and `publish` (e.g. for
+ * `tool_progress_delta`).
  */
 export function toolActivity<
   T extends KitTool<never, unknown> & { readonly __activity?: unknown },
@@ -131,30 +130,18 @@ export function toolActivity<
         publish: (event) => pub.publish(event),
       };
       const activity = Context.current();
-      let result: ActivityToolTypes<T>["output"];
-      let toolOutput: JsonValue;
-      try {
-        result = await heartbeating(() =>
-          Promise.race([
-            impl(
-              parsed.value as ActivityToolTypes<T>["input"],
-              (injected ?? {}) as ActivityToolTypes<T>["injected"],
-              toolCtx,
-            ),
-            activity.cancelled,
-          ]),
-        );
-        toolOutput = toolOutputJson(tool.name, result);
-      } catch (e) {
-        if (!(e instanceof CancelledFailure) && !activity.cancellationSignal.aborted)
-          pub.publish({
-            type: "tool_error",
-            tool_id: ctx.tool_id,
-            tool_name: tool.name,
-            message: e instanceof Error ? e.message : String(e),
-          });
-        throw e;
-      }
+      const result = await heartbeating(() =>
+        Promise.race([
+          impl(
+            parsed.value as ActivityToolTypes<T>["input"],
+            (injected ?? {}) as ActivityToolTypes<T>["injected"],
+            toolCtx,
+          ),
+          activity.cancelled,
+        ]),
+      );
+      const toolOutput = toolOutputJson(tool.name, result);
+
       pub.publish({
         type: "tool_end",
         tool_id: ctx.tool_id,

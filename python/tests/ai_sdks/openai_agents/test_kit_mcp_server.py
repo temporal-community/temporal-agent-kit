@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 
 import pytest
@@ -20,6 +21,7 @@ from mcp import types
 from temporal_agent_kit.ai_sdks.openai_agents import _kit as h
 from temporal_agent_kit.agent_protocol import (
     AgentEventType,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
@@ -57,7 +59,7 @@ class _FakeRunner:
 class _FakeMCPServer(MCPServer):  # type: ignore[misc]
     """An MCP server that records its calls and returns a canned result."""
 
-    def __init__(self, result: types.CallToolResult | Exception, **kwargs: Any) -> None:
+    def __init__(self, result: types.CallToolResult | BaseException, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._result = result
         self.calls: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
@@ -88,7 +90,7 @@ class _FakeMCPServer(MCPServer):  # type: ignore[misc]
         meta: dict[str, Any] | None = None,
     ) -> types.CallToolResult:
         self.calls.append((tool_name, arguments, meta))
-        if isinstance(self._result, Exception):
+        if isinstance(self._result, BaseException):
             raise self._result
         return self._result
 
@@ -261,6 +263,19 @@ async def test_raising_server_publishes_tool_error_and_reraises(
     assert isinstance(start, ToolStartEvent)
     assert isinstance(error, ToolErrorEvent)
     assert error.message == "transport down"
+
+
+async def test_cancelled_call_publishes_tool_cancelled_and_reraises(
+    gate_calls: list[dict[str, Any]], runner: _FakeRunner
+) -> None:
+    server = _govern(_FakeMCPServer(asyncio.CancelledError()), runner)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _call_through(server, runner)
+
+    start, cancelled = runner.published
+    assert isinstance(start, ToolStartEvent)
+    assert cancelled == ToolCancelled(tool_id=CALL_ID, tool_name="get_forecast")
 
 
 async def test_denied_call_never_runs_and_returns_an_error_result(

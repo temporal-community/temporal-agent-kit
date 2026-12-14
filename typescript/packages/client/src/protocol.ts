@@ -119,17 +119,23 @@ export interface AgentEvent {
     | AgentClosed
     | ModelInteractionStarted
     | ModelInteractionEnded
+    | ModelInteractionCancellationRequested
+    | ModelInteractionCancelled
     | ToolRequested
     | ToolApprovalRequested
     | AutoApprovalEvaluationStarted
     | AutoApprovalEvaluationEnded
-    | AutoApprovalEvaluationSuperseded
     | AutoApprovalEvaluationError
+    | AutoApprovalEvaluationCancellationRequested
+    | AutoApprovalEvaluationCancelled
     | ToolApprovalResolved
+    | ToolApprovalRequestCancelled
     | ToolStartEvent
     | ToolEndEvent
     | ToolProgressDelta
     | ToolErrorEvent
+    | ToolCancellationRequested
+    | ToolCancelled
     | CallbackRequested
     | CallbackResolved
     | SubagentStarted
@@ -190,6 +196,58 @@ export interface AgentStateSnapshot {
   value: {
     [k: string]: unknown | undefined;
   };
+}
+/**
+ * A request to cancel an automatic approval evaluation, with its reason.
+ */
+export interface AutoApprovalEvaluationCancellationRequested {
+  type: "auto_approval_evaluation_cancellation_requested";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+  /**
+   * Correlates this evaluation's started event with its ended/error event. `tool_id` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.
+   */
+  evaluation_id: string;
+  /**
+   * What is doing the judging — `jev_evaluator` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its `__auto_mode_evaluator__` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.
+   */
+  evaluator: string;
+  /**
+   * Someone else settled the gate first.
+   */
+  reason: "superseded";
+}
+/**
+ * An automatic approval evaluator was cancelled, closing its bracket.
+ */
+export interface AutoApprovalEvaluationCancelled {
+  type: "auto_approval_evaluation_cancelled";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+  /**
+   * Correlates this evaluation's started event with its ended/error event. `tool_id` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.
+   */
+  evaluation_id: string;
+  /**
+   * What is doing the judging — `jev_evaluator` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its `__auto_mode_evaluator__` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.
+   */
+  evaluator: string;
+  /**
+   * What the evaluator had concluded before it was cancelled, in the narrow race where its answer arrived in the same workflow activation as the decision that beat it. Never acted on. Normally None: a cancelled evaluator rarely reaches a verdict.
+   */
+  verdict: AutoApprovalVerdict | null;
 }
 /**
  * An automatic approval evaluator returned a verdict, closing its bracket.
@@ -278,32 +336,6 @@ export interface AutoApprovalEvaluationStarted {
    * What is doing the judging — `jev_evaluator` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its `__auto_mode_evaluator__` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.
    */
   evaluator: string;
-}
-/**
- * An automatic approval evaluator was cancelled because its gate was settled first.
- */
-export interface AutoApprovalEvaluationSuperseded {
-  type: "auto_approval_evaluation_superseded";
-  /**
-   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
-   */
-  tool_id: string;
-  /**
-   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
-   */
-  tool_name: string;
-  /**
-   * Correlates this evaluation's started event with its ended/error event. `tool_id` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.
-   */
-  evaluation_id: string;
-  /**
-   * What is doing the judging — `jev_evaluator` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its `__auto_mode_evaluator__` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.
-   */
-  evaluator: string;
-  /**
-   * What the evaluator had concluded before it was cut off, in the narrow race where its answer arrived in the same workflow activation as the decision that beat it. Normally None: a cancelled evaluator never reaches a verdict.
-   */
-  verdict: AutoApprovalVerdict | null;
 }
 /**
  * A callback tool call is awaiting a result from an external client.
@@ -428,9 +460,31 @@ export interface MessageHandlerStart {
   type: "message_handler_start";
 }
 /**
+ * A request to cancel a model interaction, with its reason.
+ */
+export interface ModelInteractionCancellationRequested {
+  type: "model_interaction_cancellation_requested";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+  /**
+   * The agent went down, and its retry may not make the same call.
+   */
+  reason: "failover";
+}
+/**
+ * A model interaction was cancelled, closing a MODEL_INTERACTION_STARTED.
+ */
+export interface ModelInteractionCancelled {
+  type: "model_interaction_cancelled";
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+}
+/**
  * One streaming model call has ended, closing a MODEL_INTERACTION_STARTED.
- *
- * Published exactly once for each `ModelInteractionStarted`.
  */
 export interface ModelInteractionEnded {
   type: "model_interaction_ended";
@@ -734,6 +788,20 @@ export interface TokenUsage {
   total_tokens: number | null;
 }
 /**
+ * A pending tool approval was cancelled before anyone resolved it.
+ */
+export interface ToolApprovalRequestCancelled {
+  type: "tool_approval_request_cancelled";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+}
+/**
  * A gated tool call is awaiting a human approval decision.
  *
  * Sits between `ToolRequested` and `ToolStartEvent`, sharing their
@@ -781,6 +849,38 @@ export interface ToolApprovalResolved {
    * Whether THIS decision asked to be remembered — i.e. an 'approve, and stop asking me about this tool' decision that allow-lists the tool on the live ToolApprovalPolicy. False for a one-off decision and for a call swept up by a policy change (e.g. the cascade that auto-approves other pending calls of a now-allow-listed tool, whose reason is the auto-approval note).
    */
   remember: boolean;
+}
+/**
+ * A request to cancel a tool call, running or awaiting approval, with its reason.
+ */
+export interface ToolCancellationRequested {
+  type: "tool_cancellation_requested";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
+  /**
+   * The agent went down, and its retry may not make the same call.
+   */
+  reason: "failover";
+}
+/**
+ * A tool invocation was cancelled before it finished.
+ */
+export interface ToolCancelled {
+  type: "tool_cancelled";
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+  /**
+   * The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.
+   */
+  tool_name: string;
 }
 /**
  * A tool invocation has completed.
@@ -934,17 +1034,23 @@ export type AgentStreamItem =
   | AgentClosed
   | ModelInteractionStarted
   | ModelInteractionEnded
+  | ModelInteractionCancellationRequested
+  | ModelInteractionCancelled
   | ToolRequested
   | ToolApprovalRequested
   | AutoApprovalEvaluationStarted
   | AutoApprovalEvaluationEnded
-  | AutoApprovalEvaluationSuperseded
   | AutoApprovalEvaluationError
+  | AutoApprovalEvaluationCancellationRequested
+  | AutoApprovalEvaluationCancelled
   | ToolApprovalResolved
+  | ToolApprovalRequestCancelled
   | ToolStartEvent
   | ToolEndEvent
   | ToolProgressDelta
   | ToolErrorEvent
+  | ToolCancellationRequested
+  | ToolCancelled
   | CallbackRequested
   | CallbackResolved
   | SubagentStarted

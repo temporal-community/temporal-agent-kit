@@ -80,6 +80,21 @@ const act = handler({
   output: TextReply,
 });
 
+async function cancelWhileRunning(
+  runner: AgentWorkflowRunner,
+  request: Parameters<AgentWorkflowRunner["publish"]>[0] | null,
+  fn: () => Promise<string>,
+): Promise<string> {
+  const scope = new CancellationScope();
+  const running = scope.run(fn);
+  await sleep(1000);
+
+  if (request) runner.publish(request);
+
+  scope.cancel();
+  return running.catch((e: unknown) => `caught:${(e as Error).name}`);
+}
+
 function approvalProbe(runner: AgentWorkflowRunner) {
   let lastReply: string | null = null;
   setHandler(lastReplyQuery, () => lastReply);
@@ -105,6 +120,19 @@ function approvalProbe(runner: AgentWorkflowRunner) {
         lastReply = await call("g1", gatedActivityTool, text.slice("arg:".length));
       else if (text === "workflow-tool")
         lastReply = await runner.runTool("wf-1", gatedWorkflowTool, { text: "Z" }).catch(denied);
+      else if (text === "cancel" || text === "cancel-without-request")
+        lastReply = await cancelWhileRunning(
+          runner,
+          text === "cancel"
+            ? {
+                type: "tool_cancellation_requested",
+                tool_id: "g1",
+                tool_name: "gated_activity_tool",
+                reason: "failover",
+              }
+            : null,
+          () => call("g1", gatedActivityTool, "S"),
+        );
       else lastReply = await call("g1", gatedActivityTool, "S");
       return { text: lastReply };
     },
@@ -1160,4 +1188,66 @@ export const CancellationProbeAgent = defineAgent({
       return { text: "done" };
     },
   }),
+});
+
+// -- cancelling a running tool --------------------------------------------------------------------
+
+export const untilCancelledTool = activityTool({
+  name: "until_cancelled_tool",
+  description: "An activity tool that runs until it is cancelled.",
+  inputSchema: TextInput,
+  outputSchema: z.string(),
+  inherentlySafe: true,
+  activityOptions: { startToCloseTimeout: "1 minute", heartbeatTimeout: "1 second" },
+});
+
+const waitForever = tool({
+  name: "wait_forever",
+  description: "A workflow tool that runs until it is cancelled.",
+  inputSchema: TextInput,
+  outputSchema: z.string(),
+  inherentlySafe: true,
+  execute: async () => {
+    await condition(() => false);
+    return "never";
+  },
+});
+
+/** Cancels a tool call while it runs: nested tools, or an activity tool. */
+export const ToolCancelProbeAgent = defineAgent({
+  name: "ToolCancelProbeAgent",
+  approvalPolicyDefault: ToolApprovalPolicy.allowInherentlySafe(),
+  handlers: { act },
+  create: ({ runner }) => {
+    const runInnerTool = tool({
+      name: "run_inner_tool",
+      description: "A workflow tool that runs another tool, like Code Mode's run_code.",
+      inputSchema: TextInput,
+      outputSchema: z.string(),
+      inherentlySafe: true,
+      execute: ({ text }) => runner.runTool("inner", waitForever, { text }),
+    });
+
+    return {
+      async act({ text }) {
+        const [toolId, tool] = text.startsWith("nested")
+          ? ["outer", runInnerTool]
+          : ["call", untilCancelledTool];
+        const request = text.endsWith("-without-request")
+          ? null
+          : {
+              type: "tool_cancellation_requested" as const,
+              tool_id: toolId,
+              tool_name: tool.name,
+              reason: "failover" as const,
+            };
+
+        return {
+          text: await cancelWhileRunning(runner, request, () =>
+            runner.runTool(toolId, tool, { text: "ping" }),
+          ),
+        };
+      },
+    };
+  },
 });

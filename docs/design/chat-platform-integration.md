@@ -274,5 +274,5 @@ picked up later — the package has shipped 41 minor releases in nine months:
   `nexus_agent_adapter/handler.py`.
 - **Do not cite `ui/docs/api.md` as the event contract.** It is stale — it documents `reply` and
   `error` event types that no longer exist in `AgentEventType`, and omits `callback_requested`,
-  `callback_resolved`, `auto_approval_evaluation_superseded`, `state_snapshot` and `state_patch`.
+  `callback_resolved`, `state_snapshot` and `state_patch`.
   `events.py` is the source of truth.

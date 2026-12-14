@@ -28,6 +28,7 @@ py_library(
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//claude_agent_sdk",
+        "@pypi//temporalio",
         "@pypi//temporalio_claude_agent_sdk",
     ],
 )
@@ -55,6 +56,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//claude_agent_sdk",
         "@pypi//mcp",
         "@pypi//mcp_types",

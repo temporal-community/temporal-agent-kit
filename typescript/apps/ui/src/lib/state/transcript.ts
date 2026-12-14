@@ -358,7 +358,6 @@ export function transcriptBuilder(): TranscriptFold {
         frame.event === "tool_approval_resolved" ||
         frame.event === "auto_approval_evaluation_started" ||
         frame.event === "auto_approval_evaluation_ended" ||
-        frame.event === "auto_approval_evaluation_superseded" ||
         frame.event === "auto_approval_evaluation_error" ||
         frame.event === "tool_start" ||
         frame.event === "tool_progress_delta" ||
@@ -396,11 +395,6 @@ export function transcriptBuilder(): TranscriptFold {
              this is the row's only explanation of why it is now sitting with a human. */
           item.status = "awaiting";
           item.message = frame.data.reason ?? `${frame.data.evaluator}: ${frame.data.verdict}`;
-        } else if (frame.event === "auto_approval_evaluation_superseded") {
-          /* The evaluator was canceled because the gate was settled first. Nothing to say
-             on the tool row — the resolution that beat it is the next frame and speaks for
-             itself; the cancellation is on the evaluation's own node and log row. */
-          item.status = item.status === "evaluating" ? "awaiting" : item.status;
         } else if (frame.event === "auto_approval_evaluation_error") {
           item.status = "awaiting";
           item.message = `${frame.data.evaluator} failed: ${frame.data.message}`;

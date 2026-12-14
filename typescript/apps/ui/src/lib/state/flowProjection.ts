@@ -2802,7 +2802,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
     } else if (
       frame.event === "auto_approval_evaluation_started" ||
       frame.event === "auto_approval_evaluation_ended" ||
-      frame.event === "auto_approval_evaluation_superseded" ||
       frame.event === "auto_approval_evaluation_error"
     ) {
       /* Kept OUT of the tool's runtime on purpose. The evaluator is separate work running
@@ -2830,17 +2829,6 @@ function agentGraphFold(foldOptions: AgentGraphOptions): AgentGraphFold {
           Object.keys(frame.data.details).length > 0
             ? JSON.stringify(frame.data.details, null, 2)
             : undefined;
-      } else if (frame.event === "auto_approval_evaluation_superseded") {
-        /* Cancelled, because a human (or a policy cascade) settled the gate first. Drawn
-           as a distinct outcome rather than as a failure: nothing went wrong, the answer
-           simply arrived from elsewhere. */
-        evaluation.status = "cancelled";
-        evaluation.verdict = frame.data.verdict ?? undefined;
-        evaluation.tone = "neutral";
-        evaluation.statusTone = "neutral";
-        evaluation.detail = frame.data.verdict
-          ? `cancelled — had reached "${frame.data.verdict}"`
-          : "cancelled — the gate was decided first";
       } else if (frame.event === "auto_approval_evaluation_error") {
         evaluation.status = "failed";
         evaluation.tone = "error";

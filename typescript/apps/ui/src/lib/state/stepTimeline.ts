@@ -536,19 +536,6 @@ export function stepTimelineBuilder(): (input: readonly StepTimelineInput[]) => 
         );
         break;
       }
-      case "auto_approval_evaluation_superseded": {
-        /* Cancelled, not failed — the gate was answered elsewhere. Neutral-toned so a
-           waterfall full of them does not read as a run full of errors. */
-        closeOpenSpan(
-          openEvaluation,
-          keyedTool(scope, frame.data.evaluation_id),
-          timestamp,
-          index,
-          "approval",
-          "cancelled — the gate was decided first"
-        );
-        break;
-      }
       case "auto_approval_evaluation_error": {
         closeOpenSpan(
           openEvaluation,

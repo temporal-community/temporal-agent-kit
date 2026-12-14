@@ -514,6 +514,25 @@ describe("an Agents SDK turn on a dev server", () => {
     });
   });
 
+  for (const [failure, closing] of [
+    ["cancelled", { type: "tool_cancelled", tool_name: "get_forecast" }],
+    ["failed", { type: "tool_error", tool_name: "get_forecast", message: "transport down" }],
+  ] as const) {
+    it(`publishes ${closing.type} when a governed MCP call is ${failure}, and rethrows`, async () => {
+      const workflowId = `governed-mcp-${failure}-${randomUUID()}`;
+      const { published, rethrew } = (await client.workflow.execute("governedMcpCallThatThrows", {
+        taskQueue,
+        workflowId,
+        args: [failure],
+      })) as { published: { type: string; tool_id: string }[]; rethrew: boolean };
+
+      assert.equal(rethrew, true);
+      const [start, ...closed] = published;
+      assert.equal(start?.type, "tool_start");
+      assert.deepStrictEqual(closed, [{ ...closing, tool_id: start!.tool_id }]);
+    });
+  }
+
   it("publishes tool_error for an MCP call whose result reports isError", async () => {
     const handle = await startAgent("OpenAIFailingMcpAgent");
     await send(handle, "ask", { text: `Look up ${UNKNOWN_TERM}.` });

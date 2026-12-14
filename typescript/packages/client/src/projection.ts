@@ -318,11 +318,6 @@ export class AgentProjection {
           details: d.details
         });
       }
-      case "auto_approval_evaluation_superseded":
-        return this.#evaluation(frame, frame.data.evaluation_id, {
-          status: "superseded",
-          verdict: frame.data.verdict
-        });
       case "auto_approval_evaluation_error":
         return this.#evaluation(frame, frame.data.evaluation_id, {
           status: "error",
@@ -383,6 +378,13 @@ export class AgentProjection {
       case "subagent_started":
       case "subagent_stopped":
       case "subagent_stream_unavailable":
+      case "model_interaction_cancellation_requested":
+      case "model_interaction_cancelled":
+      case "auto_approval_evaluation_cancellation_requested":
+      case "auto_approval_evaluation_cancelled":
+      case "tool_cancellation_requested":
+      case "tool_cancelled":
+      case "tool_approval_request_cancelled":
         return;
       case "state_snapshot": {
         const d = frame.data;

@@ -278,7 +278,7 @@ for the rest of the session. The stream later emits `tool_approval_resolved`,
 and on approval normally continues with `tool_start` and `tool_end`.
 
 If the agent wires an auto approval evaluator, an `auto_approval_evaluation_started` →
-`..._ended` / `..._superseded` / `..._error` bracket sits between
+`..._ended` / `..._error` / `..._cancelled` bracket sits between
 `tool_approval_requested` and the resolution, recording what the evaluator decided and
 why. A verdict of `escalate` resolves nothing — the human gate stays open — so for that
 case the `..._ended` event is the *only* record that an evaluator ran at all, and the
@@ -286,8 +286,9 @@ case the `..._ended` event is the *only* record that an evaluator ran at all, an
 evaluator's.
 
 Submitting a `tool_approval` decision while an evaluation is still open **cancels** it:
-the gate has its answer, and the bracket closes on `..._superseded` instead of
-`..._ended`. A verdict published as `..._ended` is always one that was acted on.
+the gate has its answer, so `auto_approval_evaluation_cancellation_requested` is
+published and the bracket closes on `..._cancelled`. A verdict on an `..._ended` is
+always one that was acted on.
 
 ### `POST /api/chat`
 
@@ -474,6 +475,13 @@ model_interaction_ended: {
   usage: TokenUsage | null
 }
 
+model_interaction_cancellation_requested: {
+  reason: "failover"
+}
+
+// Closes a model_interaction_started instead of model_interaction_ended.
+model_interaction_cancelled: {}
+
 tool_requested: {
   tool_id: string
   tool_name: string
@@ -492,7 +500,7 @@ tool_approval_requested: {
 // distinguishable from "a person has to act", which the pending gate alone cannot
 // express), gives its duration off the two envelope timestamps, and leaves a hung
 // evaluator visible as an unclosed span.
-// Exactly one of _ended / _superseded / _error closes a _started.
+// Exactly one of _ended / _error / _cancelled closes a _started.
 // Pair by `evaluation_id`, never `tool_id` alone — an agent may chain several evaluators
 // over one gated call.
 auto_approval_evaluation_started: {
@@ -512,20 +520,6 @@ auto_approval_evaluation_ended: {
   details: Record<string, unknown>   // the evaluator's structured reasoning
 }
 
-// The evaluator was CANCELLED because its gate had already been settled — a human
-// answered while it was thinking, a policy cascade released the call, or the agent
-// closed. Agent Kit cancels the coroutine rather than let it keep paying for a model
-// call on a settled question, which is why an evaluator must be async.
-auto_approval_evaluation_superseded: {
-  tool_id: string
-  tool_name: string
-  evaluation_id: string
-  evaluator: string
-  // What it had reached before being cut off, in the narrow race where its answer landed
-  // in the same activation as the decision that beat it. Normally null.
-  verdict: "approve" | "deny" | "escalate" | null
-}
-
 auto_approval_evaluation_error: {
   tool_id: string
   tool_name: string
@@ -534,12 +528,35 @@ auto_approval_evaluation_error: {
   message: string          // Agent Kit substitutes an escalate; a human still decides
 }
 
+auto_approval_evaluation_cancellation_requested: {
+  tool_id: string
+  tool_name: string
+  evaluation_id: string
+  evaluator: string
+  reason: "superseded"
+}
+
+auto_approval_evaluation_cancelled: {
+  tool_id: string
+  tool_name: string
+  evaluation_id: string
+  evaluator: string
+  // What it had reached before being cancelled, in the narrow race where its answer landed
+  // in the same activation as the decision that beat it. Never acted on. Normally null.
+  verdict: "approve" | "deny" | "escalate" | null
+}
+
 tool_approval_resolved: {
   tool_id: string
   tool_name: string
   approved: boolean
   reason: string | null
   remember: boolean
+}
+
+tool_approval_request_cancelled: {
+  tool_id: string
+  tool_name: string
 }
 
 tool_start: {
@@ -564,6 +581,17 @@ tool_error: {
   tool_id: string
   tool_name: string
   message: string
+}
+
+tool_cancellation_requested: {
+  tool_id: string
+  tool_name: string
+  reason: "failover"
+}
+
+tool_cancelled: {
+  tool_id: string
+  tool_name: string
 }
 
 subagent_started: {
@@ -634,6 +662,13 @@ type TokenUsage = {
   tool_use_tokens?: number | null
 }
 ```
+
+Cancellation reasons:
+
+- `"failover"`: the agent went down, and its retry may not make the same call. The reason on
+  `tool_cancellation_requested` and `model_interaction_cancellation_requested`.
+- `"superseded"`: someone else settled the gate first. The reason on
+  `auto_approval_evaluation_cancellation_requested`.
 
 ## Minimal Mock Stream
 

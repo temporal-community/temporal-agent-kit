@@ -1,19 +1,19 @@
 load("//bazel:dev.bzl", "agent_kit_dev")
 
-# Examples `just dev` runs. The console lists agents sorted by registry key, not by this list's
-# order; the numeric key prefixes (01-openai-hello, ..., 99-agent-dag) set it.
+# Examples `just dev` runs, hello examples first. The console lists agents sorted by registry key,
+# not by this list's order; the numeric key prefixes (01-openai-hello, ..., 99-agent-dag) set it.
 EXAMPLES = [
-    "agent_dag",
-    "auto_mode",
-    "claude_agent_sdk_hello",
-    "code_mode_memory",
-    "gemini_hello",
-    "monty",
     "openai_hello",
+    "gemini_hello",
+    "claude_agent_sdk_hello",
     "pydantic_ai_hello",
-    "react_agent",
     "strands_hello",
+    "monty",
+    "react_agent",
+    "auto_mode",
+    "code_mode_memory",
     "tictactoe",
+    "agent_dag",
 ]
 
 # `bazel run //python/examples:<target> -- [example ...]`, every example when none are named (the root
@@ -26,6 +26,7 @@ agent_kit_dev(
     cli = "//python/temporal_agent_kit/web:cli",
     examples = EXAMPLES,
     server = True,
+    uis = {"agent_dag": "//python/examples/agent_dag/ui:studio"},
     workers = True,
 )
 

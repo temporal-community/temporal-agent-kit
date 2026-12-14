@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/react_agent:agents_update`.
 
 [[agents]]
-key = "06-react-agent"
+key = "08-react-agent"
 workflow_type = "ReactAgent"
 task_queue = "react-agent"
 label = "ReAct Agent"

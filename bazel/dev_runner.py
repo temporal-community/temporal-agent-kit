@@ -86,6 +86,13 @@ def _launches(instructions: dict[str, object], names: list[str]) -> list[Launch]
     for example in chosen:
         if example in workers:
             launches.append(Launch(example.rsplit("/", 1)[-1], Program.from_json(workers[example]), ()))
+
+    uis = instructions.get("uis", {})
+    assert isinstance(uis, dict)
+    for example in chosen:
+        if example in uis:
+            launches.append(Launch(example.rsplit("/", 1)[-1] + " ui", Program.from_json(uis[example]), ()))
+
     return launches
 
 

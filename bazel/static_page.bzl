@@ -20,7 +20,7 @@ def _static_page_impl(name, visibility, srcs, packages, port):
         name = name,
         data = [":%s_files" % name],
         entry_point = Label(":static_page_server"),
-        args = [
+        fixed_args = [
             "$(rootpath :%s_files)" % name,
             str(port),
         ],

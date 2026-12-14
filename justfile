@@ -82,8 +82,9 @@ ui-dev: app-install
 workers *EXAMPLES: (_run "//python/examples:workers" EXAMPLES)
 
 # Against a running Temporal (`just temporal`): `server` over the named examples' registries, and
-# their workers. Names as for `server`, e.g. `just dev monty auto_mode`. Each output line carries
-# its program's name; Ctrl-C stops them all.
+# their workers, plus the agent_dag studio on http://127.0.0.1:5173 when agent_dag is among them.
+# Names as for `server`, e.g. `just dev monty auto_mode`. Each output line carries its program's
+# name; Ctrl-C stops them all.
 #
 # Run the local stack for the named examples in one terminal.
 dev *EXAMPLES: (_run "//python/examples:dev" EXAMPLES)
@@ -100,7 +101,8 @@ _run target *ARGS:
 react-client *ARGS:
     cd "{{python}}/examples/react_agent" && just client {{ARGS}}
 
-# Needs `server` and the agent_dag worker running. `port` defaults to 5173.
+# Needs `server` and the agent_dag worker running; `just dev` already starts the studio. `port`
+# defaults to 5173.
 #
 # Serve the agent_dag example's studio UI on http://127.0.0.1:<port>.
 agent-dag-studio port="":

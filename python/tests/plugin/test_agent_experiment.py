@@ -285,6 +285,48 @@ async def test_experiment_applies_task_expectations_in_the_suite(experiment_env)
     assert reply_json_check.expected_value == {"text": "default!"}
 
 
+async def test_experiment_runs_the_suite_selected_by_each_task(experiment_env):
+    request = _input(
+        eval_suite=None,
+        tasks=[
+            ExperimentTask(
+                id="alpha",
+                handler="reply",
+                payload={"text": "alpha"},
+                eval_suite="ExperimentTestEvals",
+            ),
+            ExperimentTask(
+                id="beta",
+                handler="reply",
+                payload={"text": "beta"},
+                eval_suite="ExpectationEvals",
+                expectations={"reply_json": Equals({"text": "beta!"})},
+            ),
+        ],
+    )
+
+    handle = await experiment_env.start_workflow(
+        AgentExperiment.run, request, id="task-suites", task_queue="experiments"
+    )
+
+    alpha, beta = (await handle.result()).trials
+    summary = await (await handle.describe()).memo_value(
+        EXPERIMENT_MEMO, type_hint=ExperimentSummary
+    )
+    assert summary.eval_suite is None
+    assert isinstance(alpha.outcome, TrialScored)
+    assert isinstance(beta.outcome, TrialScored)
+    assert alpha.outcome.result.verdict == "pass"
+    assert set(alpha.outcome.result.checks) == {"count_replies"}
+    assert alpha.outcome.result.observations["reply_text"].value == "alpha!"
+
+    assert beta.outcome.result.verdict == "fail"
+    assert beta.outcome.result.checks["count_replies"].threshold == AtMost(0)
+    reply_json_check = beta.outcome.result.checks["reply_json"]
+    assert reply_json_check.outcome is CheckOutcome.PASS
+    assert reply_json_check.expected_value == {"text": "beta!"}
+
+
 async def test_experiment_rejects_an_expectation_for_an_observation(experiment_env):
     request = _input(
         tasks=[
@@ -592,8 +634,43 @@ def test_task_rejects_boolean_threshold_from_json():
             },
             "experiment variant IDs must be unique",
         ),
+        (
+            {
+                "eval_suite": None,
+                "tasks": [
+                    {
+                        "id": "alpha",
+                        "handler": "reply",
+                        "payload": {},
+                        "eval_suite": "ExperimentTestEvals",
+                    },
+                    {"id": "beta", "handler": "reply", "payload": {}},
+                ],
+            },
+            "set an eval suite on every task",
+        ),
+        (
+            {
+                "tasks": [
+                    {
+                        "id": "alpha",
+                        "handler": "reply",
+                        "payload": {},
+                        "eval_suite": "ExpectationEvals",
+                    },
+                ],
+            },
+            "set the eval suite on the experiment or on each task",
+        ),
     ],
-    ids=["empty-tasks", "zero-timeout", "duplicate-task-ids", "duplicate-variant-ids"],
+    ids=[
+        "empty-tasks",
+        "zero-timeout",
+        "duplicate-task-ids",
+        "duplicate-variant-ids",
+        "task-missing-suite",
+        "mixed-suite-levels",
+    ],
 )
 async def test_invalid_wire_input_fails_experiment(
     experiment_env, invalid_fields, message

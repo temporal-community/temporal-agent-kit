@@ -51,12 +51,12 @@
         {/each}
       </nav>
     {/if}
-    <ExperimentSection index={1} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite}`}>
+    <ExperimentSection index={1} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite ?? "per-task suites"}`}>
       <dl class="facts">
         <dt>Agent</dt>
         <dd><span class="mono">{input.agent}</span> <span class="muted">on <span class="mono">{input.agent_task_queue}</span></span></dd>
         <dt>Eval suite</dt>
-        <dd class="mono">{input.eval_suite}</dd>
+        <dd class="mono">{input.eval_suite ?? "Per task"}</dd>
         <dt>Trials</dt>
         <dd>
           {count(input.tasks.length * input.variants.length * input.repetitions, "trial")}

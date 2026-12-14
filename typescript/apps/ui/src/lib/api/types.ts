@@ -271,6 +271,7 @@ export interface ExperimentTask {
   id: string;
   handler: string;
   payload: JsonRecord;
+  eval_suite?: string | null;
 }
 
 /** An agent's complete init data for one variant; none starts it as a session starts. */
@@ -284,7 +285,7 @@ export interface AgentVariant {
 export interface AgentExperimentInput {
   agent: string;
   agent_task_queue: string;
-  eval_suite: string;
+  eval_suite: string | null;
   tasks: ExperimentTask[];
   variants: AgentVariant[];
   repetitions: number;
@@ -410,7 +411,7 @@ export interface AgentExperimentResult {
 /** What an experiment records about itself as it starts, so a list shows it without its input. */
 export interface ExperimentSummary {
   agent: string;
-  eval_suite: string;
+  eval_suite: string | null;
   tasks: number;
   variants: number;
   repetitions: number;

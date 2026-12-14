@@ -92,7 +92,7 @@
         <p class="sub">
           {#if shape}
             <span>Agent <b class="mono">{shape.agent}</b></span>
-            <span>Eval suite <b class="mono">{shape.eval_suite}</b></span>
+            <span>Eval suite <b class="mono">{shape.eval_suite ?? "Per task"}</b></span>
             <span>{count(shape.tasks, "task")} × {count(shape.variants, "agent variant")} × {count(shape.repetitions, "repetition")}</span>
           {/if}
           <span title={age.long}>{age.short === "now" ? "Started just now" : `Started ${age.short} ago`}</span>

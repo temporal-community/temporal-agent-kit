@@ -333,20 +333,22 @@ one task with one variant. After the agent closes, the suite evaluates the trial
 turn, including completed turns whose handler reported an error.
 
 Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
-[Set up the eval suite](#run-an-eval-suite). `AgentKitPlugin` registers `AgentExperiment` on
-every worker that registers an eval suite, so experiments run on the suite's task queue.
-Registering it yourself as well is allowed.
+[Set up the eval suites](#run-an-eval-suite). `AgentKitPlugin` registers `AgentExperiment` on
+every worker that registers an eval suite. Register all suites used by an experiment on its
+task queue. You can also register `AgentExperiment` yourself.
 
 ### Experiment inputs
 
 - `agent` is the agent's Workflow Type.
 - `agent_task_queue` is the queue the agent's worker polls. It can be the same queue as the
   experiment and eval suite or a different queue.
-- `eval_suite` is the Workflow Type of the eval suite used for every trial.
+- `eval_suite` is the Workflow Type of the suite used for every trial. Omit it to select
+  a suite on every task.
 - `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
-  name, and the payload to send as the agent's initial message. Optional `expectations`
-  replace the suite's `passes` rule for named checks for every variant and repetition of
-  that task. Checks without an override keep their suite rules.
+  name, and the payload to send as the agent's initial message. When the experiment omits
+  `eval_suite`, set it on each task. Optional `expectations` replace the selected suite's
+  `passes` rule for named checks for every variant and repetition of that task. Checks
+  without an override keep their suite rules.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.
@@ -362,8 +364,10 @@ Registering it yourself as well is allowed.
   `message_handler_end`, which `reply_text` reads. Set it to `True` for an evaluator that reads
   `ReplyDelta` events.
 
-Invalid input fails the workflow with `ValidationError`. If you configure a workflow retry
-policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying invalid input.
+The experiment rejects inputs that set suites at both levels or leave a task without
+a suite. Invalid input fails the workflow with `ValidationError`. If you configure a
+workflow retry policy, include `"ValidationError"` in `non_retryable_error_types` to
+skip retrying invalid input.
 
 For example, if your suite has checks named `reply_word_count` and `reply_json`,
 you can give a task a word limit and an exact JSON expectation.

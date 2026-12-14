@@ -90,15 +90,16 @@ class ExperimentTask(BaseModel):
     id: str = Field(min_length=1)
     handler: str = Field(min_length=1)
     payload: dict[str, JsonValue]
+    eval_suite: str | None = Field(default=None, min_length=1)
     expectations: dict[str, _Expectation] = Field(default_factory=dict)
 
 
 class AgentExperimentInput(BaseModel):
-    """Run every task, variant, and repetition using a single agent and eval suite."""
+    """Run every task, variant, and repetition using one agent and a suite per trial."""
 
     agent: str = Field(min_length=1)
     agent_task_queue: str = Field(min_length=1)
-    eval_suite: str = Field(min_length=1)
+    eval_suite: str | None = Field(default=None, min_length=1)
     tasks: list[ExperimentTask] = Field(min_length=1)
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
@@ -117,14 +118,19 @@ class AgentExperimentInput(BaseModel):
             raise ValueError("experiment task IDs must be unique")
         if len({variant.id for variant in self.variants}) != len(self.variants):
             raise ValueError("experiment variant IDs must be unique")
+        if self.eval_suite is None:
+            if any(task.eval_suite is None for task in self.tasks):
+                raise ValueError("set an eval suite on every task when the experiment has no suite")
+        elif any(task.eval_suite is not None for task in self.tasks):
+            raise ValueError("set the eval suite on the experiment or on each task")
         return self
 
 
 class ExperimentSummary(BaseModel):
-    """An experiment's agent, eval suite, and matrix dimensions."""
+    """An experiment's agent, shared eval suite if set, and matrix dimensions."""
 
     agent: str
-    eval_suite: str
+    eval_suite: str | None
     tasks: int
     variants: int
     repetitions: int
@@ -184,7 +190,7 @@ class _Trial:
 
 @workflow.defn(failure_exception_types=[ValidationError])
 class AgentExperiment:
-    """Coordinate a matrix, using an eval suite registered on this worker's task queue.
+    """Coordinate a matrix, using eval suites registered on this worker's task queue.
 
     Publishes its progress as ``ExperimentEvent``s on ``EXPERIMENT_EVENTS_TOPIC``, and stops on
     the ``stop_experiment`` Update. Trials start repetition first, then task, then variant, so
@@ -344,7 +350,7 @@ class AgentExperiment:
                     else _EvalSuiteInput(source=source, expectations=trial.task.expectations)
                 )
                 suite = await workflow.start_child_workflow(
-                    request.eval_suite,
+                    cast(str, trial.task.eval_suite or request.eval_suite),
                     eval_input,
                     id=f"{trial_id}/eval",
                     result_type=EvalSuiteResult,

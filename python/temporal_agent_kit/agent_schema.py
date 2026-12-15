@@ -25,6 +25,7 @@ from temporal_agent_kit.agent_workflow import agent_handlers, agent_init_data
 from temporal_agent_kit.state import declared_states
 
 __all__ = [
+    "agent_handlers_from_document",
     "agent_init_data_schema",
     "agent_schema",
     "dump_agent_schema",
@@ -167,7 +168,35 @@ def agent_init_data_schema_from_document(document: Mapping[str, Any]) -> dict[st
     init_data = document.get("init_data")
     if init_data is None:
         return None
+    return {
+        "required": init_data["required"],
+        "schema": _self_contained(init_data["data"], document.get("$defs", {})),
+    }
+
+
+def agent_handlers_from_document(document: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every handler in a document :func:`agent_schema` wrote, in name order::
+
+        [{"name": "ask", "description": "...", "mid_turn": "reject", "input": {...}}, ...]
+
+    ``input`` is the handler's input model as a self-contained JSON Schema with its own
+    ``$defs``, as :func:`agent_init_data_schema_from_document` reads init data.
+    """
     defs: Mapping[str, Any] = document.get("$defs", {})
+    handlers: Mapping[str, Any] = document.get("handlers", {})
+    return [
+        {
+            "name": name,
+            "description": handler.get("description") or "",
+            "mid_turn": handler.get("mid_turn"),
+            "input": _self_contained(handler["input"], defs),
+        }
+        for name, handler in sorted(handlers.items())
+    ]
+
+
+def _self_contained(node: Mapping[str, Any], defs: Mapping[str, Any]) -> dict[str, Any]:
+    """``node`` with its root ``$ref`` inlined and the ``$defs`` it reaches nested in it."""
 
     def ref_name(node: Mapping[str, Any]) -> str | None:
         ref = node.get("$ref")
@@ -185,15 +214,14 @@ def agent_init_data_schema_from_document(document: Mapping[str, Any]) -> dict[st
             for value in node:
                 reached(value, into)
 
-    data: Mapping[str, Any] = init_data["data"]
-    root_name = ref_name(data)
-    schema = dict(defs[root_name]) if root_name is not None else dict(data)
+    root_name = ref_name(node)
+    schema = dict(defs[root_name]) if root_name is not None else dict(node)
     nested: dict[str, Any] = {}
     reached(schema, nested)
     nested.pop(root_name, None)
     if nested:
         schema["$defs"] = dict(sorted(nested.items()))
-    return {"required": init_data["required"], "schema": schema}
+    return schema
 
 
 def protocol_schema() -> dict[str, Any]:

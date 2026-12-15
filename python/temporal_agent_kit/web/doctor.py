@@ -45,9 +45,10 @@ def diagnose(registry: Path | None, api_url: str, timeout: float = 5) -> dict[st
     queues: list[str] = []
     if registry is not None:
         try:
-            agents = load_agent_registry(registry).agents
-            queues.extend(agent.task_queue for agent in agents)
-            checks.append({"check": "registry", "ok": True, "detail": f"{len(agents)} agents; referenced schemas loaded"})
+            loaded = load_agent_registry(registry)
+            queues.extend(agent.task_queue for agent in loaded.agents)
+            queues.extend(suite.task_queue for suite in loaded.eval_suites)
+            checks.append({"check": "registry", "ok": True, "detail": f"{len(loaded.agents)} agents, {len(loaded.eval_suites)} eval suites; referenced schemas loaded"})
         except (OSError, ValueError, AttributeError, TypeError) as error:
             checks.append({"check": "registry", "ok": False, "detail": str(error)})
     checks.extend(asyncio.run(inspect_temporal(queues, timeout)))

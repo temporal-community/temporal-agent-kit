@@ -154,7 +154,7 @@ Clone at a release tag. You need [just](https://just.systems/),
 [`temporal` CLI](https://docs.temporal.io/cli) (see [Requirements](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/examples.md#requirements)).
 
 ```bash
-git clone --branch 0.15.0 https://github.com/temporal-community/temporal-agent-kit.git
+git clone --branch 0.17.0 https://github.com/temporal-community/temporal-agent-kit.git
 cd temporal-agent-kit
 cp .env.example .env.local   # then set GEMINI_API_KEY (and/or OPENAI_API_KEY)
 ```
@@ -174,7 +174,7 @@ one UI.
 Git will note that you're in "detached HEAD" — that's expected, it just means you're sitting on
 the tag rather than on a branch. Later, move to a newer release with
 `git fetch --tags && git checkout <version>`, or see what changed between two of them with
-`git diff 0.14.0 0.15.0`.
+`git diff 0.16.0 0.17.0`.
 
 ### Build with it — install from PyPI
 
@@ -185,7 +185,7 @@ Agent Kit is published to
 [`uv`](https://docs.astral.sh/uv/)-managed project:
 
 ```bash
-uv add 'temporal-agent-kit[ui]==0.15.0'
+uv add 'temporal-agent-kit[ui]==0.17.0'
 ```
 
 Or declare it in `pyproject.toml` — an ordinary dependency, no `[tool.uv.sources]` needed:
@@ -207,7 +207,7 @@ dependencies = [
     #   s3              S3-backed offload for large payloads
     #
     # What each one pulls in, and when you actually need it, is in the Extras table below.
-    "temporal-agent-kit[ui]==0.15.0",
+    "temporal-agent-kit[ui]==0.17.0",
 ]
 ```
 
@@ -236,7 +236,8 @@ Open <http://localhost:8000> and create a session. `serve` registers the agents 
 is given (`serve one/agents.toml two/agents.toml`), so a single UI can list agents from more than
 one project. A running server takes more without a restart:
 `uv run temporal-agent-kit agents add other/agents.toml`, or "Add agents" in the console.
-`agents list`, `agents retire <key>` and `agents delete <key>` manage what it holds.
+`agents list`, `agents retire <key>` and `agents delete <key>` manage what it holds. The same files
+register eval suites in `[[eval_suites]]` entries; see [Evaluate agent sessions](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/evals.md#run-eval-suites-from-the-console).
 
 That registry is what lists the launchable agents:
 
@@ -334,7 +335,7 @@ opt-in:
 | `typesafe` | make typed [TypeSafe](https://docs.typesafe.ai) System One calls (`ai_sdks.typesafe`), or use **`ai_sdks.jev.jev_evaluator`**, the Jev-backed auto mode evaluator; pulls in [`temporalio-typesafe`](https://pypi.org/project/temporalio-typesafe/). Register its `TypeSafePlugin` on the worker, before `AgentKitPlugin`. |
 | `s3` | offload large payloads to S3. The default local-filesystem driver needs nothing extra. |
 
-Combine them in one spec, e.g. `uv add 'temporal-agent-kit[ui,code-mode,genai]==0.15.0'`.
+Combine them in one spec, e.g. `uv add 'temporal-agent-kit[ui,code-mode,genai]==0.17.0'`.
 
 
 ## Versioning and stability
@@ -347,7 +348,7 @@ sdist were built from that commit, browser UI included.
 
 Two artifacts come out of a release, and they pin differently:
 
-- **The library** — pin an exact version from PyPI (`temporal-agent-kit==0.15.0`).
+- **The library** — pin an exact version from PyPI (`temporal-agent-kit==0.17.0`).
 - **The examples** — check out the matching git tag. They are *not* shipped in the package, so a
   PyPI install gives you the library, the packaged UI, and the CLI, but no `examples/` tree.
 
@@ -472,6 +473,43 @@ session under the same workflow id. It starts fresh, without the closed session'
 > it alone decides when that subagent ends, with `stop_<key>`. So whenever a parent starts a
 > subagent, Agent Kit turns the subagent's idle timeout off, overriding any default the
 > subagent's own agent sets.
+
+### Turning off model text streaming
+
+While a model call runs, its activity streams `reply_delta`, `thought_summary` and
+`text_annotation` events to the workflow, so a UI can show the reply as the model writes it.
+Each batch of deltas reaches the workflow as a Signal, which adds events to its History. In a
+long session these deltas may even be most of the History, so a session that runs long enough 
+might reach Temporal's History limits.
+
+To let a session run more turns, turn the deltas off by default for the agent:
+
+```python
+self._runner = AgentWorkflowRunner(
+    config,
+    stream=WorkflowStream(),
+    approval_policy_default=ToolApprovalPolicy.allow_inherently_safe(),
+    stream_model_deltas_default=False,
+)
+```
+
+In TypeScript, it's: 
+```typescript
+defineAgent({ streamModelDeltasDefault: false, ... })
+```
+
+Model activities then drop these three event types before publishing, on every AI SDK
+integration. Every other event is unchanged: `model_interaction_started` and
+`model_interaction_ended`, the tool events, `tool_progress_delta`, and `turn_end`. Clients get
+the reply from `message_handler_end.output` when the handler returns, so a UI shows the whole
+reply at once instead of word by word. It loses thought summaries, citations, and any text the
+model writes between tool calls. A client that builds the reply only from `reply_delta` events
+shows nothing, so it must render the handler's output.
+
+A caller can override the agent's default when it starts a session, with
+`AgentConfig(stream_model_deltas=...)`. Set it to `False` for a session nobody watches live,
+such as a background job, or to `True` to stream for an agent whose default is off. Agent
+experiments start their trials with it off (see [Experiment inputs](https://github.com/temporal-community/temporal-agent-kit/blob/main/docs/guides/evals.md#experiment-inputs)).
 
 ### Starting an agent on a Schedule
 

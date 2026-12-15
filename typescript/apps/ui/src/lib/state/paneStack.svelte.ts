@@ -1184,7 +1184,7 @@ export class PaneStack {
              asking for something that is not there. */
           if (!id || seen.has(id)) continue;
           const parsed = parsePaneId(id);
-          if (!parsed || PANE_META[parsed.kind].home) {
+          if (!parsed || PANE_META[parsed.kind].desk) {
             unknown.push(id);
             continue;
           }

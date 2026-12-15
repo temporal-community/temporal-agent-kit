@@ -1,21 +1,17 @@
 """Hello-world OpenAI Agents SDK agent with three tools reached over Nexus.
 
-    nexus_gateway = nexus_tools_gateway()  # agent_id inferred from workflow_type
     mcp_servers=[
-        nexus_gateway.mcp_servers("demo", runner=self._runner),
+        nexus_native_mcp_server("demo", "nexus-hello-proxy-endpoint", runner=self._runner),
         nexus_native_mcp_server(
             "demo-nexus", "nexus-hello-demo-endpoint", runner=self._runner
         ),
     ]
 
 For this demo, the tools are:
-  - demo_get_fun_fact: a 3rd-party (non-Nexus) MCP server, proxied through the Durable
-    Tools Gateway ("demo" -> http://127.0.0.1:8765/mcp). Registered under agent_id
-    "NexusHelloAgent" (this workflow's type) with the gateway ahead of time.
-  - demo-nexus_get_lucky_number: a native Nexus tool service, called directly -- no
-    gateway, no registration ("demo-nexus" -> "nexus-hello-demo-endpoint").
-  - demo-nexus_get_delayed_lucky_number: a workflow-backed Nexus operation, called
-    through the same direct service route.
+  - get_fun_fact: a 3rd-party (non-Nexus) MCP server (http://127.0.0.1:8765/mcp),
+    exposed as the Nexus service "demo" by the MCP proxy worker (mcp_proxy.py).
+  - get_lucky_number: a sync operation of the Nexus service "demo-nexus".
+  - get_delayed_lucky_number: a workflow-backed operation of the same service.
 
 The agent only knows about them when listing tools via the MCP protocol.
 """
@@ -31,7 +27,6 @@ with workflow.unsafe.imports_passed_through():
 
     from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
         nexus_native_mcp_server,
-        nexus_tools_gateway,
     )
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import (
@@ -67,13 +62,14 @@ class NexusHelloAgentWorkflow:
     @agent.accepts
     async def ask(self, message: TextMessage) -> TextReply:
         """Ask the agent a question; it may use its Nexus-brokered tools to answer."""
-        nexus_gateway = nexus_tools_gateway()
         sdk_agent = OpenAIAgent(
             name="NexusHello",
             instructions=SYSTEM_INSTRUCTION,
             model=DEFAULT_MODEL,
             mcp_servers=[
-                nexus_gateway.mcp_servers("demo", runner=self._runner),
+                nexus_native_mcp_server(
+                    "demo", "nexus-hello-proxy-endpoint", runner=self._runner
+                ),
                 nexus_native_mcp_server(
                     "demo-nexus", "nexus-hello-demo-endpoint", runner=self._runner
                 ),

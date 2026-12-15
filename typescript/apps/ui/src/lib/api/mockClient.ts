@@ -10,6 +10,13 @@ import type {
   ChatRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalRunsPage,
+  EvalSuitesResponse,
+  ExperimentDetail,
+  ExperimentRun,
+  ExperimentRunsPage,
   FileChunk,
   FileViewRequest,
   OKFConcept,
@@ -18,6 +25,8 @@ import type {
   RegisterAgentsResponse,
   Session,
   SessionsPage,
+  StartEvalRunRequest,
+  StartExperimentRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -396,5 +405,51 @@ export class MockAgentApi implements AgentApi {
       truncated: false,
       walked_at: Date.now() / 1000
     };
+  }
+
+  /* No eval suites or runs. */
+  async listEvalSuites(): Promise<EvalSuitesResponse> {
+    return { eval_suites: [] };
+  }
+
+  async registerEvalSuites(_suites: AgentRegistration[]): Promise<EvalSuitesResponse> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async evalSuiteRegistration(key: string): Promise<AgentRegistration> {
+    throw new Error(`No eval suite ${key} is registered.`);
+  }
+
+  async retireEvalSuite(key: string): Promise<void> {
+    throw new Error(`No eval suite ${key} is registered.`);
+  }
+
+  async deleteEvalSuite(key: string): Promise<void> {
+    throw new Error(`No eval suite ${key} is registered.`);
+  }
+
+  async startEvalRun(_request: StartEvalRunRequest): Promise<EvalRunSummary> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async listEvalRuns(_options?: { pageToken?: string }): Promise<EvalRunsPage> {
+    return { evals: [], next_page_token: null };
+  }
+
+  async getEvalRun(_workflowId: WorkflowId, _runId?: string): Promise<EvalRunDetail | null> {
+    return null;
+  }
+
+  /* No experiments: the fixture registers no eval suite to run one on. */
+  async startExperiment(_request: StartExperimentRequest): Promise<ExperimentRun> {
+    throw new Error("This fixture registers no eval suites.");
+  }
+
+  async listExperiments(_options?: { pageToken?: string }): Promise<ExperimentRunsPage> {
+    return { experiments: [], next_page_token: null };
+  }
+
+  async getExperiment(_workflowId: WorkflowId, _runId?: string): Promise<ExperimentDetail | null> {
+    return null;
   }
 }

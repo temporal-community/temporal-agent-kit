@@ -23,8 +23,9 @@ from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
-from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals import AgentExperiment, EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.evals.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
+from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_STORAGE,
@@ -185,7 +186,7 @@ async def test_worker_gets_every_harness_activity_from_the_plugin():
         }
 
 
-async def test_worker_with_only_inline_evaluators_registers_capture():
+async def test_worker_with_only_inline_evaluators_registers_capture_and_usage_pricing():
     @agent.evaluator_defn
     async def inline_check(evaluation: EvaluatorInput) -> EvaluatorResult:
         return EvaluatorResult(status="completed", value=0)
@@ -199,8 +200,49 @@ async def test_worker_with_only_inline_evaluators_registers_capture():
         )
         assert _registered_activity_names(worker) == {
             CAPTURE_TRAJECTORY_ACTIVITY,
+            PRICE_USAGE_ACTIVITY,
             RUN_SUBAGENT_TURN_ACTIVITY,
         }
+
+
+@agent.evaluator_defn
+async def _reply_count(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
+    return EvaluatorResult(status="completed", value=len(evaluation.turn_events.replies))
+
+
+@agent.eval_suite_defn(name="PluginTestEvals")
+class _PluginTestEvals:
+    observations = (_reply_count,)
+
+
+def _registered_workflow_names(worker: Worker) -> list[str]:
+    return [
+        workflow._Definition.must_from_class(cls).name
+        for cls in worker.config(active_config=True)["workflows"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("workflows", "expected"),
+    [
+        ([_StubWorkflow], ["PluginTestWorkflow"]),
+        ([_PluginTestEvals], ["PluginTestEvals", "AgentExperiment"]),
+        ([_PluginTestEvals, AgentExperiment], ["PluginTestEvals", "AgentExperiment"]),
+    ],
+    ids=["no-suite", "suite", "suite-and-explicit-experiment"],
+)
+async def test_a_worker_running_an_eval_suite_also_runs_agent_experiment(workflows, expected):
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        worker = Worker(
+            env.client,
+            task_queue="plugin-test",
+            workflows=workflows,
+            plugins=[AgentKitPlugin()],
+        )
+        assert _registered_workflow_names(worker) == expected
+        experiment_activities = {CAPTURE_TRAJECTORY_ACTIVITY, PRICE_USAGE_ACTIVITY}
+        served = experiment_activities & _registered_activity_names(worker)
+        assert served == (experiment_activities if "AgentExperiment" in expected else set())
 
 
 @pytest.mark.parametrize(

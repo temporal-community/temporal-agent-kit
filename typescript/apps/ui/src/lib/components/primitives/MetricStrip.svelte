@@ -85,6 +85,17 @@
     background: none;
   }
 
+  /* With no box to center in, an icon sits on its figure's line rather than between the figure
+     and its name. The line is the figure's: --font-lg at the text's 1.2 line height. */
+  .bare .metric {
+    align-items: flex-start;
+  }
+
+  .bare .metric-icon {
+    align-items: center;
+    height: calc(var(--font-lg) * 1.2);
+  }
+
   .metric-icon {
     display: inline-flex;
     flex: none;

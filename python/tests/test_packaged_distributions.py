@@ -99,8 +99,7 @@ def test_built_distributions_ship_the_nexus_adapter_but_not_the_nexus_projects(
     """``temporal_agent_kit/nexus_agent_adapter/`` ships; the repo's top-level ``nexus/``
     does not.
 
-    ``nexus/`` holds the separate Go/Nexus projects (``nexus/mcp`` is wired in only as a
-    workspace-local editable source for the ``nexus-mcp`` extra).
+    ``nexus/`` holds the separate Go/Nexus projects.
     """
     wheel_path, sdist_path = built_distributions
 
@@ -224,10 +223,6 @@ print(json.dumps(failures))
 
     assert result.returncode == 0, result.stdout + result.stderr
     failures = json.loads(result.stdout.splitlines()[-1])
-    # Needs the `nexus-mcp` extra's distribution, which Bazel does not build (nexus/ is outside
-    # it); the module says how to install it. Any other failure there still fails this test.
-    nexus_mcp = failures.pop("temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp", "")
-    assert "No module named 'nexus_mcp'" in nexus_mcp, nexus_mcp
     assert failures == {}, "\n\n".join(f"{name}:\n{error}" for name, error in failures.items())
     assert len(modules) > 50
 

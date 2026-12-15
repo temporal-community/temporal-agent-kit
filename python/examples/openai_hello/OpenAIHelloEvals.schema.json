@@ -1,0 +1,13 @@
+{
+  "eval_suite": "OpenAIHelloEvals",
+  "source": "examples.openai_hello.evaluators:OpenAIHelloEvals",
+  "checks": [
+    "full_context_understanding",
+    "reply_word_count"
+  ],
+  "observations": [
+    "count_failed_tools",
+    "total_input_tokens",
+    "request_type"
+  ]
+}

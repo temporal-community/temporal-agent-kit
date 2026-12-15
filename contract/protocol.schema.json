@@ -40,6 +40,12 @@
       "$ref": "#/$defs/ModelInteractionEnded"
     },
     {
+      "$ref": "#/$defs/ModelInteractionCancellationRequested"
+    },
+    {
+      "$ref": "#/$defs/ModelInteractionCancelled"
+    },
+    {
       "$ref": "#/$defs/ToolRequested"
     },
     {
@@ -52,13 +58,19 @@
       "$ref": "#/$defs/AutoApprovalEvaluationEnded"
     },
     {
-      "$ref": "#/$defs/AutoApprovalEvaluationSuperseded"
-    },
-    {
       "$ref": "#/$defs/AutoApprovalEvaluationError"
     },
     {
+      "$ref": "#/$defs/AutoApprovalEvaluationCancellationRequested"
+    },
+    {
+      "$ref": "#/$defs/AutoApprovalEvaluationCancelled"
+    },
+    {
       "$ref": "#/$defs/ToolApprovalResolved"
+    },
+    {
+      "$ref": "#/$defs/ToolApprovalRequestCancelled"
     },
     {
       "$ref": "#/$defs/ToolStartEvent"
@@ -71,6 +83,12 @@
     },
     {
       "$ref": "#/$defs/ToolErrorEvent"
+    },
+    {
+      "$ref": "#/$defs/ToolCancellationRequested"
+    },
+    {
+      "$ref": "#/$defs/ToolCancelled"
     },
     {
       "$ref": "#/$defs/CallbackRequested"
@@ -172,16 +190,19 @@
           "discriminator": {
             "mapping": {
               "agent_closed": "#/$defs/AgentClosed",
+              "auto_approval_evaluation_cancellation_requested": "#/$defs/AutoApprovalEvaluationCancellationRequested",
+              "auto_approval_evaluation_cancelled": "#/$defs/AutoApprovalEvaluationCancelled",
               "auto_approval_evaluation_ended": "#/$defs/AutoApprovalEvaluationEnded",
               "auto_approval_evaluation_error": "#/$defs/AutoApprovalEvaluationError",
               "auto_approval_evaluation_started": "#/$defs/AutoApprovalEvaluationStarted",
-              "auto_approval_evaluation_superseded": "#/$defs/AutoApprovalEvaluationSuperseded",
               "callback_requested": "#/$defs/CallbackRequested",
               "callback_resolved": "#/$defs/CallbackResolved",
               "message_accepted": "#/$defs/MessageAccepted",
               "message_handler_end": "#/$defs/MessageHandlerEnd",
               "message_handler_error": "#/$defs/MessageHandlerError",
               "message_handler_start": "#/$defs/MessageHandlerStart",
+              "model_interaction_cancellation_requested": "#/$defs/ModelInteractionCancellationRequested",
+              "model_interaction_cancelled": "#/$defs/ModelInteractionCancelled",
               "model_interaction_ended": "#/$defs/ModelInteractionEnded",
               "model_interaction_started": "#/$defs/ModelInteractionStarted",
               "reply_delta": "#/$defs/ReplyDelta",
@@ -197,8 +218,11 @@
               "subagent_stream_unavailable": "#/$defs/SubagentStreamUnavailable",
               "text_annotation": "#/$defs/TextAnnotationDelta",
               "thought_summary": "#/$defs/ThoughtSummaryDelta",
+              "tool_approval_request_cancelled": "#/$defs/ToolApprovalRequestCancelled",
               "tool_approval_requested": "#/$defs/ToolApprovalRequested",
               "tool_approval_resolved": "#/$defs/ToolApprovalResolved",
+              "tool_cancellation_requested": "#/$defs/ToolCancellationRequested",
+              "tool_cancelled": "#/$defs/ToolCancelled",
               "tool_end": "#/$defs/ToolEndEvent",
               "tool_error": "#/$defs/ToolErrorEvent",
               "tool_progress_delta": "#/$defs/ToolProgressDelta",
@@ -247,6 +271,12 @@
               "$ref": "#/$defs/ModelInteractionEnded"
             },
             {
+              "$ref": "#/$defs/ModelInteractionCancellationRequested"
+            },
+            {
+              "$ref": "#/$defs/ModelInteractionCancelled"
+            },
+            {
               "$ref": "#/$defs/ToolRequested"
             },
             {
@@ -259,13 +289,19 @@
               "$ref": "#/$defs/AutoApprovalEvaluationEnded"
             },
             {
-              "$ref": "#/$defs/AutoApprovalEvaluationSuperseded"
-            },
-            {
               "$ref": "#/$defs/AutoApprovalEvaluationError"
             },
             {
+              "$ref": "#/$defs/AutoApprovalEvaluationCancellationRequested"
+            },
+            {
+              "$ref": "#/$defs/AutoApprovalEvaluationCancelled"
+            },
+            {
               "$ref": "#/$defs/ToolApprovalResolved"
+            },
+            {
+              "$ref": "#/$defs/ToolApprovalRequestCancelled"
             },
             {
               "$ref": "#/$defs/ToolStartEvent"
@@ -278,6 +314,12 @@
             },
             {
               "$ref": "#/$defs/ToolErrorEvent"
+            },
+            {
+              "$ref": "#/$defs/ToolCancellationRequested"
+            },
+            {
+              "$ref": "#/$defs/ToolCancelled"
             },
             {
               "$ref": "#/$defs/CallbackRequested"
@@ -401,6 +443,106 @@
         "value"
       ],
       "title": "AgentStateSnapshot",
+      "type": "object"
+    },
+    "AutoApprovalEvaluationCancellationRequested": {
+      "description": "A request to cancel an automatic approval evaluation, with its reason.",
+      "properties": {
+        "type": {
+          "const": "auto_approval_evaluation_cancellation_requested",
+          "default": "auto_approval_evaluation_cancellation_requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "evaluation_id": {
+          "description": "Correlates this evaluation's started event with its ended/error event. ``tool_id`` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.",
+          "title": "Evaluation Id",
+          "type": "string"
+        },
+        "evaluator": {
+          "description": "What is doing the judging — ``jev_evaluator`` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its ``__auto_mode_evaluator__`` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.",
+          "title": "Evaluator",
+          "type": "string"
+        },
+        "reason": {
+          "const": "superseded",
+          "description": "Someone else settled the gate first.",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_id",
+        "tool_name",
+        "evaluation_id",
+        "evaluator",
+        "reason"
+      ],
+      "title": "AutoApprovalEvaluationCancellationRequested",
+      "type": "object"
+    },
+    "AutoApprovalEvaluationCancelled": {
+      "description": "An automatic approval evaluator was cancelled, closing its bracket.",
+      "properties": {
+        "type": {
+          "const": "auto_approval_evaluation_cancelled",
+          "default": "auto_approval_evaluation_cancelled",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "evaluation_id": {
+          "description": "Correlates this evaluation's started event with its ended/error event. ``tool_id`` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.",
+          "title": "Evaluation Id",
+          "type": "string"
+        },
+        "evaluator": {
+          "description": "What is doing the judging — ``jev_evaluator`` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its ``__auto_mode_evaluator__`` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.",
+          "title": "Evaluator",
+          "type": "string"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoApprovalVerdict"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the evaluator had concluded before it was cancelled, in the narrow race where its answer arrived in the same workflow activation as the decision that beat it. Never acted on. Normally None: a cancelled evaluator rarely reaches a verdict."
+        }
+      },
+      "required": [
+        "type",
+        "tool_id",
+        "tool_name",
+        "evaluation_id",
+        "evaluator",
+        "verdict"
+      ],
+      "title": "AutoApprovalEvaluationCancelled",
       "type": "object"
     },
     "AutoApprovalEvaluationEnded": {
@@ -553,59 +695,6 @@
         "evaluator"
       ],
       "title": "AutoApprovalEvaluationStarted",
-      "type": "object"
-    },
-    "AutoApprovalEvaluationSuperseded": {
-      "description": "An automatic approval evaluator was cancelled because its gate was settled first.",
-      "properties": {
-        "type": {
-          "const": "auto_approval_evaluation_superseded",
-          "default": "auto_approval_evaluation_superseded",
-          "title": "Type",
-          "type": "string"
-        },
-        "tool_id": {
-          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
-          "title": "Tool Id",
-          "type": "string"
-        },
-        "tool_name": {
-          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
-          "title": "Tool Name",
-          "type": "string"
-        },
-        "evaluation_id": {
-          "description": "Correlates this evaluation's started event with its ended/error event. ``tool_id`` is NOT enough: an agent may chain several evaluators over one gated call (a cheap check, then an expensive one), and two evaluations of the same call would be indistinguishable without this.",
-          "title": "Evaluation Id",
-          "type": "string"
-        },
-        "evaluator": {
-          "description": "What is doing the judging — ``jev_evaluator`` for the builtin AI approver, otherwise the evaluator callable's qualified name. Read off the CALLABLE (its ``__auto_mode_evaluator__`` attribute) rather than off a returned decision, so the started event and the error event can both name it — neither has a decision to read it from.",
-          "title": "Evaluator",
-          "type": "string"
-        },
-        "verdict": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AutoApprovalVerdict"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "What the evaluator had concluded before it was cut off, in the narrow race where its answer arrived in the same workflow activation as the decision that beat it. Normally None: a cancelled evaluator never reaches a verdict."
-        }
-      },
-      "required": [
-        "type",
-        "tool_id",
-        "tool_name",
-        "evaluation_id",
-        "evaluator",
-        "verdict"
-      ],
-      "title": "AutoApprovalEvaluationSuperseded",
       "type": "object"
     },
     "AutoApprovalVerdict": {
@@ -859,8 +948,59 @@
       "title": "MessageHandlerStart",
       "type": "object"
     },
+    "ModelInteractionCancellationRequested": {
+      "description": "A request to cancel a model interaction, with its reason.",
+      "properties": {
+        "type": {
+          "const": "model_interaction_cancellation_requested",
+          "default": "model_interaction_cancellation_requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "model_interaction_id": {
+          "description": "Identifier for this model interaction.",
+          "title": "Model Interaction Id",
+          "type": "string"
+        },
+        "reason": {
+          "const": "failover",
+          "description": "The agent went down, and its retry may not make the same call.",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "model_interaction_id",
+        "reason"
+      ],
+      "title": "ModelInteractionCancellationRequested",
+      "type": "object"
+    },
+    "ModelInteractionCancelled": {
+      "description": "A model interaction was cancelled, closing a MODEL_INTERACTION_STARTED.",
+      "properties": {
+        "type": {
+          "const": "model_interaction_cancelled",
+          "default": "model_interaction_cancelled",
+          "title": "Type",
+          "type": "string"
+        },
+        "model_interaction_id": {
+          "description": "Identifier for this model interaction.",
+          "title": "Model Interaction Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "model_interaction_id"
+      ],
+      "title": "ModelInteractionCancelled",
+      "type": "object"
+    },
     "ModelInteractionEnded": {
-      "description": "One streaming model call has ended, closing a MODEL_INTERACTION_STARTED.\n\nPublished exactly once for each :class:`ModelInteractionStarted`.",
+      "description": "One streaming model call has ended, closing a MODEL_INTERACTION_STARTED.",
       "properties": {
         "type": {
           "const": "model_interaction_ended",
@@ -1427,6 +1567,34 @@
       "title": "TokenUsage",
       "type": "object"
     },
+    "ToolApprovalRequestCancelled": {
+      "description": "A pending tool approval was cancelled before anyone resolved it.",
+      "properties": {
+        "type": {
+          "const": "tool_approval_request_cancelled",
+          "default": "tool_approval_request_cancelled",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_id",
+        "tool_name"
+      ],
+      "title": "ToolApprovalRequestCancelled",
+      "type": "object"
+    },
     "ToolApprovalRequested": {
       "description": "A gated tool call is awaiting a human approval decision.\n\nSits between :class:`ToolRequested` and :class:`ToolStartEvent`, sharing their\n``tool_id`` + ``tool_name``.",
       "properties": {
@@ -1515,6 +1683,69 @@
         "remember"
       ],
       "title": "ToolApprovalResolved",
+      "type": "object"
+    },
+    "ToolCancellationRequested": {
+      "description": "A request to cancel a tool call, running or awaiting approval, with its reason.",
+      "properties": {
+        "type": {
+          "const": "tool_cancellation_requested",
+          "default": "tool_cancellation_requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "reason": {
+          "const": "failover",
+          "description": "The agent went down, and its retry may not make the same call.",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_id",
+        "tool_name",
+        "reason"
+      ],
+      "title": "ToolCancellationRequested",
+      "type": "object"
+    },
+    "ToolCancelled": {
+      "description": "A tool invocation was cancelled before it finished.",
+      "properties": {
+        "type": {
+          "const": "tool_cancelled",
+          "default": "tool_cancelled",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "The name of the invoked tool. Cannot ALONE disambiguate two parallel calls to the same tool, hence the separate tool_id.",
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_id",
+        "tool_name"
+      ],
+      "title": "ToolCancelled",
       "type": "object"
     },
     "ToolEndEvent": {

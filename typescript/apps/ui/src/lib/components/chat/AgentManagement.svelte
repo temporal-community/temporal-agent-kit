@@ -1,20 +1,29 @@
 <script lang="ts">
-  import type { AgentDescriptor } from "$lib/api/types";
   import Chip from "$lib/components/primitives/Chip.svelte";
 
+  /* What a registry entry keeps listed while retired, and loses when deleted. */
+  const WORDS = {
+    agent: { listed: "sessions", starts: "new ones", noun: "sessions" },
+    suite: { listed: "runs", starts: "new ones", noun: "runs" }
+  } as const;
+
   interface Props {
-    agent: AgentDescriptor;
+    /** An agent's or an eval suite's registry entry. */
+    kind?: keyof typeof WORDS;
+    retired: boolean;
     busy?: boolean;
     /** Delete was asked once: the button now asks for the second, consequential press. */
     confirmingDelete?: boolean;
     failure?: string | null;
-    onEdit: () => void;
+    /** Opens the entry in the registration form; without it there is no Edit. */
+    onEdit?: () => void;
     onRetire: () => void;
     onRestore: () => void;
     onDelete: () => void;
   }
 
-  let { agent, busy = false, confirmingDelete = false, failure = null, onEdit, onRetire, onRestore, onDelete }: Props = $props();
+  let { kind = "agent", retired, busy = false, confirmingDelete = false, failure = null, onEdit, onRetire, onRestore, onDelete }: Props = $props();
+  const words = $derived(WORDS[kind]);
 
   const uid = $props.id();
 </script>
@@ -22,18 +31,18 @@
 <section class="manage" aria-labelledby={`${uid}-manage`}>
   <h4 class="kicker" id={`${uid}-manage`}>Manage</h4>
   <div class="manage-actions">
-    {#if agent.retired}
+    {#if retired}
       <Chip size="xs" fill="quiet" disabled={busy} onclick={onRestore}>Restore</Chip>
     {:else}
-      <Chip size="xs" fill="quiet" disabled={busy} onclick={onEdit}>Edit</Chip>
+      {#if onEdit}<Chip size="xs" fill="quiet" disabled={busy} onclick={onEdit}>Edit</Chip>{/if}
       <Chip size="xs" fill="quiet" disabled={busy} onclick={onRetire}>Retire</Chip>
     {/if}
     <Chip size="xs" fill={confirmingDelete ? "solid" : "quiet"} tone="error" disabled={busy} onclick={onDelete}>
-      {confirmingDelete ? "Delete, and drop its sessions from the list" : "Delete"}
+      {confirmingDelete ? `Delete, and drop its ${words.noun} from the list` : "Delete"}
     </Chip>
   </div>
-  {#if agent.retired}
-    <p class="note">Retired: its sessions are still listed and usable, but it starts no new ones until it is restored.</p>
+  {#if retired}
+    <p class="note">Retired: its {words.listed} are still listed and usable, but it starts no {words.starts} until it is restored.</p>
   {/if}
   {#if failure}<p class="form-error" role="alert">{failure}</p>{/if}
 </section>

@@ -214,6 +214,29 @@ describe("a caught-up attach", () => {
     assert.equal(statusCalls.length, 1, "nor probed for a drop it did not have");
   });
 
+  // A closed workflow's stream replays and ends; nothing more can arrive on it, and
+  // asking its status would have a worker replay its whole history every poll.
+  it("caught up on a closed session stops without polling its status", async () => {
+    const asked = [];
+    const { controller, attachCalls } = boot({
+      sessions: [{ ...session("wf-closed"), closed: true, execution_status: "COMPLETED" }],
+      streamFor: () => silent(),
+      statusFor: () => "COMPLETED",
+      agentStatusFor: (workflowId) => {
+        asked.push(workflowId);
+        return { current_turn: 1, turn_active: false, pending_turns: [] };
+      }
+    });
+    controller.idlePollMs = 20;
+
+    void controller.selectSession("wf-closed");
+    await waitFor("the closed workflow's stream to be attached", () => attachCalls.length === 1);
+    await sleep(300);
+
+    assert.equal(attachCalls.length, 1, "a closed workflow's stream is read once");
+    assert.deepEqual(asked, [], "a closed workflow's agent status is never polled");
+  });
+
   // An empty attach can also beat a turn the agent has started but not yet
   // published. The agent's status tells the two apart, for one Query.
   it("caught up while the agent still runs a turn reads again", async () => {

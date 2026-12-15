@@ -9,6 +9,13 @@ import type {
   ChatRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalRunsPage,
+  EvalSuitesResponse,
+  ExperimentDetail,
+  ExperimentRun,
+  ExperimentRunsPage,
   FileChunk,
   FileViewRequest,
   OKFGraph,
@@ -16,6 +23,8 @@ import type {
   RegisterAgentsResponse,
   Session,
   SessionsPage,
+  StartEvalRunRequest,
+  StartExperimentRequest,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -285,5 +294,79 @@ export class HttpAgentApi implements AgentApi {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request)
     });
+  }
+
+  async listEvalSuites(): Promise<EvalSuitesResponse> {
+    return json<EvalSuitesResponse>(apiPath("eval-suites"));
+  }
+
+  async registerEvalSuites(suites: AgentRegistration[]): Promise<EvalSuitesResponse> {
+    return json<EvalSuitesResponse>(apiPath("eval-suites"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ eval_suites: suites })
+    });
+  }
+
+  async evalSuiteRegistration(key: string): Promise<AgentRegistration> {
+    return json<AgentRegistration>(apiPath(`eval-suites/${encodeURIComponent(key)}/registration`));
+  }
+
+  async retireEvalSuite(key: string): Promise<void> {
+    await json<{ ok: boolean }>(apiPath(`eval-suites/${encodeURIComponent(key)}/retire`), { method: "POST" });
+  }
+
+  async deleteEvalSuite(key: string): Promise<void> {
+    await json<{ ok: boolean }>(apiPath(`eval-suites/${encodeURIComponent(key)}`), { method: "DELETE" });
+  }
+
+  async startEvalRun(request: StartEvalRunRequest): Promise<EvalRunSummary> {
+    return json<EvalRunSummary>(apiPath("evals"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request)
+    });
+  }
+
+  async listEvalRuns(options: { pageToken?: string } = {}): Promise<EvalRunsPage> {
+    const params = new URLSearchParams();
+    if (options.pageToken) params.set("page_token", options.pageToken);
+    const query = params.size ? `?${params}` : "";
+    return json<EvalRunsPage>(apiPath(`evals${query}`));
+  }
+
+  async getEvalRun(workflowId: WorkflowId, runId?: string): Promise<EvalRunDetail | null> {
+    const query = runId ? `?${new URLSearchParams({ run_id: runId })}` : "";
+    try {
+      return await json<EvalRunDetail>(apiPath(`evals/${encodeURIComponent(workflowId)}${query}`));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async startExperiment(request: StartExperimentRequest): Promise<ExperimentRun> {
+    return json<ExperimentRun>(apiPath("experiments"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request)
+    });
+  }
+
+  async listExperiments(options: { pageToken?: string } = {}): Promise<ExperimentRunsPage> {
+    const params = new URLSearchParams();
+    if (options.pageToken) params.set("page_token", options.pageToken);
+    const query = params.size ? `?${params}` : "";
+    return json<ExperimentRunsPage>(apiPath(`experiments${query}`));
+  }
+
+  async getExperiment(workflowId: WorkflowId, runId?: string): Promise<ExperimentDetail | null> {
+    const query = runId ? `?${new URLSearchParams({ run_id: runId })}` : "";
+    try {
+      return await json<ExperimentDetail>(apiPath(`experiments/${encodeURIComponent(workflowId)}${query}`));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 }

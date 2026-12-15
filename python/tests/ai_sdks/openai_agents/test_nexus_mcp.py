@@ -1,90 +1,129 @@
-# ABOUTME: Regression tests for _NexusGatewayMCPServer's map-shaped Nexus fields.
+# ABOUTME: Integration test for NexusMCPServer against a real dev server.
 #
-# nex-gen 0.2.1+ wraps additionalProperties (map-shaped) fields -- remote_tools,
-# arguments, result -- in a named dataclass instead of a plain dict. This is the
-# client-side counterpart to RegistryServiceHandler's own bugs (see
-# tests/nexus_mcp/test_registry_wire_shapes.py): reading a wrapper as a plain dict
-# fails with e.g. "'ListAgentEntriesOutputRemoteTools' object has no attribute 'get'",
-# and constructing a wrapper-typed field from a plain dict crashes on the real wire.
+# A workflow lists and calls the tools of a `temporalio.nexusmcp` service through the
+# OpenAI Agents adapter.
 #
-# workflow.create_nexus_client() only works inside a real workflow, so it's mocked here
-# rather than exercised over a live server.
+# Run with: bazel test //python/tests/ai_sdks/openai_agents:test_nexus_mcp
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+import uuid
+from collections.abc import AsyncGenerator
+from typing import Any
 
-from nexus_mcp.durable_tools_gateway.generated import (
-    CallToolOutput,
-    CallToolOutputResult,
-    ListAgentEntriesOutput,
-    ListAgentEntriesOutputRemoteTools,
-    ListAgentEntriesOutputRemoteToolsValueItem,
-)
+import nexusrpc
+import nexusrpc.handler
+import pytest_asyncio
+from pydantic import BaseModel
+from temporalio import nexusmcp, workflow
+from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
 
-from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import (
-    _NexusGatewayMCPServer,
-)
+with workflow.unsafe.imports_passed_through():
+    from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusMCPServer
+
+_DEV_SERVER_ARGS = [
+    # Endpoint registration is cached; 0s keeps create_nexus_endpoint visible immediately.
+    "--dynamic-config-value",
+    'system.system.refreshNexusEndpointsMinWait="0s"',
+]
+
+# A Nexus handler that raises is retried rather than failed, so an unbounded result() would hang.
+_RESULT_TIMEOUT_SECONDS = 30
 
 
-def _server() -> _NexusGatewayMCPServer:
-    return _NexusGatewayMCPServer(
-        agent_id="agent-1",
-        aliases=frozenset({"weather"}),
-        gateway_name="RegistryService",
-        gateway_endpoint="mcp-registry-endpoint",
-        display_name="agent-1-RegistryService-mcp-registry-endpoint",
-    )
+class EchoInput(BaseModel):
+    text: str
 
 
-@patch("temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp.workflow.create_nexus_client")
-async def test_list_tools_unwraps_remote_tools(mock_create_client: MagicMock) -> None:
-    mock_client = MagicMock()
-    mock_client.execute_operation = AsyncMock(
-        return_value=ListAgentEntriesOutput(
-            remote_tools=ListAgentEntriesOutputRemoteTools(
-                additional_properties={
-                    "weather": [
-                        ListAgentEntriesOutputRemoteToolsValueItem(
-                            additional_properties={
-                                "name": "weather_get_forecast",
-                                "description": "fake",
-                                "inputSchema": {"type": "object"},
-                            }
-                        )
-                    ]
-                }
-            )
+class EchoOutput(BaseModel):
+    echoed: str
+
+
+@nexusrpc.service(name="echo-tools")
+@nexusmcp.service
+class EchoService:
+    echo: nexusrpc.Operation[EchoInput, EchoOutput]
+    hidden: nexusrpc.Operation[EchoInput, str]
+
+
+@nexusrpc.handler.service_handler(service=EchoService)
+@nexusmcp.service_handler
+class EchoServiceHandler:
+    @nexusmcp.tool(description="Echo the text back.")
+    @nexusrpc.handler.sync_operation
+    async def echo(
+        self, ctx: nexusrpc.handler.StartOperationContext, input: EchoInput
+    ) -> EchoOutput:
+        return EchoOutput(echoed=input.text)
+
+    # Not marked with @nexusmcp.tool, so list_tools omits it.
+    @nexusrpc.handler.sync_operation
+    async def hidden(
+        self, ctx: nexusrpc.handler.StartOperationContext, input: EchoInput
+    ) -> str:
+        return input.text
+
+
+class CallerOutput(BaseModel):
+    name: str
+    tool_names: list[str]
+    result: dict[str, Any]
+    unknown_is_error: bool
+
+
+@workflow.defn
+class CallerWorkflow:
+    @workflow.run
+    async def run(self, endpoint: str) -> CallerOutput:
+        server = NexusMCPServer("echo-tools", endpoint)
+        tools = await server.list_tools()
+        result = await server.call_tool("echo", {"text": "hi"})
+        unknown = await server.call_tool("missing", {})
+        return CallerOutput(
+            name=server.name,
+            tool_names=[tool.name for tool in tools],
+            result=result.structured_content or {},
+            unknown_is_error=unknown.is_error,
         )
+
+
+@pytest_asyncio.fixture(scope="module")
+async def env() -> AsyncGenerator[WorkflowEnvironment, None]:
+    env = await WorkflowEnvironment.start_local(
+        data_converter=pydantic_data_converter,
+        dev_server_extra_args=_DEV_SERVER_ARGS,
     )
-    mock_create_client.return_value = mock_client
-    server = _server()
-
-    tools = await server.list_tools()
-
-    assert [t.name for t in tools] == ["weather_get_forecast"]
-    assert server._remote_routes == {"weather_get_forecast": "weather"}
+    yield env
+    await env.shutdown()
 
 
-@patch("temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp.workflow.create_nexus_client")
-async def test_call_tool_wraps_arguments_and_unwraps_result(mock_create_client: MagicMock) -> None:
-    mock_client = MagicMock()
-    mock_client.execute_operation = AsyncMock(
-        return_value=CallToolOutput(
-            result=CallToolOutputResult(
-                additional_properties={
-                    "content": [{"type": "text", "text": "42"}],
-                    "isError": False,
-                }
-            )
+async def test_server_lists_and_calls_nexus_tools(env: WorkflowEnvironment) -> None:
+    endpoint_name = f"echo-endpoint-{uuid.uuid4()}"
+    nexus_task_queue = f"echo-nexus-{uuid.uuid4()}"
+    caller_task_queue = f"caller-{uuid.uuid4()}"
+    await env.create_nexus_endpoint(endpoint_name, nexus_task_queue)
+
+    async with Worker(
+        env.client,
+        task_queue=nexus_task_queue,
+        nexus_service_handlers=[EchoServiceHandler()],
+    ), Worker(
+        env.client,
+        task_queue=caller_task_queue,
+        workflows=[CallerWorkflow],
+    ):
+        handle = await env.client.start_workflow(
+            CallerWorkflow.run,
+            endpoint_name,
+            id=f"caller-{uuid.uuid4()}",
+            task_queue=caller_task_queue,
         )
-    )
-    mock_create_client.return_value = mock_client
-    server = _server()
-    server._remote_routes = {"weather_get_forecast": "weather"}
+        result = await asyncio.wait_for(handle.result(), _RESULT_TIMEOUT_SECONDS)
 
-    result = await server.call_tool("weather_get_forecast", {"city": "NYC"})
-
-    call_tool_input = mock_client.execute_operation.await_args.args[1]
-    assert call_tool_input.arguments.additional_properties == {"city": "NYC"}
-    assert result.content[0].text == "42"
+    assert result.name == "echo-tools"
+    assert result.tool_names == ["echo"]
+    assert result.result == {"echoed": "hi"}
+    assert result.unknown_is_error is True

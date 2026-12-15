@@ -1,12 +1,23 @@
 /**
- * Registering agents from the console: the form's rows and their checks, reading an
- * `agents.toml` and the schema files it names (chosen one by one, as a folder, or as a zip the
+ * Registering agents and eval suites from the console: the form's rows and their checks, reading
+ * an `agents.toml` and the schema files it names (chosen one by one, as a folder, or as a zip the
  * console downloaded), and writing the zip a download saves. The checks are the server's
  * `agents.toml` rules, so a bad entry is refused before it is sent; the server checks again.
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { parse, stringify } from "smol-toml";
 import type { AgentRegistration, JsonRecord } from "$lib/api/types";
+
+/** Which of the registry's tables a form registers: `[[agents]]` or `[[eval_suites]]`. */
+export type RegistryKind = "agents" | "eval_suites";
+
+/* How each table's entries differ: the schema document's field naming the workflow it
+   describes, and whether an entry needs a schema at all. A suite does, since it is how the
+   server knows its evaluators. */
+const KINDS: Record<RegistryKind, { names: "agent" | "eval_suite"; schemaRequired: boolean }> = {
+  agents: { names: "agent", schemaRequired: false },
+  eval_suites: { names: "eval_suite", schemaRequired: true }
+};
 
 /** What the console needs to change the server's registry. */
 export interface AgentRegistryActions {
@@ -52,7 +63,7 @@ export function rowFromRegistration(registration: AgentRegistration): Registrati
  * The registrations the rows describe, or each row's problems. A key or workflow type given
  * twice is a problem on its later row, so the first stays as written.
  */
-export function checkRows(rows: RegistrationRow[]): { registrations: AgentRegistration[] } | { problems: RowProblems[] } {
+export function checkRows(rows: RegistrationRow[], kind: RegistryKind = "agents"): { registrations: AgentRegistration[] } | { problems: RowProblems[] } {
   const problems: RowProblems[] = rows.map(() => ({}));
   const keys = new Map<string, number>();
   const types = new Map<string, number>();
@@ -71,8 +82,9 @@ export function checkRows(rows: RegistrationRow[]): { registrations: AgentRegist
     if (type && !types.has(type)) types.set(type, index);
 
     let schema: JsonRecord | null = null;
+    if (!row.schema.trim() && KINDS[kind].schemaRequired) found.schema = "Required.";
     if (row.schema.trim()) {
-      const parsed = schemaDocument(row.schema, type);
+      const parsed = schemaDocument(row.schema, type, KINDS[kind].names);
       if ("problem" in parsed) found.schema = parsed.problem;
       else schema = parsed.document;
     }
@@ -89,7 +101,7 @@ export function checkRows(rows: RegistrationRow[]): { registrations: AgentRegist
   return problems.some((found) => Object.keys(found).length > 0) ? { problems } : { registrations };
 }
 
-function schemaDocument(text: string, workflowType: string): { document: JsonRecord } | { problem: string } {
+function schemaDocument(text: string, workflowType: string, names: "agent" | "eval_suite"): { document: JsonRecord } | { problem: string } {
   let document: unknown;
   try {
     document = JSON.parse(text);
@@ -99,9 +111,9 @@ function schemaDocument(text: string, workflowType: string): { document: JsonRec
   if (typeof document !== "object" || document === null || Array.isArray(document)) {
     return { problem: "A schema document is a JSON object." };
   }
-  const agent = (document as JsonRecord).agent;
-  if (workflowType && agent !== workflowType) {
-    return { problem: `Describes the workflow ${JSON.stringify(agent ?? null)}, not ${JSON.stringify(workflowType)}.` };
+  const described = (document as JsonRecord)[names];
+  if (workflowType && described !== workflowType) {
+    return { problem: `Describes the workflow ${JSON.stringify(described ?? null)}, not ${JSON.stringify(workflowType)}.` };
   }
   return { document: document as JsonRecord };
 }
@@ -124,7 +136,7 @@ export interface ImportedRows {
  * came with paths, and otherwise matched by file name. Keys the format does not name are
  * ignored, as the server ignores them.
  */
-export function rowsFromFiles(files: ChosenFile[]): ImportedRows | { error: string } {
+export function rowsFromFiles(files: ChosenFile[], kind: RegistryKind = "agents"): ImportedRows | { error: string } {
   const registries = files.filter((file) => file.path.toLowerCase().endsWith(".toml"));
   if (registries.length === 0) return { error: "Choose an agents.toml." };
   if (registries.length > 1) {
@@ -137,9 +149,9 @@ export function rowsFromFiles(files: ChosenFile[]): ImportedRows | { error: stri
   } catch (error) {
     return { error: `${registry.path} is not TOML: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const entries = (raw as { agents?: unknown }).agents;
+  const entries = (raw as Record<string, unknown>)[kind];
   if (!Array.isArray(entries) || entries.length === 0) {
-    return { error: `${registry.path} has no [[agents]] entries.` };
+    return { error: `${registry.path} has no [[${kind}]] entries.` };
   }
 
   const folder = dirname(registry.path);

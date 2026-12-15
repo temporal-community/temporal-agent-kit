@@ -139,6 +139,70 @@
       "title": "RegisteredAgent",
       "type": "object"
     },
+    "RegisteredEvalSuite": {
+      "description": "One eval suite in the registry, as it was registered.",
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "workflow_type": {
+          "title": "Workflow Type",
+          "type": "string"
+        },
+        "task_queue": {
+          "title": "Task Queue",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "schema_document": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Schema Document",
+          "type": "object"
+        },
+        "checks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "observations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Observations",
+          "type": "array"
+        },
+        "retired": {
+          "default": false,
+          "title": "Retired",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "workflow_type",
+        "task_queue",
+        "label",
+        "description",
+        "schema_document",
+        "checks",
+        "observations",
+        "retired"
+      ],
+      "title": "RegisteredEvalSuite",
+      "type": "object"
+    },
     "RegistryRead": {
       "description": "A ``read``'s input, which carries nothing.",
       "properties": {},
@@ -146,7 +210,7 @@
       "type": "object"
     },
     "RegistrySnapshot": {
-      "description": "The whole registry: every agent type, by key.",
+      "description": "The whole registry: every agent type and every eval suite, each by key.",
       "properties": {
         "agents": {
           "additionalProperties": {
@@ -154,10 +218,18 @@
           },
           "title": "Agents",
           "type": "object"
+        },
+        "eval_suites": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RegisteredEvalSuite"
+          },
+          "title": "Eval Suites",
+          "type": "object"
         }
       },
       "required": [
-        "agents"
+        "agents",
+        "eval_suites"
       ],
       "title": "RegistrySnapshot",
       "type": "object"

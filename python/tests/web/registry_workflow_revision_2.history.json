@@ -1,0 +1,377 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-09T23:37:19.322741240Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1048587",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "AgentKitRegistry"
+        },
+        "taskQueue": {
+          "name": "test-8bb8e64b-agent-kit-registry",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJyZWdpc3RyeSI6eyJzbmFwc2hvdCI6eyJhZ2VudHMiOnt9LCJldmFsX3N1aXRlcyI6e319LCJ2ZXJzaW9uIjowfSwicmV2aXNpb24iOjJ9"
+            }
+          ]
+        },
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "01a25d2b-28da-7b4c-bdaf-92a4b9012b34",
+        "identity": "12@claude-temporal-agent-harness",
+        "firstExecutionRunId": "01a25d2b-28da-7b4c-bdaf-92a4b9012b34",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "workflowId": "test-8bb8e64b-agent-kit-registry",
+        "priority": {}
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-09T23:37:19.322789323Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1048588",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "test-8bb8e64b-agent-kit-registry",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-09T23:37:19.324979448Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1048592",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "12@claude-temporal-agent-harness",
+        "requestId": "1ac2db22-8774-4dfb-8739-da533948c934",
+        "historySizeBytes": "426",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        }
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-09T23:37:19.332191407Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1048596",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3",
+        "identity": "12@claude-temporal-agent-harness",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        },
+        "sdkMetadata": {
+          "coreUsedFlags": [
+            4,
+            1,
+            2,
+            3
+          ],
+          "sdkName": "temporal-python",
+          "sdkVersion": "1.36.1"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-09T23:37:19.332421948Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId": "1048597",
+      "workflowExecutionUpdateAcceptedEventAttributes": {
+        "protocolInstanceId": "41a0d990-4ba0-4de1-b517-3ee78a9773d6",
+        "acceptedRequestMessageId": "41a0d990-4ba0-4de1-b517-3ee78a9773d6/request",
+        "acceptedRequestSequencingEventId": "2",
+        "acceptedRequest": {
+          "meta": {
+            "updateId": "41a0d990-4ba0-4de1-b517-3ee78a9773d6",
+            "identity": "12@claude-temporal-agent-harness"
+          },
+          "input": {
+            "name": "write",
+            "args": {
+              "payloads": [
+                {
+                  "metadata": {
+                    "encoding": "anNvbi9wbGFpbg=="
+                  },
+                  "data": "eyJzbmFwc2hvdCI6eyJhZ2VudHMiOnsiYSI6eyJrZXkiOiJhIiwid29ya2Zsb3dfdHlwZSI6IkFBZ2VudCIsInRhc2tfcXVldWUiOiJhLXF1ZXVlIiwibGFiZWwiOiJBIiwiZGVzY3JpcHRpb24iOiJUaGUgYSBhZ2VudC4iLCJzY2hlbWFfZG9jdW1lbnQiOm51bGwsInN0YXJ0IjpudWxsLCJyZXRpcmVkIjpmYWxzZX19LCJldmFsX3N1aXRlcyI6e319LCJleHBlY3RlZCI6MH0="
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-09T23:37:19.332502073Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId": "1048598",
+      "workflowExecutionUpdateCompletedEventAttributes": {
+        "meta": {
+          "updateId": "41a0d990-4ba0-4de1-b517-3ee78a9773d6",
+          "identity": "12@claude-temporal-agent-harness"
+        },
+        "outcome": {
+          "success": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "MQ=="
+              }
+            ]
+          }
+        },
+        "acceptedEventId": "5"
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-09T23:37:19.334969282Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1048606",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "12@claude-temporal-agent-harness-c3c9b934f4484fde9e97b1e0a8515895",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "test-8bb8e64b-agent-kit-registry"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-09T23:37:19.335338240Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1048607",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "7",
+        "identity": "12@claude-temporal-agent-harness",
+        "requestId": "84b20fb0-f990-45c2-9ae9-bcda35c43978",
+        "historySizeBytes": "1286",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        }
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-09T23:37:19.337345323Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1048608",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "7",
+        "startedEventId": "8",
+        "identity": "12@claude-temporal-agent-harness",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-09T23:37:19.337385115Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId": "1048609",
+      "workflowExecutionUpdateAcceptedEventAttributes": {
+        "protocolInstanceId": "30f3baa2-76d4-4a14-9b84-21e1c26ac84b",
+        "acceptedRequestMessageId": "30f3baa2-76d4-4a14-9b84-21e1c26ac84b/request",
+        "acceptedRequestSequencingEventId": "7",
+        "acceptedRequest": {
+          "meta": {
+            "updateId": "30f3baa2-76d4-4a14-9b84-21e1c26ac84b",
+            "identity": "12@claude-temporal-agent-harness"
+          },
+          "input": {
+            "name": "write",
+            "args": {
+              "payloads": [
+                {
+                  "metadata": {
+                    "encoding": "anNvbi9wbGFpbg=="
+                  },
+                  "data": "eyJzbmFwc2hvdCI6eyJhZ2VudHMiOnsiYSI6eyJrZXkiOiJhIiwid29ya2Zsb3dfdHlwZSI6IkFBZ2VudCIsInRhc2tfcXVldWUiOiJhLXF1ZXVlIiwibGFiZWwiOiJBIiwiZGVzY3JpcHRpb24iOiJUaGUgYSBhZ2VudC4iLCJzY2hlbWFfZG9jdW1lbnQiOm51bGwsInN0YXJ0IjpudWxsLCJyZXRpcmVkIjpmYWxzZX0sImIiOnsia2V5IjoiYiIsIndvcmtmbG93X3R5cGUiOiJCQWdlbnQiLCJ0YXNrX3F1ZXVlIjoiYi1xdWV1ZSIsImxhYmVsIjoiQiIsImRlc2NyaXB0aW9uIjoiVGhlIGIgYWdlbnQuIiwic2NoZW1hX2RvY3VtZW50IjpudWxsLCJzdGFydCI6bnVsbCwicmV0aXJlZCI6ZmFsc2V9fSwiZXZhbF9zdWl0ZXMiOnsicyI6eyJrZXkiOiJzIiwid29ya2Zsb3dfdHlwZSI6IlNFdmFscyIsInRhc2tfcXVldWUiOiJzLXF1ZXVlIiwibGFiZWwiOiJTIiwiZGVzY3JpcHRpb24iOiJUaGUgcyBzdWl0ZS4iLCJzY2hlbWFfZG9jdW1lbnQiOnsiZXZhbF9zdWl0ZSI6IlNFdmFscyIsImNoZWNrcyI6WyJjIl0sIm9ic2VydmF0aW9ucyI6W119LCJjaGVja3MiOlsiYyJdLCJvYnNlcnZhdGlvbnMiOltdLCJyZXRpcmVkIjpmYWxzZX19fSwiZXhwZWN0ZWQiOjF9"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-09T23:37:19.337396407Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId": "1048610",
+      "workflowExecutionUpdateCompletedEventAttributes": {
+        "meta": {
+          "updateId": "30f3baa2-76d4-4a14-9b84-21e1c26ac84b",
+          "identity": "12@claude-temporal-agent-harness"
+        },
+        "outcome": {
+          "success": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "Mg=="
+              }
+            ]
+          }
+        },
+        "acceptedEventId": "10"
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-09T23:37:19.340160240Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1048618",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "12@claude-temporal-agent-harness-c3c9b934f4484fde9e97b1e0a8515895",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "test-8bb8e64b-agent-kit-registry"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-09T23:37:19.340443240Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1048619",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "12",
+        "identity": "12@claude-temporal-agent-harness",
+        "requestId": "a999d150-96ec-4981-8af1-e8cd2a804e00",
+        "historySizeBytes": "2637",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        }
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-09T23:37:19.342280282Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1048620",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "12",
+        "startedEventId": "13",
+        "identity": "12@claude-temporal-agent-harness",
+        "workerVersion": {
+          "buildId": "a33e82f2bc2e643822e6313b1f5c79a3"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-09T23:37:19.342317490Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId": "1048621",
+      "workflowExecutionUpdateAcceptedEventAttributes": {
+        "protocolInstanceId": "d98316bd-1fed-47ff-98c9-8269c8642443",
+        "acceptedRequestMessageId": "d98316bd-1fed-47ff-98c9-8269c8642443/request",
+        "acceptedRequestSequencingEventId": "12",
+        "acceptedRequest": {
+          "meta": {
+            "updateId": "d98316bd-1fed-47ff-98c9-8269c8642443",
+            "identity": "12@claude-temporal-agent-harness"
+          },
+          "input": {
+            "name": "ensure_revision",
+            "args": {
+              "payloads": [
+                {
+                  "metadata": {
+                    "encoding": "anNvbi9wbGFpbg=="
+                  },
+                  "data": "Mw=="
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-09T23:37:19.342328490Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId": "1048622",
+      "workflowExecutionUpdateCompletedEventAttributes": {
+        "meta": {
+          "updateId": "d98316bd-1fed-47ff-98c9-8269c8642443",
+          "identity": "12@claude-temporal-agent-harness"
+        },
+        "outcome": {
+          "success": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "YmluYXJ5L251bGw="
+                }
+              }
+            ]
+          }
+        },
+        "acceptedEventId": "15"
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-09T23:37:19.342475365Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW",
+      "taskId": "1048623",
+      "workflowExecutionContinuedAsNewEventAttributes": {
+        "newExecutionRunId": "8bcdda09-9b08-4ee9-9630-e970246c3a91",
+        "workflowType": {
+          "name": "AgentKitRegistry"
+        },
+        "taskQueue": {
+          "name": "test-8bb8e64b-agent-kit-registry",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJyZWdpc3RyeSI6eyJzbmFwc2hvdCI6eyJhZ2VudHMiOnsiYSI6eyJrZXkiOiJhIiwid29ya2Zsb3dfdHlwZSI6IkFBZ2VudCIsInRhc2tfcXVldWUiOiJhLXF1ZXVlIiwibGFiZWwiOiJBIiwiZGVzY3JpcHRpb24iOiJUaGUgYSBhZ2VudC4iLCJzY2hlbWFfZG9jdW1lbnQiOm51bGwsInN0YXJ0IjpudWxsLCJyZXRpcmVkIjpmYWxzZX0sImIiOnsia2V5IjoiYiIsIndvcmtmbG93X3R5cGUiOiJCQWdlbnQiLCJ0YXNrX3F1ZXVlIjoiYi1xdWV1ZSIsImxhYmVsIjoiQiIsImRlc2NyaXB0aW9uIjoiVGhlIGIgYWdlbnQuIiwic2NoZW1hX2RvY3VtZW50IjpudWxsLCJzdGFydCI6bnVsbCwicmV0aXJlZCI6ZmFsc2V9fSwiZXZhbF9zdWl0ZXMiOnsicyI6eyJrZXkiOiJzIiwid29ya2Zsb3dfdHlwZSI6IlNFdmFscyIsInRhc2tfcXVldWUiOiJzLXF1ZXVlIiwibGFiZWwiOiJTIiwiZGVzY3JpcHRpb24iOiJUaGUgcyBzdWl0ZS4iLCJzY2hlbWFfZG9jdW1lbnQiOnsiZXZhbF9zdWl0ZSI6IlNFdmFscyIsImNoZWNrcyI6WyJjIl0sIm9ic2VydmF0aW9ucyI6W119LCJjaGVja3MiOlsiYyJdLCJvYnNlcnZhdGlvbnMiOltdLCJyZXRpcmVkIjpmYWxzZX19fSwidmVyc2lvbiI6Mn0sInJldmlzaW9uIjozfQ=="
+            }
+          ]
+        },
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "workflowTaskCompletedEventId": "14",
+        "inheritBuildId": true
+      }
+    }
+  ]
+}

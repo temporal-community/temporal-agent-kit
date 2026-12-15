@@ -290,7 +290,6 @@ export function traceSteps(rows: readonly ReplayLogRow[]): TraceStep[] {
           if (row.status !== "awaiting") fold.decidedBy = evaluatorName(row.evaluator);
           break;
         case "auto_approval_evaluation_error":
-        case "auto_approval_evaluation_superseded":
           fold.evaluating = null;
           break;
         case "tool_approval_resolved": {

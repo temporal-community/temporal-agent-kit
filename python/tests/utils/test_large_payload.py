@@ -13,6 +13,7 @@ import pytest
 from moto.server import ThreadedMotoServer
 from temporalio.api.common.v1 import Payload
 from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.converter import StorageDriverRetrieveContext, StorageDriverStoreContext
 
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_SIZE_THRESHOLD,
@@ -87,11 +88,11 @@ async def test_local_driver_round_trip(tmp_path):
     [driver] = local_payload_storage(base_dir=tmp_path).drivers
 
     payload = Payload(metadata={"encoding": b"json/plain"}, data=b"y" * 2_000_000)
-    claims = await driver.store(_ctx(), [payload])
+    claims = await driver.store(StorageDriverStoreContext(), [payload])
     assert len(claims) == 1
     assert list(tmp_path.glob("*.bin")), "payload should have landed on disk"
 
-    [restored] = await driver.retrieve(_ctx(), claims)
+    [restored] = await driver.retrieve(StorageDriverRetrieveContext(), claims)
     assert restored.data == payload.data
     assert restored.metadata["encoding"] == b"json/plain"
 
@@ -101,7 +102,7 @@ async def test_local_driver_rejects_a_traversing_claim_key(tmp_path):
     from temporalio.converter import StorageDriverClaim
 
     with pytest.raises(ValueError, match="invalid storage claim key"):
-        await driver.retrieve(_ctx(), [StorageDriverClaim(claim_data={"key": "../x"})])
+        await driver.retrieve(StorageDriverRetrieveContext(), [StorageDriverClaim(claim_data={"key": "../x"})])
 
 
 def test_the_shared_default_is_local_storage():
@@ -127,15 +128,14 @@ async def test_s3_storage_round_trip(s3_server):
 
     payload = Payload(metadata={"encoding": b"json/plain"}, data=b"x" * 3_000_000)
 
-    # The store/retrieve context args are unused by S3StorageDriver beyond
-    # `context.target` (None here -> no namespace segment).
-    claims = await driver.store(_ctx(), [payload])
+    # Default contexts: no target and no namespace, so the key has no namespace segment.
+    claims = await driver.store(StorageDriverStoreContext(), [payload])
     assert len(claims) == 1
 
     objects = boto3.client("s3", endpoint_url=s3_server).list_objects_v2(Bucket=BUCKET)
     assert objects.get("KeyCount", 0) == 1, "payload should have landed in S3"
 
-    [restored] = await driver.retrieve(_ctx(), claims)
+    [restored] = await driver.retrieve(StorageDriverRetrieveContext(), claims)
     assert restored.data == payload.data
     assert restored.metadata["encoding"] == b"json/plain"
 
@@ -156,9 +156,3 @@ def test_with_large_payload_offload_refuses_to_clobber_existing_storage(tmp_path
     )
     with pytest.raises(ValueError, match="already has external_storage"):
         with_large_payload_offload(already, local_payload_storage(base_dir=tmp_path))
-
-
-def _ctx():
-    """A minimal store/retrieve context. S3StorageDriver only reads
-    `context.target`; a simple object with `target=None` suffices."""
-    return type("Ctx", (), {"target": None})()

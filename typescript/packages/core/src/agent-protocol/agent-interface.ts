@@ -350,6 +350,12 @@ export const AgentConfigSchema = z.object({
     .nonnegative()
     .nullish()
     .transform((v) => v ?? null),
+  // Whether model activities publish reply, thought summary and annotation deltas. Null leaves the
+  // agent's default (`streamModelDeltasDefault`) in force.
+  stream_model_deltas: z
+    .boolean()
+    .nullish()
+    .transform((v) => v ?? null),
   // Admitted when the agent starts, as its first message. For a starter that can only start a
   // workflow, such as a Temporal Schedule.
   initial_message: AgentMessageSchema.nullish().transform((v) => v ?? null),

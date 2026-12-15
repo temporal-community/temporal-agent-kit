@@ -11,7 +11,22 @@ export type PaneKind =
   | "bay"
   | "setup"
   | "releases"
-  | "capabilities";
+  | "capabilities"
+  | "suiteBay"
+  | "evalsOverview"
+  | "evalScores"
+  | "experimentResults"
+  | "experimentDiagnostics"
+  | "experimentCost"
+  | "experimentOverview";
+
+/** The desks shown with no session open, each a place or one of evals' sections. */
+export type Desk = "home" | "evalsHome" | "evals" | "experiments";
+
+/** An experiment's reports: the experiments desk shows one at a time beside the experiment. */
+export const EXPERIMENT_REPORTS = ["experimentResults", "experimentDiagnostics", "experimentCost"] as const satisfies readonly PaneKind[];
+export type ExperimentReport = (typeof EXPERIMENT_REPORTS)[number];
+export const isExperimentReport = (kind: PaneKind): kind is ExperimentReport => (EXPERIMENT_REPORTS as readonly PaneKind[]).includes(kind);
 
 export interface PaneMeta {
   /** Uppercase eyebrow shown in the pane header and on the collapsed spine. */
@@ -54,10 +69,11 @@ export interface PaneMeta {
    */
   optIn?: boolean;
   /**
-   * A pane of the console's home, the desk with no session open. A session's desk never
-   * offers one in its launcher or opens one from a link: they describe no run.
+   * The desk with no session open that this pane belongs to: Home; evals' own landing; or its
+   * eval runs or experiments. A session's desk never offers one in its launcher or opens one
+   * from a link: they describe no run.
    */
-  home?: boolean;
+  desk?: Desk;
 }
 
 /*
@@ -167,7 +183,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     minSize: 360,
     content: "viewport",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   setup: {
     kindLabel: "Setup",
@@ -177,7 +193,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     narrowSize: 464,
     content: "document",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   releases: {
     kindLabel: "Releases",
@@ -187,7 +203,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     narrowSize: 464,
     content: "viewport",
     titleNames: "kind",
-    home: true
+    desk: "home"
   },
   capabilities: {
     kindLabel: "Features",
@@ -198,8 +214,28 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
     /* The column that stretches over spare room on the home desk. */
     flexible: true,
     titleNames: "kind",
-    home: true
-  }
+    desk: "home"
+  },
+  /* The registered eval suites on Home, as the bay lists agents: what is registered, not how. */
+  suiteBay: {
+    kindLabel: "Eval suites",
+    accent: "--accent",
+    defaultSize: 600,
+    minSize: 360,
+    content: "viewport",
+    titleNames: "kind",
+    desk: "home"
+  },
+  /* Evals' landing: what eval suites, eval runs and experiments are, and the way into each. */
+  evalsOverview: { kindLabel: "Evals", accent: "--accent", defaultSize: 640, minSize: 320, content: "document", flexible: true, titleNames: "kind", desk: "evalsHome" },
+  /* The evals desk: the results of the run picked in its sidebar's list of runs. */
+  evalScores: { kindLabel: "Eval results", accent: "--accent", defaultSize: 420, minSize: 340, content: "document", flexible: true, titleNames: "subject", desk: "evals" },
+  /* The experiments desk: the experiment picked in the sidebar's list, and one of its reports. */
+  experimentResults: { kindLabel: "Experiment results", accent: "--accent", defaultSize: 640, minSize: 420, content: "document", flexible: true, titleNames: "subject", desk: "experiments" },
+  experimentDiagnostics: { kindLabel: "Evaluator diagnostics", accent: "--accent", defaultSize: 560, minSize: 400, content: "document", flexible: true, titleNames: "subject", desk: "experiments" },
+  /* The experiment's top-level view: its setup, and the switch for the one report beside it. */
+  experimentOverview: { kindLabel: "Experiment", accent: "--accent", defaultSize: 480, minSize: 340, content: "document", titleNames: "subject", desk: "experiments" },
+  experimentCost: { kindLabel: "Cost and performance", accent: "--model", defaultSize: 560, minSize: 400, content: "document", flexible: true, titleNames: "subject", desk: "experiments" }
 };
 
 /**
@@ -211,7 +247,7 @@ export const PANE_META: Record<PaneKind, PaneMeta> = {
  * nothing else, so "root" had stopped distinguishing anything. Derived from
  * PANE_META rather than restated, so a new kind is in both by existing.
  */
-export const PANE_KINDS = (Object.keys(PANE_META) as PaneKind[]).filter((kind) => !PANE_META[kind].home);
+export const PANE_KINDS = (Object.keys(PANE_META) as PaneKind[]).filter((kind) => !PANE_META[kind].desk);
 
 /** A folded label. Wide enough for a sideways kind and a status pixel. */
 export const SPINE_SIZE = 42;
@@ -232,7 +268,14 @@ const SINGLETON_KINDS = new Set<PaneKind>([
   "bay",
   "setup",
   "releases",
-  "capabilities"
+  "capabilities",
+  "suiteBay",
+  "evalsOverview",
+  "evalScores",
+  "experimentResults",
+  "experimentDiagnostics",
+  "experimentCost",
+  "experimentOverview"
 ]);
 
 export function isSingletonKind(kind: PaneKind): boolean {

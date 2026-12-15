@@ -39,13 +39,36 @@ cp .env.example .env.local
 ```
 
 Set the creds for whichever agents you'll run: `OPENAI_API_KEY` (react_agent, openai_hello,
-pydantic_ai_hello, strands_hello) and/or `GEMINI_API_KEY` (monty, wiki, coding, code_mode_memory).
-The default committed `temporal.local.toml` profile points at a local Temporal dev server.
+pydantic_ai_hello, strands_hello, agent_dag), `GEMINI_API_KEY` (gemini_hello, monty, auto_mode,
+code_mode_memory), and/or `ANTHROPIC_API_KEY` (claude_agent_sdk_hello). The default committed
+`temporal.local.toml` profile points at a local Temporal dev server.
+
+### All examples behind one UI
+
+The **root** justfile runs every example agent at once so the UI lists them all. From the project
+root, each in its own terminal:
+
+```bash
+just temporal          # local Temporal dev server; skip if you bring your own
+just dev               # the server, every example's worker, and the Agent DAG studio; Ctrl-C stops them all
+```
+
+Open <http://localhost:8000> and pick an agent from the list to create a session.
+
+![The console's Agent Bay listing every example agent, hello examples first](../images/console-agent-bay.png)
+
+`server`, `workers`, and `dev` also take example names (the directory under `python/examples/`, e.g.
+`monty` or `auto_mode`) to run only those: `just dev monty auto_mode` serves just their agents and
+starts just their workers, and `just workers tictactoe` adds one more worker beside a running
+stack. From an example's own directory, `just dev` does the same for that example. The server
+registers the named examples' agents when it starts and keeps every agent it has registered, so
+agents from an earlier run stay listed; retire or delete them in the console or with
+`temporal-agent-kit agents delete <key>`.
 
 ### One example, standalone
 
-Each example runs on its own from its directory — [`python/examples/monty`](../../python/examples/monty) (a
-conversational Code Mode travel agent + a subagent variant) is the best starting point:
+Each example also runs on its own from its directory — [`python/examples/monty`](../../python/examples/monty) (a
+conversational Code Mode travel agent + a subagent variant) is a good starting point:
 
 ```bash
 cd python/examples/monty
@@ -59,36 +82,21 @@ Open <http://localhost:8000> and pick an agent. Every example follows the same r
 `typescript/apps/ui/` with the Node and pnpm Bazel pins, so a change there shows up on the next
 `just server`.
 
-### All examples behind one UI
+### Agents and their setup
 
-The **root** justfile runs every example agent at once so the UI lists them all. From the project root,
-each in its own terminal:
-
-```bash
-just temporal          # local Temporal dev server; skip if you bring your own
-just dev               # starts the server and all eight workers in one terminal; Ctrl-C stops them all
-```
-
-
-`server`, `workers`, and `dev` also take example names (the directory under `python/examples/`, e.g.
-`monty` or `auto_mode`) to run only those: `just dev monty auto_mode` serves just their agents and
-starts just their workers, and `just workers tictactoe` adds one more worker beside a running
-stack. From an example's own directory, `just dev` does the same for that example. The server
-registers the named examples' agents when it starts and keeps every agent it has registered, so
-agents from an earlier run stay listed; retire or delete them in the console or with
-`temporal-agent-kit agents delete <key>`.
-
-Then create a session for any agent in the UI. A few need extra setup or a client:
+A few agents need extra setup or a client:
 
 | Agent | Needs |
 |---|---|
 | OpenAI Hello · Pydantic AI Hello · Strands Hello | `OPENAI_API_KEY`; chat directly in the UI |
+| Gemini Hello | `GEMINI_API_KEY`; chat directly in the UI |
+| Claude Agent SDK Hello | `ANTHROPIC_API_KEY`, or Claude Code authenticated on the worker host ([readme](../../python/examples/claude_agent_sdk_hello/README.md)); chat directly in the UI |
 | Monty (both) | `GEMINI_API_KEY`; chat directly in the UI |
-| Travel agent (Jev Auto mode) | `GEMINI_API_KEY` **and** `TYPESAFE_API_KEY`; Monty with [auto mode](approvals.md#auto-mode--letting-code-or-a-model-decide) judging its gated calls ([readme](../../python/examples/auto_mode/README.md)); chat directly in the UI |
-| Tic-Tac-Toe (TypeSafe) | `TYPESAFE_API_KEY`; no LLM — every move is a [TypeSafe](https://docs.typesafe.ai) System One judgment ([readme](../../python/examples/tictactoe/README.md)); send `new_game` then `play` in the UI, or `just tictactoe-play` for its board |
 | ReAct Agent | `OPENAI_API_KEY`; the **F1 MCP server** at `F1_MCP_SERVER_HOME` ([setup](../../python/examples/react_agent/README.md#the-f1-mcp-server)); `just react-client` to answer its `ask_user` (chat alone works in the UI) |
+| Travel agent (Jev Auto mode) | `GEMINI_API_KEY` **and** `TYPESAFE_API_KEY`; Monty with [auto mode](approvals.md#auto-mode--letting-code-or-a-model-decide) judging its gated calls ([readme](../../python/examples/auto_mode/README.md)); chat directly in the UI |
 | Code Mode Memory | `GEMINI_API_KEY`; long-term memory on the worker's disk, shared by sessions given the same `memory_dir` ([readme](../../python/examples/code_mode_memory/README.md)); chat directly in the UI |
-| Agent DAG Studio | `OPENAI_API_KEY`; an agent writes a Python flow of agents that Code Mode runs as subagents ([readme](../../python/examples/agent_dag/README.md)); best in its own UI, **`just agent-dag-studio`** |
+| Tic-Tac-Toe (TypeSafe) | `TYPESAFE_API_KEY`; no LLM — every move is a [TypeSafe](https://docs.typesafe.ai) System One judgment ([readme](../../python/examples/tictactoe/README.md)); send `new_game` then `play` in the UI, or `just tictactoe-play` for its board |
+| Agent DAG Studio | `OPENAI_API_KEY`; an agent writes a Python flow of agents that Code Mode runs as subagents ([readme](../../python/examples/agent_dag/README.md)); use its studio at <http://127.0.0.1:5173>, which `just dev` starts (`just agent-dag-studio` beside a stack started another way) |
 
 An agent whose worker isn't running will accept a created session but never progress (it parks) —
 start its worker.

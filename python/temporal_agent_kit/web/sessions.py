@@ -2,7 +2,9 @@
 
 A session is a top-level workflow of an agent in the server's registry, on that agent's task
 queue. The server starts it directly and lists sessions with one visibility query, so nothing in
-the harness holds a list of sessions and no count of them is bounded by one workflow's state.
+the harness holds a list of sessions and no count of them is bounded by one workflow's state. A
+child agent workflow, a subagent or an experiment's trial agent, is never listed, but opens by its
+ID, as an eval run or an experiment's results link to it.
 """
 
 from __future__ import annotations
@@ -60,7 +62,7 @@ def sessions_query(registry: AgentRegistry) -> str:
     ``ParentWorkflowId IS NULL`` leaves out subagents, which are their parent agent's children.
     """
     agents = " OR ".join(
-        f"(WorkflowType = {_quoted(agent.workflow_type)} AND TaskQueue = {_quoted(agent.task_queue)})"
+        f"(WorkflowType = {quoted(agent.workflow_type)} AND TaskQueue = {quoted(agent.task_queue)})"
         for agent in registry.agents
     )
     return f"({agents}) AND ParentWorkflowId IS NULL"
@@ -116,7 +118,7 @@ async def list_sessions(
     executions = temporal.list_workflows(
         sessions_query(registry),
         page_size=min(max(page_size, 1), MAX_PAGE_SIZE),
-        next_page_token=_decoded_page_token(page_token),
+        next_page_token=decoded_page_token(page_token),
     )
     try:
         await executions.fetch_next_page()
@@ -132,14 +134,15 @@ async def list_sessions(
     ]
     return SessionPage(
         sessions=sessions,
-        next_page_token=_encoded_page_token(executions.next_page_token),
+        next_page_token=encoded_page_token(executions.next_page_token),
     )
 
 
 async def get_session(
     temporal: Client, registry: AgentRegistry, session_id: str
 ) -> Session | None:
-    """The session ``session_id`` names, or ``None`` when no session of ``registry`` has it."""
+    """The session ``session_id`` names, or ``None`` when no agent of ``registry`` runs under it.
+    A child agent workflow is one too: it is never listed, but it opens by its ID."""
     try:
         execution = await temporal.get_workflow_handle(session_id).describe()
     except RPCError as exc:
@@ -147,11 +150,7 @@ async def get_session(
             return None
         raise
     descriptor = registry.by_workflow_type(execution.workflow_type)
-    if (
-        descriptor is None
-        or execution.task_queue != descriptor.task_queue
-        or execution.parent_id is not None
-    ):
+    if descriptor is None or execution.task_queue != descriptor.task_queue:
         return None
     return await _session(execution, descriptor)
 
@@ -169,15 +168,15 @@ async def _session(execution: WorkflowExecution, agent: AgentDescriptor) -> Sess
     )
 
 
-def _quoted(value: str) -> str:
+def quoted(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _encoded_page_token(token: bytes | None) -> str | None:
+def encoded_page_token(token: bytes | None) -> str | None:
     return base64.urlsafe_b64encode(token).decode() if token else None
 
 
-def _decoded_page_token(token: str | None) -> bytes | None:
+def decoded_page_token(token: str | None) -> bytes | None:
     if not token:
         return None
     try:

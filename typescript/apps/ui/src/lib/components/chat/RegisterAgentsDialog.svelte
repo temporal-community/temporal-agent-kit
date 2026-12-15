@@ -9,6 +9,7 @@
     rowsFromFiles,
     type AgentRegistryActions,
     type ChosenFile,
+    type RegistryKind,
     type RegistrationRow,
     type RowField,
     type RowProblems
@@ -16,12 +17,36 @@
 
   interface Props {
     actions: AgentRegistryActions;
+    /** Which table the form fills: agents, or eval suites, whose schema is required. */
+    kind?: RegistryKind;
     /** The form's first rows; one empty row when absent. */
     rows?: RegistrationRow[];
     onClose: () => void;
   }
 
-  let { actions, rows: initialRows, onClose }: Props = $props();
+  let { actions, kind = "agents", rows: initialRows, onClose }: Props = $props();
+
+  /* The words that differ between the two tables. */
+  const WORDS = {
+    agents: {
+      title: "Add agents",
+      subtitle: "Fill in each agent, or import an agents.toml with the schema files it names.",
+      one: "agent",
+      many: "agents",
+      placeholders: { key: "my-agent", label: "My agent", workflow_type: "MyAgent", task_queue: "my-agent-task-queue" },
+      schemaHint: "Paste the output of temporal-agent-kit schema, or leave empty"
+    },
+    eval_suites: {
+      title: "Add eval suites",
+      subtitle: "Fill in each eval suite, or import an agents.toml with the schema files its [[eval_suites]] name.",
+      one: "eval suite",
+      many: "eval suites",
+      placeholders: { key: "my-evals", label: "My evals", workflow_type: "MyEvals", task_queue: "my-agent-task-queue" },
+      schemaHint: "Paste the output of temporal-agent-kit schema on the suite class"
+    }
+  } as const;
+  const words = $derived(WORDS[kind]);
+  const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
 
   const uid = $props.id();
   let dialogElement = $state<HTMLDialogElement | null>(null);
@@ -31,11 +56,11 @@
   let failure = $state<string | null>(null);
   let registering = $state(false);
 
-  const FIELDS: { field: Exclude<RowField, "description" | "schema">; label: string; placeholder: string }[] = [
-    { field: "key", label: "Key", placeholder: "my-agent" },
-    { field: "label", label: "Label", placeholder: "My agent" },
-    { field: "workflow_type", label: "Workflow type", placeholder: "MyAgent" },
-    { field: "task_queue", label: "Task queue", placeholder: "my-agent-task-queue" }
+  const FIELDS: { field: Exclude<RowField, "description" | "schema">; label: string }[] = [
+    { field: "key", label: "Key" },
+    { field: "label", label: "Label" },
+    { field: "workflow_type", label: "Workflow type" },
+    { field: "task_queue", label: "Task queue" }
   ];
 
   $effect(() => {
@@ -88,7 +113,7 @@
     importError = null;
     failure = null;
     try {
-      const imported = rowsFromFiles(await chosenFiles(input.files));
+      const imported = rowsFromFiles(await chosenFiles(input.files), kind);
       if ("error" in imported) {
         importError = imported.error;
       } else {
@@ -114,7 +139,7 @@
   async function register(): Promise<void> {
     if (registering) return;
     failure = null;
-    const checked = checkRows(rows);
+    const checked = checkRows(rows, kind);
     if ("problems" in checked) {
       problems = checked.problems;
       dialogElement?.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
@@ -126,7 +151,7 @@
       await actions.register(checked.registrations);
       dialogElement?.close();
     } catch (error) {
-      failure = error instanceof Error ? error.message : "Could not register these agents.";
+      failure = error instanceof Error ? error.message : `Could not register these ${words.many}.`;
     } finally {
       registering = false;
     }
@@ -145,8 +170,8 @@
   <form onsubmit={(event) => { event.preventDefault(); void register(); }}>
     <header class="surface-head">
       <div class="head-name">
-        <h2 class="head-title" id={`${uid}-title`}>Add agents</h2>
-        <p class="head-subtitle" id={`${uid}-subtitle`}>Fill in each agent, or import an agents.toml with the schema files it names.</p>
+        <h2 class="head-title" id={`${uid}-title`}>{words.title}</h2>
+        <p class="head-subtitle" id={`${uid}-subtitle`}>{words.subtitle}</p>
       </div>
       <button
         type="button"
@@ -178,14 +203,15 @@
     <div class="rows">
       {#each rows as row, index (index)}
         <fieldset class="agent-row" disabled={registering}>
-          <legend class="kicker">Agent {index + 1}</legend>
+          <legend class="kicker">{capital(words.one)} {index + 1}</legend>
           {#if rows.length > 1}
-            <IconButton class="remove-row" label={`Remove agent ${index + 1}`} onclick={() => removeRow(index)}>
+            <IconButton class="remove-row" label={`Remove ${words.one} ${index + 1}`} onclick={() => removeRow(index)}>
               <Trash2 size={13} aria-hidden="true" />
             </IconButton>
           {/if}
           <div class="row-fields">
-            {#each FIELDS as { field, label, placeholder } (field)}
+            {#each FIELDS as { field, label } (field)}
+              {@const placeholder = words.placeholders[field]}
               <div class="row-field">
                 <label for={fieldId(index, field)}>{label}</label>
                 <input
@@ -215,7 +241,7 @@
             </div>
             <div class="row-field wide">
               <span class="schema-head">
-                <label for={fieldId(index, "schema")}>Schema document <span class="optional">Optional</span></label>
+                <label for={fieldId(index, "schema")}>Schema document {#if kind === "agents"}<span class="optional">Optional</span>{/if}</label>
                 <label class="import attach">
                   <FileUp size={12} aria-hidden="true" />
                   <span>Attach</span>
@@ -226,7 +252,7 @@
                 id={fieldId(index, "schema")}
                 class="form-control"
                 rows="3"
-                placeholder="Paste the output of temporal-agent-kit schema, or leave empty"
+                placeholder={words.schemaHint}
                 spellcheck="false"
                 bind:value={row.schema}
                 aria-invalid={problemOf(index, "schema") ? "true" : undefined}
@@ -238,7 +264,7 @@
         </fieldset>
       {/each}
       <Chip class="add-row" size="sm" fill="quiet" disabled={registering} onclick={addRow}>
-        <Plus size={12} aria-hidden="true" />Add another agent
+        <Plus size={12} aria-hidden="true" />Add another {words.one}
       </Chip>
     </div>
 
@@ -247,7 +273,7 @@
       <div class="actions">
         <Chip fill="quiet" disabled={registering} onclick={() => dialogElement?.close()}>Cancel</Chip>
         <Chip type="submit" fill="solid" tone="accent" disabled={registering}>
-          {registering ? "Registering…" : rows.length === 1 ? "Register agent" : `Register ${rows.length} agents`}
+          {registering ? "Registering…" : rows.length === 1 ? `Register ${words.one}` : `Register ${rows.length} ${words.many}`}
         </Chip>
       </div>
     </footer>

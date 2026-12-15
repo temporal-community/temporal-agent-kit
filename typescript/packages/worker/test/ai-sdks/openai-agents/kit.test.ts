@@ -32,6 +32,7 @@ const context = (turn_id: string): TurnStreamContext => ({
   turn_number: 1,
   message_id: null,
   agent_id: "agent-abc",
+  stream_model_deltas: true,
 });
 
 /** An in-memory turn publisher: what was published, and what each open was given. */

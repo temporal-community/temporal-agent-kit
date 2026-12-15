@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 from temporalio.api.common.v1 import Payload
 from temporalio.client import (
     Client,
@@ -107,6 +107,13 @@ class ExperimentStart(BaseModel):
     # The experiment's workflow ID. A minted ``agent-experiment-{uuid4}`` when ``None``.
     experiment_id: str | None = None
 
+    @field_validator("tasks")
+    @classmethod
+    def _uses_registered_suite(cls, tasks: list[ExperimentTask]) -> list[ExperimentTask]:
+        if any(task.eval_suite is not None for task in tasks):
+            raise ValueError("set task eval suites when starting AgentExperiment directly")
+        return tasks
+
 
 class AgentRetired(ValueError):
     """An experiment of an agent that is retired."""
@@ -156,7 +163,7 @@ async def start_experiment(
     request = AgentExperimentInput(
         agent=agent.workflow_type,
         agent_task_queue=agent.task_queue,
-        eval_suite=suite.workflow_type,
+        default_eval_suite=suite.workflow_type,
         tasks=start.tasks,
         variants=start.variants,
         repetitions=start.repetitions,

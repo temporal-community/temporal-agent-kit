@@ -10,7 +10,7 @@ from datetime import timedelta
 from itertools import product
 from typing import Any, Self, cast
 
-from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, Field, JsonValue, ValidationError, model_validator
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowTopicHandle
@@ -99,7 +99,11 @@ class AgentExperimentInput(BaseModel):
 
     agent: str = Field(min_length=1)
     agent_task_queue: str = Field(min_length=1)
-    eval_suite: str | None = Field(default=None, min_length=1)
+    default_eval_suite: str | None = Field(
+        default=None,
+        min_length=1,
+        validation_alias=AliasChoices("default_eval_suite", "eval_suite"),
+    )
     tasks: list[ExperimentTask] = Field(min_length=1)
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
@@ -118,11 +122,10 @@ class AgentExperimentInput(BaseModel):
             raise ValueError("experiment task IDs must be unique")
         if len({variant.id for variant in self.variants}) != len(self.variants):
             raise ValueError("experiment variant IDs must be unique")
-        if self.eval_suite is None:
-            if any(task.eval_suite is None for task in self.tasks):
-                raise ValueError("set an eval suite on every task when the experiment has no suite")
-        elif any(task.eval_suite is not None for task in self.tasks):
-            raise ValueError("set the eval suite on the experiment or on each task")
+        if self.default_eval_suite is None:
+            missing = [task.id for task in self.tasks if task.eval_suite is None]
+            if missing:
+                raise ValueError(f"tasks missing an eval suite: {', '.join(missing)}")
         return self
 
 
@@ -139,7 +142,11 @@ class ExperimentSummary(BaseModel):
     def of(cls, request: AgentExperimentInput) -> ExperimentSummary:
         return cls(
             agent=request.agent,
-            eval_suite=request.eval_suite,
+            eval_suite=(
+                request.default_eval_suite
+                if all(task.eval_suite is None for task in request.tasks)
+                else None
+            ),
             tasks=len(request.tasks),
             variants=len(request.variants),
             repetitions=request.repetitions,
@@ -350,7 +357,7 @@ class AgentExperiment:
                     else _EvalSuiteInput(source=source, expectations=trial.task.expectations)
                 )
                 suite = await workflow.start_child_workflow(
-                    cast(str, trial.task.eval_suite or request.eval_suite),
+                    cast(str, trial.task.eval_suite or request.default_eval_suite),
                     eval_input,
                     id=f"{trial_id}/eval",
                     result_type=EvalSuiteResult,

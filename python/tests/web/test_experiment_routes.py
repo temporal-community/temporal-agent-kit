@@ -242,7 +242,7 @@ async def test_a_started_experiment_resolves_its_keys_and_reports_its_input_and_
         "stop": None,
     }
     request = detail["input"]
-    assert (request["agent"], request["agent_task_queue"], request["eval_suite"]) == (
+    assert (request["agent"], request["agent_task_queue"], request["default_eval_suite"]) == (
         _AGENT_TYPE,
         _AGENT_QUEUE,
         _SUITE_TYPE,
@@ -351,8 +351,13 @@ async def test_retired_agents_and_suites_start_no_experiments(
         {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
         {"repetitions": 0},
         {"unexpected": True},
+        {
+            "tasks": [
+                {"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "OtherWorkflow"}
+            ],
+        },
     ],
-    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field"],
+    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "task-suite-override"],
 )
 async def test_an_invalid_matrix_is_a_422(env, task_queue, fields) -> None:
     async with _http(env, task_queue) as http:

@@ -223,8 +223,8 @@ describe("experiment panes", () => {
     const input = {
       agent: "SupportAgent",
       agent_task_queue: "support",
-      eval_suite: "ReplyQualityEvals",
-      tasks: [{ id: "refund-request", handler: "ask", payload: { text: "Where is my refund?" } }],
+      default_eval_suite: "ReplyQualityEvals",
+      tasks: [{ id: "refund-request", handler: "ask", payload: { text: "Where is my refund?" }, eval_suite: "RefundEvals" }],
       variants: [
         { id: "baseline", start_data: null },
         { id: "terse", start_data: { model: "gpt-5-mini", instructions: "Be brief." } }
@@ -243,11 +243,11 @@ describe("experiment panes", () => {
     assert.match(body, /Model text deltas[\s\S]*?Not streamed/, "off unless the experiment asks");
     assert.match(body, /What differs[\s\S]*?baseline[\s\S]*?terse[\s\S]*?model[\s\S]*?not set[\s\S]*?gpt-5-mini/);
     assert.match(body, /No init data: the agent starts with its defaults/);
-    assert.match(body, /refund-request[\s\S]*?sent to[\s\S]*?ask[\s\S]*?Where is my refund\?/);
+    assert.match(body, /refund-request[\s\S]*?sent to[\s\S]*?ask[\s\S]*?Scored by[\s\S]*?RefundEvals[\s\S]*?Where is my refund\?/);
   });
 
   it("the_experiment_pane_names_the_experiment_and_switches_the_one_report_beside_it", () => {
-    const input = { agent: "SupportAgent", agent_task_queue: "support", eval_suite: "ReplyQualityEvals", tasks: [], variants: [{ id: "baseline", start_data: null }], repetitions: 3, max_concurrency: 4, trial_timeout_seconds: 300 };
+    const input = { agent: "SupportAgent", agent_task_queue: "support", default_eval_suite: "ReplyQualityEvals", tasks: [], variants: [{ id: "baseline", start_data: null }], repetitions: 3, max_concurrency: 4, trial_timeout_seconds: 300 };
     open(RUN, { ...DETAIL, input });
     const picked = [];
     const { body } = render(ExperimentOverviewPane, { props: { report: "experimentDiagnostics", onReport: (report) => picked.push(report) } });

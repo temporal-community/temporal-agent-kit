@@ -162,7 +162,7 @@ def _input(**overrides) -> AgentExperimentInput:
         {
             "agent": "ExperimentTestAgent",
             "agent_task_queue": "experiment-agents",
-            "eval_suite": "ExperimentTestEvals",
+            "default_eval_suite": "ExperimentTestEvals",
             "tasks": [
                 {"id": "alpha", "handler": "reply", "payload": {"text": "alpha"}}
             ],
@@ -229,7 +229,7 @@ def _waiting_tasks(count: int) -> list[ExperimentTask]:
 
 async def test_experiment_applies_task_expectations_in_the_suite(experiment_env):
     request = _input(
-        eval_suite="ExpectationEvals",
+        default_eval_suite="ExpectationEvals",
         tasks=[
             ExperimentTask(
                 id="alpha",
@@ -285,15 +285,20 @@ async def test_experiment_applies_task_expectations_in_the_suite(experiment_env)
     assert reply_json_check.expected_value == {"text": "default!"}
 
 
-async def test_experiment_runs_the_suite_selected_by_each_task(experiment_env):
+@pytest.mark.parametrize(
+    "default_eval_suite",
+    ["ExperimentTestEvals", None],
+    ids=["default-with-override", "per-task-only"],
+)
+async def test_experiment_runs_the_suite_selected_by_each_task(experiment_env, default_eval_suite):
     request = _input(
-        eval_suite=None,
+        default_eval_suite=default_eval_suite,
         tasks=[
             ExperimentTask(
                 id="alpha",
                 handler="reply",
                 payload={"text": "alpha"},
-                eval_suite="ExperimentTestEvals",
+                eval_suite=None if default_eval_suite else "ExperimentTestEvals",
             ),
             ExperimentTask(
                 id="beta",
@@ -555,7 +560,7 @@ async def test_a_suite_past_the_trial_timeout_fails_the_eval_but_not_the_agent(e
     (trial,) = (
         await client.execute_workflow(
             AgentExperiment.run,
-            _input(eval_suite="SlowExperimentEvals", trial_timeout_seconds=2),
+            _input(default_eval_suite="SlowExperimentEvals", trial_timeout_seconds=2),
             id="eval-timeout",
             task_queue="experiments",
         )
@@ -604,6 +609,16 @@ def test_input_rejects_zero_repetitions_or_concurrency(field_name):
         _input(**{field_name: 0})
 
 
+def test_experiment_input_accepts_the_legacy_suite_field():
+    payload = _input().model_dump(mode="json")
+    payload["eval_suite"] = payload.pop("default_eval_suite")
+
+    request = AgentExperimentInput.model_validate_json(json.dumps(payload))
+
+    assert request.default_eval_suite == "ExperimentTestEvals"
+    assert "eval_suite" not in request.model_dump(mode="json")
+
+
 def test_task_rejects_boolean_threshold_from_json():
     with pytest.raises(ValidationError, match="Input should be a valid integer"):
         ExperimentTask.model_validate(
@@ -636,31 +651,19 @@ def test_task_rejects_boolean_threshold_from_json():
         ),
         (
             {
-                "eval_suite": None,
+                "default_eval_suite": None,
                 "tasks": [
+                    {"id": "beta", "handler": "reply", "payload": {}},
                     {
                         "id": "alpha",
                         "handler": "reply",
                         "payload": {},
                         "eval_suite": "ExperimentTestEvals",
                     },
-                    {"id": "beta", "handler": "reply", "payload": {}},
+                    {"id": "gamma", "handler": "reply", "payload": {}},
                 ],
             },
-            "set an eval suite on every task",
-        ),
-        (
-            {
-                "tasks": [
-                    {
-                        "id": "alpha",
-                        "handler": "reply",
-                        "payload": {},
-                        "eval_suite": "ExpectationEvals",
-                    },
-                ],
-            },
-            "set the eval suite on the experiment or on each task",
+            "tasks missing an eval suite: beta, gamma",
         ),
     ],
     ids=[
@@ -668,8 +671,7 @@ def test_task_rejects_boolean_threshold_from_json():
         "zero-timeout",
         "duplicate-task-ids",
         "duplicate-variant-ids",
-        "task-missing-suite",
-        "mixed-suite-levels",
+        "tasks-missing-suite",
     ],
 )
 async def test_invalid_wire_input_fails_experiment(
@@ -789,7 +791,7 @@ async def test_stop_cancels_a_running_eval_suite_after_the_agent_completed(exper
     client = experiment_env
     handle = await client.start_workflow(
         AgentExperiment.run,
-        _input(eval_suite="SlowExperimentEvals"),
+        _input(default_eval_suite="SlowExperimentEvals"),
         id="stop-eval",
         task_queue="experiments",
     )

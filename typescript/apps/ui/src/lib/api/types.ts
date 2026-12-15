@@ -285,7 +285,7 @@ export interface AgentVariant {
 export interface AgentExperimentInput {
   agent: string;
   agent_task_queue: string;
-  eval_suite: string | null;
+  default_eval_suite: string | null;
   tasks: ExperimentTask[];
   variants: AgentVariant[];
   repetitions: number;
@@ -446,7 +446,7 @@ export interface ExperimentDetail {
 export interface StartExperimentRequest {
   agent: string;
   eval_suite: string;
-  tasks: ExperimentTask[];
+  tasks: Omit<ExperimentTask, "eval_suite">[];
   variants: AgentVariant[];
   repetitions: number;
   max_concurrency: number;

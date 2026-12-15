@@ -39,6 +39,7 @@
 <ExperimentFrame {api} head {onNewExperiment}>
   {#snippet setup(input)}
     {@const differences = variantDifferences(input.variants)}
+    {@const suite = input.tasks.some((task) => task.eval_suite) ? "per-task suites" : input.default_eval_suite}
     {#if onReport}
       <nav class="reports" aria-labelledby="experiment-reports">
         <span class="kicker reports-label" id="experiment-reports">Reports</span>
@@ -51,12 +52,12 @@
         {/each}
       </nav>
     {/if}
-    <ExperimentSection index={1} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite ?? "per-task suites"}`}>
+    <ExperimentSection index={1} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${suite ?? "per-task suites"}`}>
       <dl class="facts">
         <dt>Agent</dt>
         <dd><span class="mono">{input.agent}</span> <span class="muted">on <span class="mono">{input.agent_task_queue}</span></span></dd>
-        <dt>Eval suite</dt>
-        <dd class="mono">{input.eval_suite ?? "Per task"}</dd>
+        <dt>Default eval suite</dt>
+        <dd class="mono">{input.default_eval_suite ?? "Per task"}</dd>
         <dt>Trials</dt>
         <dd>
           {count(input.tasks.length * input.variants.length * input.repetitions, "trial")}
@@ -116,6 +117,9 @@
       {#each input.tasks as task, i (task.id)}
         <div class="item">
           <h4><span class="mono">{task.id}</span> <span class="muted">sent to <span class="mono">{task.handler}</span></span></h4>
+          {#if task.eval_suite}
+            <p class="note">Scored by <span class="mono">{task.eval_suite}</span></p>
+          {/if}
           <JsonReply id={`task-${i}`} json={task.payload} />
         </div>
       {/each}

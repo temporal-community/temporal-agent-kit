@@ -340,7 +340,8 @@ Registering it yourself as well is allowed.
   `start_data` to use the agent's normal startup behavior.
 - `repetitions` is the number of trials to run for each task and variant pair. It defaults to one.
 - `max_concurrency` limits the number of trials in flight. It defaults to four and must be
-  positive.
+  positive. Trials start repetition first, then task, then variant, so the trials finished at any
+  point cover every task evenly and the variants advance together.
 - `trial_timeout_seconds` gives each trial a shared time budget for running the agent and its
   eval suite. It defaults to 300 seconds and must be at least one second.
 - `stream_model_deltas` decides whether trial agents stream `reply_delta`, `thought_summary` and
@@ -354,20 +355,82 @@ policy, include `"ValidationError"` in `non_retryable_error_types` to skip retry
 
 ### Experiment results
 
-The workflow returns `AgentExperimentResult` with three fields.
+The workflow returns `AgentExperimentResult` with four fields.
 
 - `experiment_id` is the experiment's Workflow ID.
 - `experiment_run_id` is the experiment's Run ID.
-- `trials` contains the outcome of each trial. Each outcome identifies the task and variant by
-  `task_id` and `variant_id` and includes the available workflow and turn references,
-  evaluation results, and workflow errors.
-- Each trial whose suite completed also has `usage`, a `TrialUsage` with the agent's model
-  usage and cost, or `usage_error` when the usage could not be priced or the suite reported none.
-  A usage error does not fail the trial or its evaluation. See
-  [Token usage and cost](#token-usage-and-cost).
+- `trials` lists every trial in the matrix, in task, variant, then repetition order. Each is an
+  `ExperimentTrialResult`: its `trial`, a `TrialRef` with its `index`, `task_id`, `variant_id`
+  and `repetition`, and its `outcome`, one of the types below by `status`.
+- `stop` is the `ExperimentStop` that stopped the experiment, with its `reason` and
+  `requested_at`, or `null` when every trial ran. See [Stop an experiment](#stop-an-experiment).
+
+| `outcome.status` | Type | What it has |
+| --- | --- | --- |
+| `scored` | `TrialScored` | The `agent` and `eval` executions, the suite's `result`, and `usage`, a `TrialUsage` with the agent's model usage and cost, or `usage_error` when it could not be priced or the suite reported none. A usage error does not fail the trial or its evaluation; see [Token usage and cost](#token-usage-and-cost). A turn whose handler reported an error is scored too. |
+| `agent_failed` | `TrialAgentFailed` | The `agent` execution, `null` if it never started, and the `error`, such as a rejected message, invalid start data, or the trial's timeout. |
+| `eval_failed` | `TrialEvalFailed` | The `agent` execution, the `eval` execution, `null` if it never started, and the `error`. |
+| `stopped` | `TrialStopped` | The `agent` execution, and the `eval` execution when the stop came while the suite ran. |
+| `not_run` | `TrialNotRun` | Nothing: the trial had not started when the experiment stopped. |
+
+The turn a suite scored is `result.source`: always the first turn of the trial's agent.
 
 The experiment records its agent, eval suite, and matrix size in its memo under
 `EXPERIMENT_MEMO` as it starts, so a visibility listing shows them without reading its history.
+
+### Watch an experiment's progress
+
+An experiment publishes its progress on a Workflow Stream, topic `EXPERIMENT_EVENTS_TOPIC`, as
+`ExperimentEvent`s. Each carries the experiment's `timestamp` and one `event`:
+
+| `event.type` | When |
+| --- | --- |
+| `experiment_started` | The experiment starts, with its number of `trials` and `max_concurrency`. |
+| `trial_agent_started` | A trial's agent starts, with its `agent_execution`. |
+| `trial_agent_ended` | The agent completes its turn, or fails with `error`. |
+| `trial_eval_started` | The trial's eval suite starts, with its `eval_execution`. |
+| `trial_ended` | The trial ended or was stopped, with its `outcome`. |
+| `experiment_stopping` | A stop was accepted, with how many trials were in flight and not started. |
+| `experiment_ended` | The experiment is returning, `completed` or `stopped`. |
+
+Each trial event names its trial by `TrialRef`: its `index` in the result, task, variant and
+repetition. A trial that never ran publishes nothing. Read the events with
+`WorkflowStreamClient`, from any offset, while the experiment runs or after it closes:
+
+```python
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+from temporal_agent_kit.evals import EXPERIMENT_EVENTS_TOPIC, ExperimentEvent
+
+stream = WorkflowStreamClient.create(client, experiment_id)
+async for item in stream.subscribe(EXPERIMENT_EVENTS_TOPIC, result_type=ExperimentEvent):
+    print(item.data.event.type)
+```
+
+### Stop an experiment
+
+Send the `stop_experiment` Update (`STOP_EXPERIMENT_UPDATE`) with a `StopExperimentRequest` and
+an optional `reason`. No further trial starts, and every trial whose agent or eval suite is
+running has that workflow cancelled; a trial already pricing its usage finishes. The experiment
+waits for the cancelled workflows to close, then returns a result that lists every trial, with
+`stop` set. The Update returns a `StopExperimentAck` with the trials in flight and not started.
+
+```python
+from temporal_agent_kit.evals import (
+    STOP_EXPERIMENT_UPDATE,
+    StopExperimentAck,
+    StopExperimentRequest,
+)
+
+await client.get_workflow_handle(experiment_id).execute_update(
+    STOP_EXPERIMENT_UPDATE,
+    StopExperimentRequest(reason="every trial is failing"),
+    result_type=StopExperimentAck,
+)
+```
+
+The first stop's reason is the one kept; a later stop returns `already_stopping: true`. A stop
+also records its `ExperimentStop` in the memo under `EXPERIMENT_STOP_MEMO`. Cancelling the
+experiment's workflow is different: it ends the experiment without a result.
 
 ### Token usage and cost
 

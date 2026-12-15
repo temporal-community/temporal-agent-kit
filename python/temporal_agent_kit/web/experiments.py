@@ -3,13 +3,16 @@ visibility.
 
 An experiment is an ``AgentExperiment`` workflow on the task queue of an eval suite in the
 server's registry, where the suite's worker registers it, whoever started it. Each experiment
-records its agent, suite, and matrix size in its ``EXPERIMENT_MEMO`` memo as it starts, so one
-visibility query lists every experiment with its summary.
+records its agent, suite, and matrix size in its ``EXPERIMENT_MEMO`` memo as it starts, and a
+stopped one its stop in ``EXPERIMENT_STOP_MEMO``, so one visibility query lists every experiment
+with its summary and whether it was stopped. A running experiment's progress is read from its
+Workflow Stream, and it is stopped with its ``stop_experiment`` Update.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 
 from pydantic import BaseModel, ValidationError
 from temporalio.api.common.v1 import Payload
@@ -19,16 +22,25 @@ from temporalio.client import (
     WorkflowExecutionStatus,
     WorkflowFailureError,
 )
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from temporal_agent_kit.evals import (
+    EXPERIMENT_EVENTS_TOPIC,
     EXPERIMENT_MEMO,
+    EXPERIMENT_STOP_MEMO,
+    STOP_EXPERIMENT_UPDATE,
     AgentExperimentInput,
     AgentExperimentResult,
     AgentVariant,
+    ExperimentEnded,
+    ExperimentEvent,
+    ExperimentStop,
     ExperimentSummary,
     ExperimentTask,
+    StopExperimentAck,
+    StopExperimentRequest,
 )
 from temporal_agent_kit.web.evals import (
     UNREADABLE_RESULT,
@@ -61,6 +73,8 @@ class ExperimentRun(BaseModel):
     # The experiment's agent, suite, and matrix size, from its memo. ``None`` until its first
     # workflow task records it.
     summary: ExperimentSummary | None
+    # Who stopped it, from its memo; ``None`` unless it was stopped.
+    stop: ExperimentStop | None
 
 
 class ExperimentRunPage(BaseModel):
@@ -102,6 +116,13 @@ class AgentRetired(ValueError):
             f"{key!r} is retired: its sessions can be used, but no new ones start. Register it "
             "again to run experiments with it."
         )
+
+
+class ExperimentNotRunning(ValueError):
+    """A stop for an experiment that has already closed."""
+
+    def __init__(self, workflow_id: str) -> None:
+        super().__init__(f"{workflow_id!r} is not running, so there is nothing to stop.")
 
 
 class ExperimentIdTaken(ValueError):
@@ -155,7 +176,7 @@ async def start_experiment(
     execution = await handle.describe()
     # The memo is written by the experiment's first workflow task, which may not have run yet, so
     # the summary comes from the input instead.
-    return _experiment_run(execution, ExperimentSummary.of(request))
+    return _experiment_run(execution, ExperimentSummary.of(request), None)
 
 
 async def list_experiments(
@@ -182,7 +203,7 @@ async def list_experiments(
             raise InvalidPageToken("page_token is not a page token this server returned.") from exc
         raise
     runs = [
-        _experiment_run(execution, await _summary(execution))
+        _experiment_run(execution, await _summary(execution), await _stop(execution))
         for execution in executions.current_page or []
     ]
     return ExperimentRunPage(
@@ -196,17 +217,10 @@ async def get_experiment(
     """The experiment run ``run_id`` under ``workflow_id``, or its latest run, with its input and
     its result or failure; ``None`` when it is not an experiment on one of ``registry``'s eval
     suite queues."""
-    handle = temporal.get_workflow_handle(workflow_id, run_id=run_id)
-    try:
-        execution = await handle.describe()
-    except RPCError as exc:
-        if exc.status == RPCStatusCode.NOT_FOUND:
-            return None
-        raise
-    queues = {suite.task_queue for suite in registry.eval_suites}
-    if execution.workflow_type != AGENT_EXPERIMENT_WORKFLOW or execution.task_queue not in queues:
+    execution = await _experiment_execution(temporal, registry, workflow_id, run_id)
+    if execution is None:
         return None
-    experiment = _experiment_run(execution, await _summary(execution))
+    experiment = _experiment_run(execution, await _summary(execution), await _stop(execution))
     request = await _input(temporal, workflow_id, execution.run_id)
     if execution.status is WorkflowExecutionStatus.RUNNING:
         return ExperimentRunDetail(experiment=experiment, input=request)
@@ -230,6 +244,76 @@ async def get_experiment(
             ),
         )
     return ExperimentRunDetail(experiment=experiment, input=request, result=result)
+
+
+async def experiment_events(
+    temporal: Client, registry: AgentRegistry, workflow_id: str, from_offset: int = 0
+) -> AsyncIterator[tuple[ExperimentEvent, int]] | None:
+    """The latest run's events from ``from_offset`` on, each with the offset to pass back as
+    ``from_offset`` to resume after it; ``None`` when ``workflow_id`` is not an experiment on one
+    of ``registry``'s eval suite queues.
+
+    A running experiment's events follow live until it publishes ``experiment_ended``. A closed
+    one's are read as they were retained, then the iterator ends."""
+    execution = await _experiment_execution(temporal, registry, workflow_id)
+    if execution is None:
+        return None
+    return _events(temporal, workflow_id, from_offset)
+
+
+async def _events(
+    temporal: Client, workflow_id: str, from_offset: int
+) -> AsyncIterator[tuple[ExperimentEvent, int]]:
+    stream = WorkflowStreamClient.create(temporal, workflow_id)
+    async for item in stream.subscribe(
+        EXPERIMENT_EVENTS_TOPIC, from_offset, result_type=ExperimentEvent
+    ):
+        yield item.data, item.offset + 1
+        if isinstance(item.data.event, ExperimentEnded):
+            return
+
+
+async def stop_experiment(
+    temporal: Client,
+    registry: AgentRegistry,
+    workflow_id: str,
+    request: StopExperimentRequest,
+) -> StopExperimentAck | None:
+    """Stop the experiment's latest run with its ``stop_experiment`` Update; ``None`` when
+    ``workflow_id`` is not an experiment on one of ``registry``'s eval suite queues.
+
+    Raises ``ExperimentNotRunning`` when the run has closed, before or during the request."""
+    execution = await _experiment_execution(temporal, registry, workflow_id)
+    if execution is None:
+        return None
+    if execution.status is not WorkflowExecutionStatus.RUNNING:
+        raise ExperimentNotRunning(workflow_id)
+    handle = temporal.get_workflow_handle(workflow_id, run_id=execution.run_id)
+    try:
+        return await handle.execute_update(
+            STOP_EXPERIMENT_UPDATE, request, result_type=StopExperimentAck
+        )
+    except RPCError as exc:
+        # The run closed after it was described.
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            raise ExperimentNotRunning(workflow_id) from exc
+        raise
+
+
+async def _experiment_execution(
+    temporal: Client, registry: AgentRegistry, workflow_id: str, run_id: str | None = None
+) -> WorkflowExecution | None:
+    """The run, when it is an experiment on one of ``registry``'s eval suite queues."""
+    try:
+        execution = await temporal.get_workflow_handle(workflow_id, run_id=run_id).describe()
+    except RPCError as exc:
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    queues = {suite.task_queue for suite in registry.eval_suites}
+    if execution.workflow_type != AGENT_EXPERIMENT_WORKFLOW or execution.task_queue not in queues:
+        return None
+    return execution
 
 
 async def _input(temporal: Client, workflow_id: str, run_id: str) -> AgentExperimentInput | None:
@@ -258,7 +342,16 @@ async def _summary(execution: WorkflowExecution) -> ExperimentSummary | None:
         return None
 
 
-def _experiment_run(execution: WorkflowExecution, summary: ExperimentSummary | None) -> ExperimentRun:
+async def _stop(execution: WorkflowExecution) -> ExperimentStop | None:
+    try:
+        return await execution.memo_value(EXPERIMENT_STOP_MEMO, None, type_hint=ExperimentStop)
+    except (TypeError, ValueError):
+        return None
+
+
+def _experiment_run(
+    execution: WorkflowExecution, summary: ExperimentSummary | None, stop: ExperimentStop | None
+) -> ExperimentRun:
     status = execution.status
     return ExperimentRun(
         workflow_id=execution.id,
@@ -268,4 +361,5 @@ def _experiment_run(execution: WorkflowExecution, summary: ExperimentSummary | N
         execution_status=status.name if status is not None else "UNSPECIFIED",
         closed=status is not WorkflowExecutionStatus.RUNNING,
         summary=summary,
+        stop=stop,
     )

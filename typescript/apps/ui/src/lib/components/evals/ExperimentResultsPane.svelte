@@ -15,7 +15,7 @@
   }
 
   function trialsOf(view: ExperimentView, cell: Cell): ExperimentTrialResult[] {
-    return view.result.trials.filter((t) => t.task_id === cell.task && t.variant_id === cell.variant).sort((a, b) => a.repetition - b.repetition);
+    return view.result.trials.filter((t) => t.trial.task_id === cell.task && t.trial.variant_id === cell.variant).sort((a, b) => a.trial.repetition - b.trial.repetition);
   }
 </script>
 
@@ -59,7 +59,10 @@
     }));
   }
 
-  const OUTCOME_WORD: Record<Outcome, string> = { pass: "pass", fail: "fail", agentError: "agent error", evalError: "eval error" };
+  const OUTCOME_WORD: Record<Outcome, string> = { pass: "pass", fail: "fail", agentError: "agent error", evalError: "eval error", stopped: "stopped", notRun: "not run" };
+  /* The agent's session, once it started, and why the trial failed. */
+  const sessionOf = (trial: ExperimentTrialResult) => (trial.outcome.status === "not_run" ? null : trial.outcome.agent?.workflow_id ?? null);
+  const errorOf = (trial: ExperimentTrialResult) => (trial.outcome.status === "agent_failed" || trial.outcome.status === "eval_failed" ? trial.outcome.error : null);
 
   /* The session's own link, so a new tab opens it too; a plain click opens it here. */
   const sessionHref = (id: string) => `?v=agents&s=${encodeURIComponent(id)}`;
@@ -239,8 +242,9 @@
     <span class="dots">
       {#each trialsOf(view, cell) as trial, r (r)}
         {@const outcome = cell.outcomes[r]}
-        {@const session = trial.agent_execution?.workflow_id}
-        {@const tip = `Repetition ${trial.repetition}: ${OUTCOME_WORD[outcome]}${trial.agent_error ? ` (${trial.agent_error})` : trial.eval_error ? ` (${trial.eval_error})` : ""}`}
+        {@const session = sessionOf(trial)}
+        {@const error = errorOf(trial)}
+        {@const tip = `Repetition ${trial.trial.repetition}: ${OUTCOME_WORD[outcome]}${error ? ` (${error})` : ""}`}
         {#if session}
           <a class={["dot", outcome]} href={sessionHref(session)} title={`${tip}. Open its session.`} aria-label={`${tip}. Open its session.`} onclick={(event) => openSession(event, session)}></a>
         {:else}
@@ -554,6 +558,12 @@
 
   .dot.evalError {
     border: 1.5px dashed var(--text-3);
+  }
+
+  .dot.stopped,
+  .dot.notRun {
+    border: 1px dotted var(--text-3);
+    opacity: 0.6;
   }
 
   a.dot:focus-visible {

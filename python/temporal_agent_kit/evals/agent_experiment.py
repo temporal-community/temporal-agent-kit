@@ -1,37 +1,72 @@
-"""Run a matrix of fresh, single-turn agent sessions and score each completed turn."""
+"""Run a matrix of fresh, single-turn agent sessions and score each completed turn.
+
+The events the experiment publishes are in ``agent_experiment_events``."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from datetime import timedelta
+from itertools import product
 from typing import Any, Self, cast
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
+from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowTopicHandle
 from temporalio.exceptions import ActivityError, FailureError, is_cancelled_exception
 
 from temporal_agent_kit.agent_protocol import AGENT_KIT_MEMO_PREFIX, AgentConfig, AgentMessage
+from temporal_agent_kit.evals.agent_experiment_events import (
+    EXPERIMENT_EVENTS_TOPIC,
+    ExperimentEnded,
+    ExperimentEvent,
+    ExperimentStarted,
+    ExperimentStop,
+    ExperimentStopping,
+    ExperimentTrialResult,
+    TrialAgentEnded,
+    TrialAgentStarted,
+    TrialEnded,
+    TrialEvalStarted,
+    TrialAgentFailed,
+    TrialEvalFailed,
+    TrialNotRun,
+    TrialOutcome,
+    TrialRef,
+    TrialScored,
+    TrialStopped,
+    WorkflowExecution,
+)
 from temporal_agent_kit.evals.eval_workflow import EvalSuiteResult, _error_message
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
 
 __all__ = [
     "EXPERIMENT_MEMO",
+    "EXPERIMENT_STOP_MEMO",
+    "STOP_EXPERIMENT_UPDATE",
     "AgentExperiment",
     "AgentExperimentInput",
     "AgentExperimentResult",
     "AgentVariant",
     "ExperimentSummary",
     "ExperimentTask",
-    "ExperimentTrialResult",
-    "WorkflowExecution",
+    "StopExperimentAck",
+    "StopExperimentRequest",
 ]
 
 EXPERIMENT_MEMO = f"{AGENT_KIT_MEMO_PREFIX}experiment"
 """The memo key under which every experiment records its ``ExperimentSummary`` as it starts, so a
 visibility listing shows each experiment's agent, suite, and matrix size without reading its
 history."""
+
+EXPERIMENT_STOP_MEMO = f"{AGENT_KIT_MEMO_PREFIX}experiment_stop"
+"""The memo key under which a stopped experiment records its ``ExperimentStop``, so a visibility
+listing shows which experiments were stopped without reading their results."""
+
+STOP_EXPERIMENT_UPDATE = "stop_experiment"
+"""The Update that stops an experiment: see ``AgentExperiment.stop_experiment``."""
 
 _CLOSE_GRACE_SECONDS = 5
 _USAGE_RETRY = RetryPolicy(maximum_attempts=3)
@@ -99,159 +134,286 @@ class ExperimentSummary(BaseModel):
         )
 
 
-class WorkflowExecution(BaseModel):
-    """An exact Temporal Workflow execution."""
-
-    workflow_id: str
-    run_id: str
-
-
-class ExperimentTrialResult(BaseModel):
-    """The outcome of one trial, with agent and scoring failures recorded separately."""
-
-    task_id: str
-    variant_id: str
-    repetition: int
-    agent_execution: WorkflowExecution | None = None
-    agent_turn: AgentTurn | None = None
-    agent_error: str | None = None
-    eval_execution: WorkflowExecution | None = None
-    eval_result: EvalSuiteResult | None = None
-    eval_error: str | None = None
-    # The agent's model usage as the eval suite reported it, priced.
-    usage: TrialUsage | None = None
-    usage_error: str | None = None
-
-
 class AgentExperimentResult(BaseModel):
-    """Trial results in task, variant, then one-based repetition order."""
+    """Every trial in the matrix, in task, variant, then one-based repetition order."""
 
     experiment_id: str
     experiment_run_id: str
     trials: list[ExperimentTrialResult]
+    # ``None`` when the experiment ran every trial.
+    stop: ExperimentStop | None = None
+
+
+class StopExperimentRequest(BaseModel):
+    """Stop an experiment: no further trial starts, and the trials in flight are cancelled."""
+
+    # Why, such as "every trial is failing". Recorded with the stop.
+    reason: str | None = None
+
+
+class StopExperimentAck(BaseModel):
+    """What a stop found. Counts are taken as the stop is handled."""
+
+    # An earlier stop was already recorded; this one changed nothing.
+    already_stopping: bool
+    in_flight: int
+    not_started: int
+
+
+@dataclass
+class _Trial:
+    ref: TrialRef
+    task: ExperimentTask
+    variant: AgentVariant
+    outcome: TrialOutcome = field(default_factory=TrialNotRun)
+    started: bool = False
+    done: bool = False
+    # Set once the suite has scored the trial: a stop leaves it to price its usage.
+    scored: bool = False
+    # Set by a stop while the trial's agent or eval suite runs, or is starting.
+    stopped: bool = False
+    # The trial's agent or eval suite while the trial waits on it.
+    child: workflow.ChildWorkflowHandle[Any, Any] | None = None
 
 
 @workflow.defn(failure_exception_types=[ValidationError])
 class AgentExperiment:
-    """Coordinate a matrix, using an eval suite registered on this worker's task queue."""
+    """Coordinate a matrix, using an eval suite registered on this worker's task queue.
+
+    Publishes its progress as ``ExperimentEvent``s on ``EXPERIMENT_EVENTS_TOPIC``, and stops on
+    the ``stop_experiment`` Update. Trials start repetition first, then task, then variant, so
+    the trials finished at any point cover the tasks evenly and the variants advance together."""
+
+    @workflow.init
+    def __init__(self, request: AgentExperimentInput) -> None:
+        self._events: WorkflowTopicHandle[ExperimentEvent] = WorkflowStream().topic(
+            EXPERIMENT_EVENTS_TOPIC, type=ExperimentEvent
+        )
+        matrix = product(request.tasks, request.variants, range(1, request.repetitions + 1))
+        self._trials = [
+            _Trial(
+                ref=TrialRef(
+                    index=index, task_id=task.id, variant_id=variant.id, repetition=repetition
+                ),
+                task=task,
+                variant=variant,
+            )
+            for index, (task, variant, repetition) in enumerate(matrix, start=1)
+        ]
+        self._stop: ExperimentStop | None = None
 
     @workflow.run
     async def run(self, request: AgentExperimentInput) -> AgentExperimentResult:
         summary = ExperimentSummary.of(request)
         workflow.upsert_memo({EXPERIMENT_MEMO: summary.model_dump(mode="json")})
+        self._publish(
+            ExperimentStarted(trials=len(self._trials), max_concurrency=request.max_concurrency)
+        )
         slots = asyncio.Semaphore(request.max_concurrency)
         info = workflow.info()
 
-        async def run_trial(
-            index: int, task: ExperimentTask, variant: AgentVariant, repetition: int
-        ) -> ExperimentTrialResult:
+        async def run_trial(trial: _Trial) -> None:
+            # The semaphore admits waiters in the order they arrived, which is launch order.
             async with slots:
-                trial_id = f"agent-experiment/{info.run_id}/{index}"
-                return await _run_trial(request, trial_id, task, variant, repetition)
+                if self._stop is None:
+                    trial_id = f"agent-experiment/{info.run_id}/{trial.ref.index}"
+                    await self._run_trial(request, trial_id, trial)
 
-        matrix = (
-            (task, variant, repetition)
-            for task in request.tasks
-            for variant in request.variants
-            for repetition in range(1, request.repetitions + 1)
-        )
-        trials = await asyncio.gather(
-            *(run_trial(index, *cell) for index, cell in enumerate(matrix, start=1))
-        )
+        # Within a repetition, matrix order is task then variant.
+        launch_order = sorted(self._trials, key=lambda trial: (trial.ref.repetition, trial.ref.index))
+        await asyncio.gather(*(run_trial(trial) for trial in launch_order))
+        self._publish(ExperimentEnded(outcome="completed" if self._stop is None else "stopped"))
         return AgentExperimentResult(
             experiment_id=info.workflow_id,
             experiment_run_id=info.run_id,
-            trials=list(trials),
+            trials=[
+                ExperimentTrialResult(trial=trial.ref, outcome=trial.outcome)
+                for trial in self._trials
+            ],
+            stop=self._stop,
         )
 
+    @workflow.update(name=STOP_EXPERIMENT_UPDATE)
+    def stop_experiment(self, request: StopExperimentRequest) -> StopExperimentAck:
+        """Start no further trial and cancel the agent or eval suite of every trial in flight.
 
-async def _run_trial(
-    request: AgentExperimentInput,
-    trial_id: str,
-    task: ExperimentTask,
-    variant: AgentVariant,
-    repetition: int,
-) -> ExperimentTrialResult:
-    result = ExperimentTrialResult(
-        task_id=task.id, variant_id=variant.id, repetition=repetition
-    )
-    timeout = timedelta(seconds=request.trial_timeout_seconds)
-    agent: workflow.ChildWorkflowHandle[Any, Any] | None = None
-    deadline = asyncio.timeout(request.trial_timeout_seconds)
-    try:
-        async with deadline:
-            args: list[Any] = [
-                AgentConfig(
-                    close_after_idle=timedelta(milliseconds=100),
-                    stream_model_deltas=request.stream_model_deltas,
-                    initial_message=AgentMessage(
-                        type=task.handler, payload=task.payload
-                    ),
+        A trial already pricing its usage is left to finish. The experiment then returns a
+        result listing every trial, with ``stop`` set. The first stop's reason is the one
+        recorded; a stop once every trial has ended records nothing."""
+        in_flight = [trial for trial in self._trials if trial.started and not trial.done]
+        not_started = sum(not trial.started for trial in self._trials)
+        if self._stop is not None or not (in_flight or not_started):
+            return StopExperimentAck(
+                already_stopping=self._stop is not None,
+                in_flight=len(in_flight),
+                not_started=not_started,
+            )
+        self._stop = ExperimentStop(reason=request.reason, requested_at=workflow.now())
+        workflow.upsert_memo({EXPERIMENT_STOP_MEMO: self._stop.model_dump(mode="json")})
+        self._publish(
+            ExperimentStopping(stop=self._stop, in_flight=len(in_flight), not_started=not_started)
+        )
+        for trial in in_flight:
+            if not trial.scored:
+                trial.stopped = True
+                if trial.child is not None:
+                    trial.child.cancel()
+        return StopExperimentAck(
+            already_stopping=False, in_flight=len(in_flight), not_started=not_started
+        )
+
+    def _publish(
+        self,
+        event: ExperimentStarted
+        | TrialAgentStarted
+        | TrialAgentEnded
+        | TrialEvalStarted
+        | TrialEnded
+        | ExperimentStopping
+        | ExperimentEnded,
+    ) -> None:
+        self._events.publish(ExperimentEvent(timestamp=workflow.now(), event=event))
+
+    async def _wait_on(
+        self, trial: _Trial, child: workflow.ChildWorkflowHandle[Any, Any], *, shield: bool
+    ) -> Any:
+        """Wait on the trial's agent or eval suite, cancelling it at once when a stop came while
+        it was starting."""
+        trial.child = child
+        if trial.stopped:
+            child.cancel()
+        try:
+            return await (asyncio.shield(child) if shield else child)
+        finally:
+            trial.child = None
+
+    async def _run_trial(
+        self, request: AgentExperimentInput, trial_id: str, trial: _Trial
+    ) -> None:
+        trial.started = True
+        timeout = timedelta(seconds=request.trial_timeout_seconds)
+        handle: workflow.ChildWorkflowHandle[Any, Any] | None = None
+        # How far the trial got: its agent once started, the same once its turn completed, its
+        # suite once started, and the suite's result.
+        agent: WorkflowExecution | None = None
+        completed_agent: WorkflowExecution | None = None
+        evaluation: WorkflowExecution | None = None
+        scored: tuple[WorkflowExecution, WorkflowExecution, EvalSuiteResult] | None = None
+        deadline = asyncio.timeout(request.trial_timeout_seconds)
+        try:
+            async with deadline:
+                args: list[Any] = [
+                    AgentConfig(
+                        close_after_idle=timedelta(milliseconds=100),
+                        stream_model_deltas=request.stream_model_deltas,
+                        initial_message=AgentMessage(
+                            type=trial.task.handler, payload=trial.task.payload
+                        ),
+                    )
+                ]
+                if trial.variant.start_data is not None:
+                    args.append(trial.variant.start_data)
+                handle = await workflow.start_child_workflow(
+                    request.agent,
+                    args=args,
+                    id=f"{trial_id}/agent",
+                    task_queue=request.agent_task_queue,
+                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                    execution_timeout=timeout + timedelta(seconds=_CLOSE_GRACE_SECONDS),
+                    cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
                 )
-            ]
-            if variant.start_data is not None:
-                args.append(variant.start_data)
-            agent = await workflow.start_child_workflow(
-                request.agent,
-                args=args,
-                id=f"{trial_id}/agent",
-                task_queue=request.agent_task_queue,
-                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                execution_timeout=timeout + timedelta(seconds=_CLOSE_GRACE_SECONDS),
-                cancellation_type=workflow.ChildWorkflowCancellationType.TRY_CANCEL,
-            )
-            result.agent_execution = WorkflowExecution(
-                workflow_id=agent.id, run_id=cast(str, agent.first_execution_run_id)
-            )
-            await asyncio.shield(agent)
-            result.agent_turn = AgentTurn(
-                workflow_id=result.agent_execution.workflow_id,
-                run_id=result.agent_execution.run_id,
-                turn_number=1,
-            )
-            evaluation = await workflow.start_child_workflow(
-                request.eval_suite,
-                result.agent_turn,
-                id=f"{trial_id}/eval",
-                result_type=EvalSuiteResult,
-                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                execution_timeout=timeout,
-                cancellation_type=workflow.ChildWorkflowCancellationType.TRY_CANCEL,
-            )
-            result.eval_execution = WorkflowExecution(
-                workflow_id=evaluation.id,
-                run_id=cast(str, evaluation.first_execution_run_id),
-            )
-            result.eval_result = await evaluation
-            # TODO: record evaluator usage too; only the agent tree's model calls are counted.
-            await _price_usage(result, result.eval_result)
-    except (FailureError, TimeoutError) as exc:
-        if deadline.expired() or isinstance(exc, TimeoutError):
-            message = f"Trial exceeded its {request.trial_timeout_seconds}s timeout"
-        else:
-            cause = exc.cause
-            message = _error_message(cause) if cause is not None else exc.message
-        if result.eval_result is not None:
-            result.usage_error = message
-        elif result.agent_turn is not None:
-            result.eval_error = message
-            result.usage_error = "The eval suite did not complete, so it reported no usage"
-        else:
-            result.agent_error = message
-    finally:
-        if agent is not None and not agent.done():
-            await _close_agent(agent)
-    return result
+                agent = WorkflowExecution(
+                    workflow_id=handle.id, run_id=cast(str, handle.first_execution_run_id)
+                )
+                self._publish(TrialAgentStarted(trial=trial.ref, agent_execution=agent))
+                # Shielded so that the trial's deadline closes the agent rather than cancelling
+                # it; a stop cancels the handle itself.
+                await self._wait_on(trial, handle, shield=True)
+                completed_agent = agent
+                self._publish(TrialAgentEnded(trial=trial.ref, error=None))
+                suite = await workflow.start_child_workflow(
+                    request.eval_suite,
+                    AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1),
+                    id=f"{trial_id}/eval",
+                    result_type=EvalSuiteResult,
+                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                    execution_timeout=timeout,
+                    cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+                evaluation = WorkflowExecution(
+                    workflow_id=suite.id, run_id=cast(str, suite.first_execution_run_id)
+                )
+                self._publish(TrialEvalStarted(trial=trial.ref, eval_execution=evaluation))
+                result: EvalSuiteResult = await self._wait_on(trial, suite, shield=False)
+                scored = (agent, evaluation, result)
+                trial.scored = True
+                # TODO: record evaluator usage too; only the agent tree's model calls are counted.
+                usage, usage_error = await _price_usage(result)
+                trial.outcome = TrialScored(
+                    agent=agent,
+                    eval=evaluation,
+                    result=result,
+                    usage=usage,
+                    usage_error=usage_error,
+                )
+        except asyncio.CancelledError:
+            # A stop cancels only a child it has seen start. Any other cancellation is the
+            # experiment's own.
+            if not trial.stopped or agent is None:
+                raise
+            trial.outcome = TrialStopped(agent=agent, eval=evaluation)
+        except (FailureError, TimeoutError) as exc:
+            if trial.stopped and agent is not None and is_cancelled_exception(exc):
+                trial.outcome = TrialStopped(agent=agent, eval=evaluation)
+            else:
+                error = _failure_message(request, exc, deadline_expired=deadline.expired())
+                if scored is not None:
+                    scored_agent, scored_eval, result = scored
+                    trial.outcome = TrialScored(
+                        agent=scored_agent,
+                        eval=scored_eval,
+                        result=result,
+                        usage=None,
+                        usage_error=error,
+                    )
+                elif completed_agent is not None:
+                    trial.outcome = TrialEvalFailed(
+                        agent=completed_agent, eval=evaluation, error=error
+                    )
+                else:
+                    trial.outcome = TrialAgentFailed(agent=agent, error=error)
+                    if agent is not None:
+                        self._publish(TrialAgentEnded(trial=trial.ref, error=error))
+        finally:
+            trial.done = True
+            if handle is not None and not handle.done():
+                await _close_agent(handle)
+        # TODO: automatic stop rules, such as "stop once more than 90% of the first 50 trials
+        # fail" or "stop past $20", would be checked here, against each trial as it ends, and
+        # stop the experiment through the same path as stop_experiment. See
+        # docs/design/experiment-progress-stream.md.
+        self._publish(TrialEnded(trial=trial.ref, outcome=trial.outcome))
 
 
-async def _price_usage(result: ExperimentTrialResult, evaluation: EvalSuiteResult) -> None:
-    """Price the token usage the suite reported, recording a failure without failing the
-    trial. A cancellation at the trial's deadline propagates."""
+def _failure_message(
+    request: AgentExperimentInput,
+    exc: FailureError | TimeoutError,
+    *,
+    deadline_expired: bool,
+) -> str:
+    if deadline_expired or isinstance(exc, TimeoutError):
+        return f"Trial exceeded its {request.trial_timeout_seconds}s timeout"
+    cause = exc.cause
+    return _error_message(cause) if cause is not None else exc.message
+
+
+async def _price_usage(evaluation: EvalSuiteResult) -> tuple[TrialUsage | None, str | None]:
+    """Price the token usage the suite reported: the usage, or why there is none. A failure to
+    price does not fail the trial; a cancellation at the trial's deadline propagates."""
     if evaluation.usage is None:
-        result.usage_error = "The eval suite reported no usage"
-        return
+        return None, "The eval suite reported no usage"
     try:
-        result.usage = await workflow.execute_activity(
+        usage = await workflow.execute_activity(
             price_usage,
             evaluation.usage,
             start_to_close_timeout=timedelta(minutes=2),
@@ -261,7 +423,8 @@ async def _price_usage(result: ExperimentTrialResult, evaluation: EvalSuiteResul
         if is_cancelled_exception(exc):
             raise
         cause = exc.cause
-        result.usage_error = _error_message(cause) if cause is not None else exc.message
+        return None, _error_message(cause) if cause is not None else exc.message
+    return usage, None
 
 
 async def _close_agent(handle: workflow.ChildWorkflowHandle[Any, Any]) -> None:

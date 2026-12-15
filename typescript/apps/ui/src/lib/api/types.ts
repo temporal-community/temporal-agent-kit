@@ -332,27 +332,79 @@ export interface TrialUsage {
   pricing: string | null;
 }
 
-/** One trial's outcome: agent and scoring failures recorded apart. */
-export interface ExperimentTrialResult {
+/** Which trial in the matrix. */
+export interface TrialRef {
+  /** One-based position in the result, as in the trial's child workflow IDs. */
+  index: number;
   task_id: string;
   variant_id: string;
   /** One-based. */
   repetition: number;
-  agent_execution: WorkflowExecutionRef | null;
-  agent_turn: AgentTurn | null;
-  agent_error: string | null;
-  eval_execution: WorkflowExecutionRef | null;
-  eval_result: EvalSuiteResult | null;
-  eval_error: string | null;
-  usage?: TrialUsage | null;
-  usage_error?: string | null;
+}
+
+/** The trial had not started when the experiment stopped. */
+export interface TrialNotRun {
+  status: "not_run";
+}
+
+/** The agent failed or ran past the trial's timeout, so nothing was scored. */
+export interface TrialAgentFailed {
+  status: "agent_failed";
+  /** null when the agent never started. */
+  agent: WorkflowExecutionRef | null;
+  error: string;
+}
+
+/** The agent completed its turn, but the eval suite failed or ran past the trial's timeout. */
+export interface TrialEvalFailed {
+  status: "eval_failed";
+  agent: WorkflowExecutionRef;
+  /** null when the suite never started. */
+  eval: WorkflowExecutionRef | null;
+  error: string;
+}
+
+/** The suite scored the agent's turn, `result.source`. */
+export interface TrialScored {
+  status: "scored";
+  agent: WorkflowExecutionRef;
+  eval: WorkflowExecutionRef;
+  result: EvalSuiteResult;
+  /** null with `usage_error` when it could not be priced or the suite reported none. */
+  usage: TrialUsage | null;
+  usage_error: string | null;
+}
+
+/** The experiment stopped while the trial's agent or eval suite ran, and cancelled it. */
+export interface TrialStopped {
+  status: "stopped";
+  agent: WorkflowExecutionRef;
+  /** Set when the stop came while the suite was starting or running. */
+  eval: WorkflowExecutionRef | null;
+}
+
+export type TrialOutcome = TrialNotRun | TrialAgentFailed | TrialEvalFailed | TrialScored | TrialStopped;
+
+/** One trial and how it ended. */
+export interface ExperimentTrialResult {
+  trial: TrialRef;
+  outcome: TrialOutcome;
+}
+
+/** A request to stop an experiment, as the experiment recorded it. */
+export interface ExperimentStop {
+  reason: string | null;
+  /** ISO 8601. */
+  requested_at: string;
 }
 
 export interface AgentExperimentResult {
   experiment_id: WorkflowId;
   experiment_run_id: string;
-  /** In task, variant, then repetition order. */
+  /** Every trial in the matrix, in task, variant, then repetition order. */
   trials: ExperimentTrialResult[];
+  /** null when the experiment ran every trial. */
+  stop: ExperimentStop | null;
 }
 
 /** What an experiment records about itself as it starts, so a list shows it without its input. */

@@ -31,17 +31,15 @@ function trial(task, variant, repetition, words, relevant) {
   };
   const verdict = Object.values(checks).some((c) => c.outcome === "fail") ? "fail" : "pass";
   return {
-    task_id: task,
-    variant_id: variant,
-    repetition,
-    agent_execution: { workflow_id: turn.workflow_id, run_id: "r" },
-    agent_turn: turn,
-    agent_error: null,
-    eval_execution: null,
-    eval_result: { schema_version: 1, source: turn, checks, observations: {}, verdict },
-    eval_error: null,
-    usage: usage(variant === "baseline" ? 0.02 : 0.012),
-    usage_error: null
+    trial: { index: repetition, task_id: task, variant_id: variant, repetition },
+    outcome: {
+      status: "scored",
+      agent: { workflow_id: turn.workflow_id, run_id: "r" },
+      eval: { workflow_id: `${turn.workflow_id}/eval`, run_id: "r" },
+      result: { schema_version: 1, source: turn, checks, observations: {}, verdict },
+      usage: usage(variant === "baseline" ? 0.02 : 0.012),
+      usage_error: null
+    }
   };
 }
 
@@ -60,7 +58,7 @@ for (const task of ["refund-request", "order-status"]) {
     for (const r of [1, 2, 3]) trials.push(trial(task, variant, r, variant === "baseline" && r === 3 ? 180 : 120, !(task === "refund-request" && r === 1)));
   }
 }
-const DETAIL = { experiment: RUN, input: null, result: { experiment_id: RUN.workflow_id, experiment_run_id: RUN.run_id, trials }, failure: null };
+const DETAIL = { experiment: RUN, input: null, result: { experiment_id: RUN.workflow_id, experiment_run_id: RUN.run_id, trials, stop: null }, failure: null };
 
 function open(run = RUN, detail = DETAIL) {
   experiments.runs = [run];
@@ -198,7 +196,7 @@ describe("experiment panes", () => {
     open();
     assert.doesNotMatch(render(ExperimentCostPane).body, /class="estimate/, "every trial reported its usage");
     const [first, ...rest] = DETAIL.result.trials;
-    open(RUN, { ...DETAIL, result: { ...DETAIL.result, trials: [{ ...first, usage: null }, ...rest] } });
+    open(RUN, { ...DETAIL, result: { ...DETAIL.result, trials: [{ ...first, outcome: { ...first.outcome, usage: null, usage_error: "The eval suite reported no usage" } }, ...rest] } });
     const { body } = render(ExperimentCostPane);
     assert.equal(body.match(/<span class="estimate[^"]*" aria-label="estimated">\*<\/span><\/span>/g)?.length, 1, "only that variant's total");
     assert.match(body, /title="Includes 1 trial with no reported usage, each estimated at this agent variant's average of \$[\d.]+ per trial"/);
@@ -206,7 +204,7 @@ describe("experiment panes", () => {
   });
 
   it("cost_says_why_when_no_trial_recorded_usage", () => {
-    const bare = trials.map((t) => ({ ...t, usage: null, usage_error: "The eval suite reported no usage" }));
+    const bare = trials.map((t) => ({ ...t, outcome: { ...t.outcome, usage: null, usage_error: "The eval suite reported no usage" } }));
     open(RUN, { ...DETAIL, result: { ...DETAIL.result, trials: bare } });
     const { body } = render(ExperimentCostPane);
     assert.match(body, /No trial recorded its model usage/);

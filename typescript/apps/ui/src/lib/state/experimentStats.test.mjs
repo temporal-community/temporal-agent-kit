@@ -41,17 +41,22 @@ const check = (outcome, value = null, threshold = null) => ({
 /** A trial: `checks` maps names to outcomes ("pass" | "fail" | "error"); "agent" or "eval" make it
     an agent or eval error. */
 function trial(task, variant, repetition, spec, usage = null) {
-  const base = { task_id: task, variant_id: variant, repetition, agent_execution: null, eval_execution: null, usage, usage_error: null };
-  const turn = { workflow_id: `${task}-${variant}-${repetition}`, run_id: "r", turn_number: 1 };
-  if (spec === "agent") return { ...base, agent_turn: null, agent_error: "AgentFailed", eval_result: null, eval_error: null };
-  if (spec === "eval") return { ...base, agent_turn: turn, agent_error: null, eval_result: null, eval_error: "Timed out" };
+  const ref = { index: repetition, task_id: task, variant_id: variant, repetition };
+  const agent = { workflow_id: `${task}-${variant}-${repetition}`, run_id: "r" };
+  const evaluation = { workflow_id: `${task}-${variant}-${repetition}/eval`, run_id: "r" };
+  if (spec === "agent") return { trial: ref, outcome: { status: "agent_failed", agent, error: "AgentFailed" } };
+  if (spec === "eval") return { trial: ref, outcome: { status: "eval_failed", agent, eval: evaluation, error: "Timed out" } };
+  if (spec === "stopped") return { trial: ref, outcome: { status: "stopped", agent, eval: null } };
+  if (spec === "not_run") return { trial: ref, outcome: { status: "not_run" } };
+  const turn = { ...agent, turn_number: 1 };
   const checks = Object.fromEntries(Object.entries(spec).map(([name, o]) => [name, typeof o === "string" ? check(o) : o]));
   const outcomes = Object.values(checks).map((c) => c.outcome);
   const verdict = outcomes.includes("fail") ? "fail" : outcomes.includes("error") ? "incomplete" : "pass";
-  return { ...base, agent_turn: turn, agent_error: null, eval_result: { schema_version: 1, source: turn, checks, observations: {}, verdict }, eval_error: null };
+  const result = { schema_version: 1, source: turn, checks, observations: {}, verdict };
+  return { trial: ref, outcome: { status: "scored", agent, eval: evaluation, result, usage, usage_error: usage ? null : "The eval suite reported no usage" } };
 }
 
-const experiment = (trials) => ({ experiment_id: "x", experiment_run_id: "r", trials });
+const experiment = (trials) => ({ experiment_id: "x", experiment_run_id: "r", trials, stop: null });
 const VERDICT = { criterion: { kind: "verdict" }, policy: "exclude" };
 
 describe("estimators", () => {
@@ -81,6 +86,17 @@ describe("outcomes", () => {
     const [[failed]] = cellsOf(result, matrix, { ...VERDICT, policy: "fail" });
     assert.equal(failed.n, 4);
     assert.equal(failed.c, 1);
+  });
+
+  it("a_stopped_or_unrun_trial_is_never_counted_whatever_the_policy", () => {
+    const result = experiment([trial("t", "v", 1, { a: "pass" }), trial("t", "v", 2, "stopped"), trial("t", "v", 3, "not_run")]);
+    const matrix = matrixOf(result, null);
+    for (const policy of ["exclude", "fail"]) {
+      const [[cell]] = cellsOf(result, matrix, { ...VERDICT, policy });
+      assert.deepEqual(cell.outcomes, ["pass", "stopped", "notRun"]);
+      assert.equal(cell.n, 1);
+      assert.equal(cell.c, 1);
+    }
   });
 
   it("a_check_criterion_reads_only_that_checks_outcome", () => {
@@ -218,6 +234,18 @@ describe("cost", () => {
     assert.ok(Math.abs(cost.perPassUsd - 0.03) < 1e-12);
     assert.equal(cost.input, 600);
     assert.equal(cost.cached, 400);
+  });
+
+  it("a_stopped_trial_costs_its_variants_mean_and_an_unrun_one_costs_nothing", () => {
+    const result = experiment([
+      trial("t", "v", 1, { a: "pass" }, usage(0.01)),
+      trial("t", "v", 2, { a: "fail" }, usage(0.03)),
+      trial("t", "v", 3, "stopped"),
+      trial("t", "v", 4, "not_run")
+    ]);
+    const [cost] = variantCosts(result, matrixOf(result, null), { kind: "verdict" });
+    assert.equal(cost.measured, 2);
+    assert.ok(Math.abs(cost.totalUsd - 0.06) < 1e-12);
   });
 
   it("an_unpriced_variant_has_no_cost_but_keeps_its_tokens", () => {

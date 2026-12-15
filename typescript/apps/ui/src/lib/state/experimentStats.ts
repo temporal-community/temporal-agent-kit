@@ -3,16 +3,17 @@
 // and what each agent variant costs. Pure, so it can be tested without a DOM. Nothing here knows
 // an evaluator, task or agent variant by name.
 
-import type { AgentExperimentInput, AgentExperimentResult, AgentVariant, ExperimentTrialResult, ModelUsage } from "$lib/api/types";
+import type { AgentExperimentInput, AgentExperimentResult, AgentVariant, ExperimentTrialResult, ModelUsage, TrialScored, TrialUsage } from "$lib/api/types";
 
 /** What counts as a trial's pass: the suite's verdict, or one check's outcome. */
 export type PassCriterion = { kind: "verdict" } | { kind: "check"; name: string };
 
 /** What a trial without a usable outcome does to the counts: an eval error is harness noise, left
-    out of n, or a fail. An agent error is always a fail: the agent did not finish the task. */
+    out of n, or a fail. An agent error is always a fail: the agent did not finish the task. A trial
+    the experiment stopped, or never ran, is never counted. */
 export type EvalErrorPolicy = "exclude" | "fail";
 
-export type Outcome = "pass" | "fail" | "agentError" | "evalError";
+export type Outcome = "pass" | "fail" | "agentError" | "evalError" | "stopped" | "notRun";
 
 export interface Options {
   criterion: PassCriterion;
@@ -21,9 +22,18 @@ export interface Options {
 
 /** A trial's outcome under `criterion`. */
 export function outcomeOf(trial: ExperimentTrialResult, criterion: PassCriterion): Outcome {
-  if (trial.agent_error !== null && trial.agent_turn === null) return "agentError";
-  const result = trial.eval_result;
-  if (!result) return "evalError";
+  const outcome = trial.outcome;
+  switch (outcome.status) {
+    case "agent_failed":
+      return "agentError";
+    case "eval_failed":
+      return "evalError";
+    case "stopped":
+      return "stopped";
+    case "not_run":
+      return "notRun";
+  }
+  const result = outcome.result;
   if (criterion.kind === "verdict") {
     if (result.verdict === "pass") return "pass";
     if (result.verdict === "fail") return "fail";
@@ -36,7 +46,14 @@ export function outcomeOf(trial: ExperimentTrialResult, criterion: PassCriterion
   return "evalError";
 }
 
-const counted = (outcome: Outcome, policy: EvalErrorPolicy) => outcome !== "evalError" || policy === "fail";
+const counted = (outcome: Outcome, policy: EvalErrorPolicy) =>
+  outcome !== "stopped" && outcome !== "notRun" && (outcome !== "evalError" || policy === "fail");
+
+/** The trial's outcome when the suite scored it; null otherwise. */
+export const scoredOf = (trial: ExperimentTrialResult): TrialScored | null => (trial.outcome.status === "scored" ? trial.outcome : null);
+
+/** The trial's priced model usage; null when it was not scored or could not be priced. */
+export const usageOf = (trial: ExperimentTrialResult): TrialUsage | null => scoredOf(trial)?.usage ?? null;
 
 /** n choose r, as a float: exact enough for the repetitions an experiment runs. */
 export function choose(n: number, r: number): number {
@@ -75,9 +92,9 @@ export interface Matrix {
 export function matrixOf(result: AgentExperimentResult, input: AgentExperimentInput | null): Matrix {
   const uniq = (ids: string[]) => [...new Set(ids)];
   return {
-    tasks: input ? input.tasks.map((t) => t.id) : uniq(result.trials.map((t) => t.task_id)),
-    variants: input ? input.variants.map((v) => v.id) : uniq(result.trials.map((t) => t.variant_id)),
-    repetitions: input?.repetitions ?? Math.max(0, ...result.trials.map((t) => t.repetition))
+    tasks: input ? input.tasks.map((t) => t.id) : uniq(result.trials.map((t) => t.trial.task_id)),
+    variants: input ? input.variants.map((v) => v.id) : uniq(result.trials.map((t) => t.trial.variant_id)),
+    repetitions: input?.repetitions ?? Math.max(0, ...result.trials.map((t) => t.trial.repetition))
   };
 }
 
@@ -85,7 +102,7 @@ export function matrixOf(result: AgentExperimentResult, input: AgentExperimentIn
 export function checksOf(result: AgentExperimentResult): string[] {
   const names: string[] = [];
   for (const trial of result.trials) {
-    for (const name of Object.keys(trial.eval_result?.checks ?? {})) if (!names.includes(name)) names.push(name);
+    for (const name of Object.keys(scoredOf(trial)?.result.checks ?? {})) if (!names.includes(name)) names.push(name);
   }
   return names;
 }
@@ -104,12 +121,12 @@ export interface Cell {
 export function cellsOf(result: AgentExperimentResult, matrix: Matrix, options: Options): Cell[][] {
   const byKey = new Map<string, ExperimentTrialResult[]>();
   for (const trial of result.trials) {
-    const key = `${trial.task_id}\u0000${trial.variant_id}`;
+    const key = `${trial.trial.task_id}\u0000${trial.trial.variant_id}`;
     byKey.set(key, [...(byKey.get(key) ?? []), trial]);
   }
   return matrix.tasks.map((task) =>
     matrix.variants.map((variant) => {
-      const trials = [...(byKey.get(`${task}\u0000${variant}`) ?? [])].sort((a, b) => a.repetition - b.repetition);
+      const trials = [...(byKey.get(`${task}\u0000${variant}`) ?? [])].sort((a, b) => a.trial.repetition - b.trial.repetition);
       const outcomes = trials.map((t) => outcomeOf(t, options.criterion));
       const kept = outcomes.filter((o) => counted(o, options.policy));
       return { task, variant, outcomes, n: kept.length, c: kept.filter((o) => o === "pass").length };
@@ -181,12 +198,12 @@ interface Recount {
 function recounts(result: AgentExperimentResult, matrix: Matrix, variant: string, checks: string[], policy: EvalErrorPolicy): Recount[][] {
   return matrix.tasks.map((task) =>
     result.trials
-      .filter((t) => t.task_id === task && t.variant_id === variant)
+      .filter((t) => t.trial.task_id === task && t.trial.variant_id === variant)
       .map((t): Recount | null => {
         const outcome = outcomeOf(t, { kind: "verdict" });
         if (!counted(outcome, policy)) return null;
         if (outcome === "agentError" || outcome === "evalError") return { lost: true, failed: checks.map(() => false) };
-        return { lost: false, failed: checks.map((name) => t.eval_result?.checks[name]?.outcome === "fail") };
+        return { lost: false, failed: checks.map((name) => scoredOf(t)?.result.checks[name]?.outcome === "fail") };
       })
       .filter((r): r is Recount => r !== null)
   );
@@ -412,7 +429,7 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
     const values: number[] = [];
     const rates = matrix.variants.map(() => ({ pass: 0, done: 0 }));
     for (const trial of result.trials) {
-      const outcome = trial.eval_result?.checks[check];
+      const outcome = scoredOf(trial)?.result.checks[check];
       if (!outcome) continue;
       ran++;
       if (outcome.outcome === "error") {
@@ -423,7 +440,7 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
         skips++;
         continue;
       }
-      const rate = rates[matrix.variants.indexOf(trial.variant_id)];
+      const rate = rates[matrix.variants.indexOf(trial.trial.variant_id)];
       if (rate) {
         rate.done++;
         if (outcome.outcome === "pass") rate.pass++;
@@ -451,7 +468,7 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
 /** One agent variant's numeric values for a check with a limit, for its distribution. */
 export function checkValues(result: AgentExperimentResult, variant: string, check: string): number[] {
   return result.trials.flatMap((t) => {
-    const value = t.variant_id === variant ? t.eval_result?.checks[check]?.result.value : undefined;
+    const value = t.trial.variant_id === variant ? scoredOf(t)?.result.checks[check]?.result.value : undefined;
     return typeof value === "number" ? [value] : [];
   });
 }
@@ -479,15 +496,16 @@ const modelCost = (models: ModelUsage[]) => {
 };
 
 export function trialCost(trial: ExperimentTrialResult): TrialCost {
-  const models = trial.usage?.models ?? [];
+  const usage = usageOf(trial);
+  const models = usage?.models ?? [];
   return {
     trial,
-    measured: trial.usage != null,
+    measured: usage !== null,
     calls: models.reduce((s, m) => s + m.calls, 0),
     input: models.reduce((s, m) => s + m.input_tokens - m.cached_tokens, 0),
     cached: models.reduce((s, m) => s + m.cached_tokens, 0),
     output: models.reduce((s, m) => s + m.output_tokens, 0),
-    costUsd: trial.usage ? modelCost(models) : null
+    costUsd: usage ? modelCost(models) : null
   };
 }
 
@@ -515,7 +533,8 @@ export interface VariantCost {
 
 export function variantCosts(result: AgentExperimentResult, matrix: Matrix, criterion: PassCriterion): VariantCost[] {
   return matrix.variants.map((variant) => {
-    const all = result.trials.filter((t) => t.variant_id === variant).map(trialCost);
+    // A trial that never ran cost nothing; one the experiment stopped is counted at the mean.
+    const all = result.trials.filter((t) => t.trial.variant_id === variant && t.outcome.status !== "not_run").map(trialCost);
     const measured = all.filter((t) => t.measured);
     const priced = measured.filter((t) => t.costUsd !== null);
     const mean = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0);
@@ -571,7 +590,7 @@ export interface ModelTotal {
 export function modelTotals(result: AgentExperimentResult): ModelTotal[] {
   const totals = new Map<string, ModelTotal>();
   for (const trial of result.trials) {
-    for (const m of trial.usage?.models ?? []) {
+    for (const m of usageOf(trial)?.models ?? []) {
       const key = m.model ?? "\u0000";
       const t = totals.get(key) ?? { model: m.model, calls: 0, input: 0, cached: 0, output: 0, costUsd: null, price: null, priceError: null, unreportedCalls: 0 };
       t.calls += m.calls;
@@ -590,7 +609,7 @@ export function modelTotals(result: AgentExperimentResult): ModelTotal[] {
 
 /** The price tables the trials were priced with, e.g. "genai-prices 0.1.13". */
 export function pricingSources(result: AgentExperimentResult): string[] {
-  return [...new Set(result.trials.flatMap((t) => (t.usage?.pricing ? [t.usage.pricing] : [])))];
+  return [...new Set(result.trials.flatMap((t) => usageOf(t)?.pricing ?? []))];
 }
 
 /** One top-level key of the agent variants' init data whose value is not the same in every one. */

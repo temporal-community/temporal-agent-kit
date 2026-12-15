@@ -42,6 +42,7 @@ py_library(
         "//python/temporal_agent_kit:agent_client",
         "//python/temporal_agent_kit:plugin",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/ui:__init__",
         "//python/temporal_agent_kit/utils:large_payload",
         "@pypi//fastapi",

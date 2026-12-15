@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -30,6 +31,7 @@ from temporal_agent_kit.agent_client import (
     ToolApprovalError,
 )
 from temporal_agent_kit.agent_protocol import AgentEvent, AgentStatus
+from temporal_agent_kit.evals import ExperimentEvent, StopExperimentRequest
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.ui import packaged_ui_dist
 from temporal_agent_kit.utils.large_payload import DEFAULT_PAYLOAD_STORAGE
@@ -47,10 +49,13 @@ from temporal_agent_kit.web.evals import (
 from temporal_agent_kit.web.experiments import (
     AgentRetired,
     ExperimentIdTaken,
+    ExperimentNotRunning,
     ExperimentStart,
+    experiment_events,
     get_experiment,
     list_experiments,
     start_experiment,
+    stop_experiment,
 )
 from temporal_agent_kit.web.file_view import (
     FileViewError,
@@ -495,6 +500,41 @@ def create_agent_kit_app(
             content=run.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
         )
 
+    # Ahead of the detail route below, whose ``{workflow_id:path}`` would match these paths too.
+    @app.get("/api/experiments/{workflow_id:path}/events")
+    async def experiment_events_route(workflow_id: str, from_offset: int = Query(0, ge=0)):
+        """The experiment's events as server-sent events, from ``from_offset`` on, each named by
+        its type and carrying its ``timestamp`` and the ``resume_offset`` to reconnect from.
+        Follows a running experiment until it ends; replays a closed one's and ends."""
+        events = await experiment_events(
+            app.state.temporal, await current_registry(), workflow_id, from_offset
+        )
+        if events is None:
+            raise HTTPException(status_code=404, detail=f"No experiment {workflow_id!r}.")
+
+        async def frames() -> AsyncIterator[bytes]:
+            async for event, resume_offset in events:
+                yield _experiment_sse(event, resume_offset)
+
+        return StreamingResponse(frames(), media_type="text/event-stream", headers=_sse_headers())
+
+    @app.post("/api/experiments/{workflow_id:path}/stop")
+    async def stop_experiment_route(
+        workflow_id: str, req: StopExperimentRequest | None = None
+    ):
+        """Stop a running experiment: no further trial starts, the trials in flight are
+        cancelled, and it returns a result that lists every trial. Answers with how many trials
+        were in flight and not started."""
+        ack = await stop_experiment(
+            app.state.temporal,
+            await current_registry(),
+            workflow_id,
+            req or StopExperimentRequest(),
+        )
+        if ack is None:
+            raise HTTPException(status_code=404, detail=f"No experiment {workflow_id!r}.")
+        return JSONResponse(content=ack.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/experiments/{workflow_id:path}")
     async def get_experiment_route(workflow_id: str, run_id: str | None = None):
         """One experiment with its input, and its result once it completes or why it failed:
@@ -736,6 +776,12 @@ def create_agent_kit_app(
             status_code=409, content={"error": "agent_retired", "message": str(exc)}
         )
 
+    @app.exception_handler(ExperimentNotRunning)
+    async def experiment_not_running_handler(request, exc):
+        return JSONResponse(
+            status_code=409, content={"error": "experiment_not_running", "message": str(exc)}
+        )
+
     @app.exception_handler(ExperimentIdTaken)
     async def experiment_id_taken_handler(request, exc):
         return JSONResponse(
@@ -939,6 +985,11 @@ def _yield_item(item, resume_offset: int | None = None) -> bytes:
         }
         return _sse(payload.type, data, resume_offset)
     return b""
+
+
+def _experiment_sse(event: ExperimentEvent, resume_offset: int) -> bytes:
+    dumped = event.model_dump(mode="json")
+    return _sse(event.event.type, {**dumped["event"], "timestamp": dumped["timestamp"]}, resume_offset)
 
 
 def _sse_headers() -> dict[str, str]:

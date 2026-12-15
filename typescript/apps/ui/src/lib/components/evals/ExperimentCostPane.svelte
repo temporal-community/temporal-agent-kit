@@ -28,7 +28,7 @@
   import type { AgentApi } from "$lib/api/client";
   import DataTable, { type DataColumn } from "$lib/components/primitives/DataTable.svelte";
   import Reading from "$lib/components/primitives/Reading.svelte";
-  import { cellsOf, dominatedBy, modelTotals, pricingSources, variantCosts, variantScores } from "$lib/state/experimentStats";
+  import { cellsOf, dominatedBy, modelTotals, pricingSources, scoredOf, usageOf, variantCosts, variantScores } from "$lib/state/experimentStats";
   import { experiments } from "$lib/state/experiments.svelte";
   import ExperimentControls from "./ExperimentControls.svelte";
   import ExperimentSection from "./ExperimentSection.svelte";
@@ -107,10 +107,10 @@
 
 <ExperimentFrame {api} {onNewExperiment}>
   {#snippet children(view: ExperimentView)}
-    {@const measured = view.result.trials.filter((t) => t.usage)}
+    {@const measured = view.result.trials.filter((t) => usageOf(t))}
     <ExperimentControls {view} show={["k", "criterion", "reference"]} />
     {#if !measured.length}
-      {@const reasons = [...new Set(view.result.trials.flatMap((t) => (t.usage_error ? [t.usage_error] : [])))]}
+      {@const reasons = [...new Set(view.result.trials.flatMap((t) => scoredOf(t)?.usage_error ?? []))]}
       <div class="pad quiet">
         <p>No trial recorded its model usage, so there is nothing to price.</p>
         {#each reasons.slice(0, 3) as reason (reason)}<p class="mono reason">{reason}</p>{/each}

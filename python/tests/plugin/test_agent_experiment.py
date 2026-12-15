@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from itertools import product
 
 import pytest
@@ -12,7 +13,7 @@ from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
-from temporalio.contrib.workflow_streams import WorkflowStream
+from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowStreamClient
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
@@ -26,16 +27,30 @@ with workflow.unsafe.imports_passed_through():
         ToolApprovalPolicy,
     )
     from temporal_agent_kit.evals import (
+        EXPERIMENT_EVENTS_TOPIC,
         EXPERIMENT_MEMO,
+        EXPERIMENT_STOP_MEMO,
+        STOP_EXPERIMENT_UPDATE,
         AgentExperiment,
         AgentExperimentInput,
+        AgentExperimentResult,
+        AgentTurn,
         AgentVariant,
         Check,
         CheckOutcome,
         EvaluatorInput,
         EvaluatorResult,
+        ExperimentEvent,
+        ExperimentStop,
         ExperimentSummary,
         ExperimentTask,
+        StopExperimentAck,
+        StopExperimentRequest,
+        TrialAgentFailed,
+        TrialEvalFailed,
+        TrialNotRun,
+        TrialScored,
+        TrialStopped,
         TrialUsage,
     )
     from temporal_agent_kit import plugin as plugin_module
@@ -112,6 +127,18 @@ class ExperimentTestEvals:
     observations = (reply_text,)
 
 
+@agent.evaluator_defn
+async def slow_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
+    """Hold the suite for a minute, long enough to stop the experiment while it scores."""
+    await workflow.sleep(60)
+    return EvaluatorResult(status="completed", value=evaluation.turn_events.source_events.reply_text)
+
+
+@agent.eval_suite_defn
+class SlowExperimentEvals:
+    observations = (slow_reply_text,)
+
+
 def _input(**overrides) -> AgentExperimentInput:
     return AgentExperimentInput.model_validate(
         {
@@ -130,7 +157,11 @@ def _input(**overrides) -> AgentExperimentInput:
 @pytest.fixture
 async def experiment_env():
     async with await WorkflowEnvironment.start_local(
-        plugins=[AgentKitPlugin(evaluators=ExperimentTestEvals.evaluators)]
+        plugins=[
+            AgentKitPlugin(
+                evaluators=[*ExperimentTestEvals.evaluators, *SlowExperimentEvals.evaluators]
+            )
+        ]
     ) as env:
         client = env.client
         async with (
@@ -140,10 +171,38 @@ async def experiment_env():
             Worker(
                 client,
                 task_queue="experiments",
-                workflows=[AgentExperiment, ExperimentTestEvals],
+                workflows=[AgentExperiment, ExperimentTestEvals, SlowExperimentEvals],
             ),
         ):
             yield client
+
+
+def _types(events: list[ExperimentEvent]) -> list[tuple[str, int | None]]:
+    return [(event.event.type, getattr(getattr(event.event, "trial", None), "index", None)) for event in events]
+
+
+async def _read_events(
+    client, workflow_id: str, *, until: int | None = None, of_type: str | None = None
+) -> list[ExperimentEvent]:
+    """The experiment's events: all of them once it has closed, or, while it runs, those up to
+    the ``until``-th event of type ``of_type``."""
+    events: list[ExperimentEvent] = []
+    stream = WorkflowStreamClient.create(client, workflow_id)
+    async with asyncio.timeout(20):
+        async for item in stream.subscribe(
+            EXPERIMENT_EVENTS_TOPIC, result_type=ExperimentEvent, poll_cooldown=timedelta(0)
+        ):
+            events.append(item.data)
+            if until is not None and sum(e.event.type == of_type for e in events) == until:
+                break
+    return events
+
+
+def _waiting_tasks(count: int) -> list[ExperimentTask]:
+    return [
+        ExperimentTask(id=f"wait-{n}", handler="reply", payload={"text": "wait", "wait": True})
+        for n in range(1, count + 1)
+    ]
 
 
 async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
@@ -170,11 +229,24 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     assert result.experiment_id == "matrix"
     assert result.experiment_run_id == handle.result_run_id
     assert [
-        (row.task_id, row.variant_id, row.repetition) for row in result.trials
+        (row.trial.task_id, row.trial.variant_id, row.trial.repetition) for row in result.trials
     ] == list(product(("alpha", "beta"), ("default", "variant"), (1, 2)))
-    assert len({row.agent_execution.workflow_id for row in result.trials}) == 8
-    assert len({row.eval_execution.workflow_id for row in result.trials}) == 8
+    assert [row.trial.index for row in result.trials] == list(range(1, 9))
+    scored = [row.outcome for row in result.trials]
+    assert all(isinstance(outcome, TrialScored) for outcome in scored)
+    assert len({outcome.agent.workflow_id for outcome in scored}) == 8
+    assert len({outcome.eval.workflow_id for outcome in scored}) == 8
+    assert result.stop is None
     history = await handle.fetch_history()
+    # Trials start repetition first, then task, then variant; IDs keep the matrix position.
+    agent_starts = [
+        attrs.workflow_id
+        for event in history.events
+        if event.HasField("start_child_workflow_execution_initiated_event_attributes")
+        and (attrs := event.start_child_workflow_execution_initiated_event_attributes).workflow_type.name
+        == "ExperimentTestAgent"
+    ]
+    assert [int(workflow_id.split("/")[-2]) for workflow_id in agent_starts] == [1, 3, 5, 7, 2, 4, 6, 8]
     child_completed = {
         event.child_workflow_execution_completed_event_attributes.workflow_execution.workflow_id: event.event_id
         for event in history.events
@@ -186,34 +258,33 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         if event.HasField("start_child_workflow_execution_initiated_event_attributes")
     }
     for row in result.trials:
-        assert row.agent_turn.workflow_id == row.agent_execution.workflow_id
-        assert row.agent_turn.run_id == row.agent_execution.run_id
-        assert row.agent_turn.turn_number == 1
-        assert row.eval_result.source == row.agent_turn
-        assert row.agent_error is None
-        assert row.eval_error is None
-        assert row.usage_error is None
-        (usage,) = row.usage.models
+        outcome = row.outcome
+        assert isinstance(outcome, TrialScored)
+        assert outcome.result.source == AgentTurn(
+            workflow_id=outcome.agent.workflow_id, run_id=outcome.agent.run_id, turn_number=1
+        )
+        assert outcome.usage_error is None
+        (usage,) = outcome.usage.models
         assert (usage.model, usage.calls, usage.unreported_calls) == (MODEL, 1, 0)
         assert (usage.input_tokens, usage.cached_tokens, usage.output_tokens) == (1_000, 200, 500)
         assert usage.cost_usd == pytest.approx(0.000435)
-        assert row.usage.pricing.startswith("genai-prices ")
-        reply_check = row.eval_result.checks["count_replies"]
-        if (row.task_id, row.variant_id) == ("beta", "variant"):
+        assert outcome.usage.pricing.startswith("genai-prices ")
+        reply_check = outcome.result.checks["count_replies"]
+        if (row.trial.task_id, row.trial.variant_id) == ("beta", "variant"):
             assert reply_check.result.value == 0
             assert reply_check.outcome is CheckOutcome.FAIL
-            assert row.eval_result.verdict == "fail"
+            assert outcome.result.verdict == "fail"
         else:
-            suffix = "?" if row.variant_id == "variant" else "!"
+            suffix = "?" if row.trial.variant_id == "variant" else "!"
             assert reply_check.result.value == 1
             assert reply_check.outcome is CheckOutcome.PASS
             assert (
-                row.eval_result.observations["reply_text"].value == row.task_id + suffix
+                outcome.result.observations["reply_text"].value == row.trial.task_id + suffix
             )
-            assert row.eval_result.verdict == "pass"
+            assert outcome.result.verdict == "pass"
         assert (
-            child_completed[row.agent_execution.workflow_id]
-            < child_start_requested[row.eval_execution.workflow_id]
+            child_completed[outcome.agent.workflow_id]
+            < child_start_requested[outcome.eval.workflow_id]
         )
 
     await Replayer(
@@ -267,12 +338,12 @@ async def test_pricing_failure_is_recorded_without_failing_the_trial_or_its_scor
             )
         ).trials
 
-    assert trial.usage is None
-    assert trial.usage_error == "PricingUnavailable: prices unavailable"
-    assert trial.agent_error is None
-    assert trial.eval_error is None
-    assert trial.eval_result.verdict == "pass"
-    (totals,) = trial.eval_result.usage
+    outcome = trial.outcome
+    assert isinstance(outcome, TrialScored)
+    assert outcome.usage is None
+    assert outcome.usage_error == "PricingUnavailable: prices unavailable"
+    assert outcome.result.verdict == "pass"
+    (totals,) = outcome.result.usage
     assert (totals.model, totals.calls, totals.input_tokens) == (MODEL, 1, 1_000)
 
 
@@ -316,27 +387,41 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
         trial_timeout_seconds=2,
     )
     rejected, stalled = (
-        await client.execute_workflow(
-            AgentExperiment.run, request, id="failures", task_queue="experiments"
-        )
-    ).trials
-    assert rejected.agent_error.startswith(
-        "UnknownFunction: Unknown function 'missing'."
+        row.outcome
+        for row in (
+            await client.execute_workflow(
+                AgentExperiment.run, request, id="failures", task_queue="experiments"
+            )
+        ).trials
     )
-    assert rejected.agent_execution is not None
-    assert rejected.agent_turn is None
+    assert isinstance(rejected, TrialAgentFailed)
+    assert rejected.error.startswith("UnknownFunction: Unknown function 'missing'.")
     agent = client.get_workflow_handle(
-        rejected.agent_execution.workflow_id, run_id=rejected.agent_execution.run_id
+        rejected.agent.workflow_id, run_id=rejected.agent.run_id
     )
     assert (await agent.describe()).status == WorkflowExecutionStatus.FAILED
-    assert "timeout" in stalled.agent_error
-    assert stalled.agent_turn is None
-    for result in (rejected, stalled):
-        assert result.eval_execution is None
-        assert result.eval_result is None
-        assert result.eval_error is None
-        assert result.usage is None
-        assert result.usage_error is None
+    assert isinstance(stalled, TrialAgentFailed)
+    assert stalled.agent is not None
+    assert "timeout" in stalled.error
+
+
+async def test_a_suite_past_the_trial_timeout_fails_the_eval_but_not_the_agent(experiment_env):
+    client = experiment_env
+    (trial,) = (
+        await client.execute_workflow(
+            AgentExperiment.run,
+            _input(eval_suite="SlowExperimentEvals", trial_timeout_seconds=2),
+            id="eval-timeout",
+            task_queue="experiments",
+        )
+    ).trials
+
+    outcome = trial.outcome
+    assert isinstance(outcome, TrialEvalFailed)
+    assert outcome.eval is not None
+    assert outcome.error == "Trial exceeded its 2s timeout"
+    agent = client.get_workflow_handle(outcome.agent.workflow_id, run_id=outcome.agent.run_id)
+    assert (await agent.describe()).status == WorkflowExecutionStatus.COMPLETED
 
 
 async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
@@ -351,18 +436,21 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
         ],
     )
     baseline, invalid = (
-        await client.execute_workflow(
-            AgentExperiment.run, request, id="start-data", task_queue="experiments"
-        )
-    ).trials
-    assert baseline.eval_result.checks["count_replies"].result.value == 1
-    assert invalid.agent_execution is not None
-    assert invalid.agent_error.startswith(
+        row.outcome
+        for row in (
+            await client.execute_workflow(
+                AgentExperiment.run, request, id="start-data", task_queue="experiments"
+            )
+        ).trials
+    )
+    assert isinstance(baseline, TrialScored)
+    assert baseline.result.checks["count_replies"].result.value == 1
+    assert isinstance(invalid, TrialAgentFailed)
+    assert invalid.agent is not None
+    assert invalid.error.startswith(
         "InvalidAgentInput: ExperimentTestAgent was started with an invalid Settings:"
     )
-    assert "suffix" in invalid.agent_error
-    assert invalid.agent_turn is None
-    assert invalid.eval_execution is None
+    assert "suffix" in invalid.error
 
 
 @pytest.mark.parametrize("field_name", ["repetitions", "max_concurrency"])
@@ -415,3 +503,163 @@ async def test_invalid_wire_input_fails_experiment(
         event.HasField("start_child_workflow_execution_initiated_event_attributes")
         for event in history.events
     )
+
+
+async def test_experiment_publishes_each_trial_phase_and_its_result(experiment_env):
+    client = experiment_env
+    request = _input(
+        tasks=[
+            ExperimentTask(id="alpha", handler="reply", payload={"text": "alpha"}),
+            ExperimentTask(id="bad-handler", handler="missing", payload={}),
+        ],
+        max_concurrency=1,
+    )
+    result = await client.execute_workflow(
+        AgentExperiment.run, request, id="events", task_queue="experiments"
+    )
+    events = await _read_events(client, "events")
+
+    assert _types(events) == [
+        ("experiment_started", None),
+        ("trial_agent_started", 1),
+        ("trial_agent_ended", 1),
+        ("trial_eval_started", 1),
+        ("trial_ended", 1),
+        ("trial_agent_started", 2),
+        ("trial_agent_ended", 2),
+        ("trial_ended", 2),
+        ("experiment_ended", None),
+    ]
+    started, _, scored_agent, eval_started, scored, _, failed_agent, failed, ended = (
+        event.event for event in events
+    )
+    assert (started.trials, started.max_concurrency) == (2, 1)
+    assert scored_agent.error is None
+    assert eval_started.eval_execution == result.trials[0].outcome.eval
+    assert (scored.trial, scored.outcome) == (result.trials[0].trial, result.trials[0].outcome)
+    assert failed_agent.error.startswith("UnknownFunction:")
+    assert (failed.trial, failed.outcome) == (result.trials[1].trial, result.trials[1].outcome)
+    assert ended.outcome == "completed"
+    timestamps = [event.timestamp for event in events]
+    assert timestamps == sorted(timestamps)
+
+
+async def test_stop_cancels_running_agents_and_lists_trials_that_never_ran(experiment_env):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(tasks=_waiting_tasks(3), max_concurrency=2),
+        id="stop-agents",
+        task_queue="experiments",
+    )
+    await _read_events(client, "stop-agents", until=2, of_type="trial_agent_started")
+
+    ack = await handle.execute_update(
+        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="every trial is stuck"),
+        result_type=StopExperimentAck,
+    )
+    assert ack == StopExperimentAck(already_stopping=False, in_flight=2, not_started=1)
+    async with asyncio.timeout(20):
+        result = await handle.result()
+
+    first, second, third = (row.outcome for row in result.trials)
+    assert result.stop.reason == "every trial is stuck"
+    for stopped in (first, second):
+        assert isinstance(stopped, TrialStopped)
+        assert stopped.eval is None
+        agent = client.get_workflow_handle(
+            stopped.agent.workflow_id, run_id=stopped.agent.run_id
+        )
+        async with asyncio.timeout(20):
+            while (await agent.describe()).status == WorkflowExecutionStatus.RUNNING:
+                await asyncio.sleep(0.1)
+        assert (await agent.describe()).status == WorkflowExecutionStatus.CANCELED
+    assert third == TrialNotRun()
+    stop = await (await handle.describe()).memo_value(EXPERIMENT_STOP_MEMO, type_hint=ExperimentStop)
+    assert stop == result.stop
+
+    events = await _read_events(client, "stop-agents")
+    # The stopped trials end in whichever order their agents finish cancelling.
+    after_stop = _types(events)[3:]
+    assert after_stop[0] == ("experiment_stopping", None)
+    assert sorted(after_stop[1:3]) == [("trial_ended", 1), ("trial_ended", 2)]
+    assert after_stop[3:] == [("experiment_ended", None)]
+    stopping = events[3].event
+    assert (stopping.stop, stopping.in_flight, stopping.not_started) == (result.stop, 2, 1)
+    assert events[-1].event.outcome == "stopped"
+
+    await Replayer(
+        workflows=[AgentExperiment], data_converter=client.data_converter
+    ).replay_workflow(await handle.fetch_history())
+
+
+async def test_stop_cancels_a_running_eval_suite_after_the_agent_completed(experiment_env):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(eval_suite="SlowExperimentEvals"),
+        id="stop-eval",
+        task_queue="experiments",
+    )
+    await _read_events(client, "stop-eval", until=1, of_type="trial_eval_started")
+
+    ack = await handle.execute_update(
+        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(), result_type=StopExperimentAck
+    )
+    assert ack == StopExperimentAck(already_stopping=False, in_flight=1, not_started=0)
+    async with asyncio.timeout(20):
+        (trial,) = (await handle.result()).trials
+
+    stopped = trial.outcome
+    assert isinstance(stopped, TrialStopped)
+    assert stopped.eval is not None
+    agent = client.get_workflow_handle(stopped.agent.workflow_id, run_id=stopped.agent.run_id)
+    assert (await agent.describe()).status == WorkflowExecutionStatus.COMPLETED
+    suite = client.get_workflow_handle(stopped.eval.workflow_id, run_id=stopped.eval.run_id)
+    async with asyncio.timeout(20):
+        while (await suite.describe()).status == WorkflowExecutionStatus.RUNNING:
+            await asyncio.sleep(0.1)
+    assert (await suite.describe()).status == WorkflowExecutionStatus.CANCELED
+
+
+async def test_a_second_stop_keeps_the_first_reason(experiment_env):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(tasks=_waiting_tasks(2), max_concurrency=1),
+        id="stop-twice",
+        task_queue="experiments",
+    )
+    await _read_events(client, "stop-twice", until=1, of_type="trial_agent_started")
+
+    first = await handle.execute_update(
+        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="first"), result_type=StopExperimentAck
+    )
+    second = await handle.execute_update(
+        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="second"), result_type=StopExperimentAck
+    )
+    async with asyncio.timeout(20):
+        result = await handle.result()
+
+    assert first.already_stopping is False
+    assert second.already_stopping is True
+    assert result.stop.reason == "first"
+    assert [type(trial.outcome) for trial in result.trials] == [TrialStopped, TrialNotRun]
+
+
+async def test_cancelling_the_experiment_still_ends_it_without_a_result(experiment_env):
+    client = experiment_env
+    handle = await client.start_workflow(
+        AgentExperiment.run,
+        _input(tasks=_waiting_tasks(1)),
+        id="cancel",
+        task_queue="experiments",
+        result_type=AgentExperimentResult,
+    )
+    await _read_events(client, "cancel", until=1, of_type="trial_agent_started")
+
+    await handle.cancel()
+    async with asyncio.timeout(20):
+        with pytest.raises(WorkflowFailureError):
+            await handle.result()
+    assert (await handle.describe()).status == WorkflowExecutionStatus.CANCELED

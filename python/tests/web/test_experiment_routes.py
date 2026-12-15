@@ -1,7 +1,8 @@
 """Experiments are started, listed and read through the server's experiment routes.
 
-A stand-in ``AgentExperiment`` on the suite's queue records the memo and returns a result as the
-real one does, so these tests cover the routes without running agents. They use a local dev
+A stand-in ``AgentExperiment`` on the suite's queue records the memo, publishes the experiment's
+start and end events, takes a stop, and returns a result as the real one does, so these tests cover
+the routes without running agents. They use a local dev
 server, since the time-skipping test server has no visibility queries, and every test gets its
 own task queue, so experiments other tests leave are never in its list.
 """
@@ -9,6 +10,7 @@ own task queue, so experiments other tests leave are never in its list.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
@@ -18,15 +20,26 @@ import pytest
 import pytest_asyncio
 from temporalio import workflow
 from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.contrib.workflow_streams import WorkflowStream
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from temporal_agent_kit.evals import (
+    EXPERIMENT_EVENTS_TOPIC,
     EXPERIMENT_MEMO,
+    EXPERIMENT_STOP_MEMO,
+    STOP_EXPERIMENT_UPDATE,
     AgentExperimentInput,
     AgentExperimentResult,
+    ExperimentEnded,
+    ExperimentEvent,
+    ExperimentStarted,
+    ExperimentStop,
+    ExperimentStopping,
     ExperimentSummary,
+    StopExperimentAck,
+    StopExperimentRequest,
 )
 from temporal_agent_kit.web import create_agent_kit_app
 from temporal_agent_kit.web.experiments import AGENT_EXPERIMENT_WORKFLOW
@@ -54,20 +67,56 @@ _WAIT = "wait"
 
 @workflow.defn(name=AGENT_EXPERIMENT_WORKFLOW)
 class StandInExperiment:
+    @workflow.init
+    def __init__(self, request: AgentExperimentInput) -> None:
+        self._events = WorkflowStream().topic(EXPERIMENT_EVENTS_TOPIC, type=ExperimentEvent)
+        self._stop: ExperimentStop | None = None
+
     @workflow.run
     async def run(self, request: AgentExperimentInput) -> AgentExperimentResult:
         workflow.upsert_memo(
             {EXPERIMENT_MEMO: ExperimentSummary.of(request).model_dump(mode="json")}
         )
+        self._publish(ExperimentStarted(trials=0, max_concurrency=request.max_concurrency))
         handler = request.tasks[0].handler
         if handler == _FAIL:
             raise ApplicationError("no agent answered", type="AgentUnavailable", non_retryable=True)
         if handler == _WAIT:
-            await workflow.wait_condition(lambda: False)
+            await workflow.wait_condition(lambda: self._stop is not None)
+        self._publish(ExperimentEnded(outcome="completed" if self._stop is None else "stopped"))
         info = workflow.info()
         return AgentExperimentResult(
-            experiment_id=info.workflow_id, experiment_run_id=info.run_id, trials=[]
+            experiment_id=info.workflow_id, experiment_run_id=info.run_id, trials=[], stop=self._stop
         )
+
+    @workflow.update(name=STOP_EXPERIMENT_UPDATE)
+    def stop(self, request: StopExperimentRequest) -> StopExperimentAck:
+        if self._stop is None:
+            self._stop = ExperimentStop(reason=request.reason, requested_at=workflow.now())
+            workflow.upsert_memo({EXPERIMENT_STOP_MEMO: self._stop.model_dump(mode="json")})
+            self._publish(ExperimentStopping(stop=self._stop, in_flight=0, not_started=0))
+            return StopExperimentAck(already_stopping=False, in_flight=0, not_started=0)
+        return StopExperimentAck(already_stopping=True, in_flight=0, not_started=0)
+
+    def _publish(self, event: ExperimentStarted | ExperimentStopping | ExperimentEnded) -> None:
+        self._events.publish(ExperimentEvent(timestamp=workflow.now(), event=event))
+
+
+async def _polled(env: WorkflowEnvironment, workflow_id: str) -> bool:
+    history = await env.client.get_workflow_handle(workflow_id).fetch_history()
+    return any(
+        event.HasField("workflow_execution_update_accepted_event_attributes")
+        for event in history.events
+    )
+
+
+def _frames(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """Server-sent events as (event name, data)."""
+    frames = []
+    for block in body.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        frames.append((fields["event"], json.loads(fields["data"])))
+    return frames
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -190,6 +239,7 @@ async def test_a_started_experiment_resolves_its_keys_and_reports_its_input_and_
         "experiment_id": experiment["workflow_id"],
         "experiment_run_id": experiment["run_id"],
         "trials": [],
+        "stop": None,
     }
     request = detail["input"]
     assert (request["agent"], request["agent_task_queue"], request["eval_suite"]) == (
@@ -326,6 +376,8 @@ async def test_the_routes_refuse_what_is_not_an_experiment(env, task_queue) -> N
         assert (await http.get(f"/api/experiments/{other.id}")).status_code == 404
         assert (await http.get(f"/api/experiments/{elsewhere.id}")).status_code == 404
         assert (await http.get("/api/experiments/no-such-experiment")).status_code == 404
+        assert (await http.get(f"/api/experiments/{other.id}/events")).status_code == 404
+        assert (await http.post(f"/api/experiments/{elsewhere.id}/stop")).status_code == 404
         assert (await http.get("/api/experiments", params={"page_token": "!!"})).status_code == 400
         listed = (await http.get("/api/experiments")).json()["experiments"]
     assert all(run["workflow_id"] not in {other.id, elsewhere.id} for run in listed)
@@ -345,3 +397,72 @@ async def test_no_registered_suites_list_no_experiments(env) -> None:
         body = (await http.get("/api/experiments")).json()
 
     assert body == {"experiments": [], "next_page_token": None}
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_events_follow_a_running_experiment_until_a_stop_ends_it(env, task_queue) -> None:
+    async with _http(env, task_queue) as http:
+        experiment = (await http.post("/api/experiments", json=_body(_WAIT))).json()
+        workflow_id = experiment["workflow_id"]
+        following = asyncio.create_task(http.get(f"/api/experiments/{workflow_id}/events"))
+        # Stop only once the route is following the running experiment: its long-poll Update is
+        # in the experiment's history.
+        async with asyncio.timeout(20):
+            while not await _polled(env, workflow_id):
+                await asyncio.sleep(0.05)
+        stopped = await http.post(
+            f"/api/experiments/{workflow_id}/stop", json={"reason": "every trial fails"}
+        )
+        assert stopped.status_code == 200, stopped.text
+        assert stopped.json() == {"already_stopping": False, "in_flight": 0, "not_started": 0}
+        async with asyncio.timeout(20):
+            events = await following
+
+        assert events.status_code == 200
+        assert events.headers["content-type"].startswith("text/event-stream")
+        frames = _frames(events.text)
+        assert [name for name, _ in frames] == [
+            "experiment_started",
+            "experiment_stopping",
+            "experiment_ended",
+        ]
+        assert [data["resume_offset"] for _, data in frames] == [1, 2, 3]
+        assert frames[1][1]["stop"]["reason"] == "every trial fails"
+        assert frames[2][1]["outcome"] == "stopped"
+        assert all("timestamp" in data for _, data in frames)
+
+        resumed = await http.get(f"/api/experiments/{workflow_id}/events", params={"from_offset": 2})
+        assert [name for name, _ in _frames(resumed.text)] == ["experiment_ended"]
+
+        listed = (await http.get("/api/experiments")).json()["experiments"]
+        detail = (await http.get(f"/api/experiments/{workflow_id}")).json()
+    (run,) = [run for run in listed if run["workflow_id"] == workflow_id]
+    assert run["stop"]["reason"] == "every trial fails"
+    assert detail["experiment"]["stop"] == run["stop"]
+    assert detail["result"]["stop"] == run["stop"]
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_stop_without_a_body_records_no_reason(env, task_queue) -> None:
+    async with _http(env, task_queue) as http:
+        workflow_id = (await http.post("/api/experiments", json=_body(_WAIT))).json()["workflow_id"]
+        stopped = await http.post(f"/api/experiments/{workflow_id}/stop")
+        assert stopped.status_code == 200, stopped.text
+        async with asyncio.timeout(20):
+            await env.client.get_workflow_handle(workflow_id).result()
+        detail = (await http.get(f"/api/experiments/{workflow_id}")).json()
+    assert detail["experiment"]["stop"]["reason"] is None
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_closed_experiment_cannot_be_stopped(env, task_queue) -> None:
+    async with _http(env, task_queue) as http:
+        workflow_id = (await http.post("/api/experiments", json=_body())).json()["workflow_id"]
+        async with asyncio.timeout(20):
+            await env.client.get_workflow_handle(workflow_id).result()
+        stopped = await http.post(f"/api/experiments/{workflow_id}/stop", json={})
+        detail = (await http.get(f"/api/experiments/{workflow_id}")).json()
+
+    assert stopped.status_code == 409
+    assert stopped.json()["error"] == "experiment_not_running"
+    assert detail["experiment"]["stop"] is None

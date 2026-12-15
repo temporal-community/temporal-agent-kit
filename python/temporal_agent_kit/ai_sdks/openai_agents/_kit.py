@@ -59,7 +59,7 @@ from openai.types.responses import (
 )
 
 from temporalio import workflow
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, is_cancelled_exception
 
 from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
 from temporal_agent_kit.agent_protocol import (
@@ -69,6 +69,7 @@ from temporal_agent_kit.agent_protocol import (
     TextAnnotationDelta,
     ThoughtSummaryDelta,
     TokenUsage,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolRequested,
@@ -682,14 +683,17 @@ def as_kit_mcp_server(
             )
             try:
                 result = await forward()
-            except Exception as exc:
+            except BaseException as exc:
                 # Close the bracket, then let the error travel on. Same shape as the
                 # tool_defn / activity_tool_defn wrappers.
-                runner.publish(
-                    ToolErrorEvent(
-                        tool_id=tool_id, tool_name=tool_name, message=str(exc)
+                if is_cancelled_exception(exc):
+                    runner.publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
+                elif isinstance(exc, Exception):
+                    runner.publish(
+                        ToolErrorEvent(
+                            tool_id=tool_id, tool_name=tool_name, message=str(exc)
+                        )
                     )
-                )
                 raise
             # An MCP server reports a failed call in the result, not by raising.
             if _mcp_result_is_error(result):

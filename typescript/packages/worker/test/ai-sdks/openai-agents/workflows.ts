@@ -1,9 +1,11 @@
 // Probe agents for the OpenAI Agents SDK integration tests: a turn that runs an Agents SDK agent
 // with one harness tool or one MCP server, its model calls served by the test's scripted provider.
 
-import { Agent } from "@openai/agents-core";
+import { Agent, type MCPServer } from "@openai/agents-core";
+import { CancelledFailure } from "@temporalio/workflow";
 import { z } from "zod";
 import {
+  type AgentWorkflowRunner,
   MidTurn,
   TextMessage,
   TextReply,
@@ -12,7 +14,9 @@ import {
   handler,
   tool,
 } from "@temporalio/agent-kit";
+import type { AgentStreamItem } from "@temporalio/agent-kit/agent-protocol";
 import {
+  asKitMcpServer,
   asOpenAIAgentTools,
   runStreamed,
   statelessMcpServer,
@@ -174,3 +178,30 @@ export const OpenAIFailingMcpAgent = mcpAgent(
   SCRIPTED_MCP_ERROR_MODEL,
   ToolApprovalPolicy.dangerouslySkipAll(),
 );
+
+/** Calls a governed MCP server that throws, with a stand-in runner: what the wrapper published, and whether it rethrew. */
+export async function governedMcpCallThatThrows(
+  failure: "cancelled" | "failed",
+): Promise<{ published: AgentStreamItem[]; rethrew: boolean }> {
+  const published: AgentStreamItem[] = [];
+  const runner = {
+    applyApprovalPolicy: async () => {},
+    publish: (event: AgentStreamItem) => published.push(event),
+    runTool: (_id: string, tool: { invoke(input: unknown): Promise<unknown> }) => tool.invoke(undefined),
+    claimSteering: () => undefined,
+  } as unknown as AgentWorkflowRunner;
+  const thrown = failure === "cancelled" ? new CancelledFailure("cancelled") : new Error("transport down");
+  const server = {
+    callTool: async () => {
+      throw thrown;
+    },
+  } as unknown as MCPServer;
+
+  try {
+    await asKitMcpServer(server, runner).callTool("get_forecast", { city: "Oslo" });
+  } catch (e) {
+    return { published, rethrew: e === thrown };
+  }
+
+  return { published, rethrew: false };
+}

@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from temporal_agent_kit.agent_protocol import (
+    ModelInteractionCancellationRequested,
+    ModelInteractionCancelled,
     ModelInteractionEnded,
     ModelInteractionStarted,
     ReplyDelta,
@@ -62,6 +64,19 @@ async def test_a_model_call_reports_its_model_and_usage(monkeypatch: pytest.Monk
             model=MODEL,
             usage=TokenUsage(input_tokens=115, output_tokens=42, cached_tokens=100, total_tokens=157),
         ),
+    ]
+
+
+async def test_a_model_call_without_a_stop_reason_is_cancelled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    async with agent_session(monkeypatch, tmp_path, lambda _: model_reply(text("Hi"), interrupted=True)) as session:
+        events = await session.turn("Hi")
+
+    [started] = of_type(events, ModelInteractionStarted)
+    model_interaction_events = (ModelInteractionStarted, ModelInteractionCancellationRequested, ModelInteractionCancelled, ModelInteractionEnded)
+    assert [e for e in of_type(events, model_interaction_events)] == [  # type: ignore[arg-type]
+        started,
+        ModelInteractionCancellationRequested(model_interaction_id=started.model_interaction_id, reason="failover"),
+        ModelInteractionCancelled(model_interaction_id=started.model_interaction_id),
     ]
 
 

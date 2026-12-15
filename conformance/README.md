@@ -44,9 +44,10 @@ The integration publishes only what a model integration would, and only what the
 
 Its tools are `add` (an activity tool), `lookup` (an activity tool with a structured result),
 `echo` (a workflow tool), `noop` (a workflow tool with no result), `fail` (raises), `gated` (needs
-approval) and `ask_client` (a callback tool). A failed tool call or subagent turn does not end the
-handler, as in a model loop. `tool_end` carries each result as JSON, so `lookup`'s is an object
-and `noop`'s is `null`, from either SDK.
+approval) and `ask_client` (a callback tool). Its auto mode evaluator never decides, so a person
+always decides first; it is consulted only when a scenario's `config` turns auto mode on. A failed
+tool call or subagent turn does not end the handler, as in a model loop. `tool_end` carries each
+result as JSON, so `lookup`'s is an object and `noop`'s is `null`, from either SDK.
 
 Before any golden comparison, the test derives from each message's script the events the
 integration must publish and compares them with the recorded stream. A mismatch there means the

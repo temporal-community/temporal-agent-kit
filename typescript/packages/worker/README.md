@@ -61,6 +61,13 @@ compute while it waits, so leave this out for agents you want to keep. A caller 
 `close_after_idle` (seconds, `0` for never) on the `AgentConfig`. Subagents never close on idle:
 their parent decides when they end.
 
+Add `streamModelDeltasDefault: false` to stop model activities from publishing `reply_delta`,
+`thought_summary` and `text_annotation` events. Each batch of deltas is a signal, so in a long
+session they are most of the workflow history; without them a session runs more turns before it
+reaches history limits. Clients still get the reply from `message_handler_end.output`, all at once
+when the handler returns, and every other event is unchanged. A caller overrides it with
+`stream_model_deltas` on the `AgentConfig`.
+
 A Temporal Schedule can start a workflow but can't send it a message. To start a session on a
 Schedule, put the first message in the `AgentConfig` as `initial_message`
 (`{ type: "ask", payload: { text: "..." } }`). The runner admits it when the agent starts, as

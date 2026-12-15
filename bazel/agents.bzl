@@ -1,10 +1,12 @@
-"""Agents' schema documents and the agents.toml registries that point at them, generated.
+"""Agents' and eval suites' schema documents and the agents.toml registries that point at them,
+generated.
 
 agent_kit_agent writes a Python agent's schema with the temporal-agent-kit CLI, and
 agent_kit_ts_agent a TypeScript agent's with the worker package's agent-kit-schema;
-agent_kit_agent_registry writes an agents.toml for a package's agents and keeps it and their
-schemas committed beside the BUILD file, so `temporal-agent-kit serve` reads the agents'
-start interfaces without importing their code.
+agent_kit_eval_suite writes a Python eval suite's with the same CLI. agent_kit_agent_registry
+writes an agents.toml for a package's agents and eval suites and keeps it and their schemas
+committed beside the BUILD file, so `temporal-agent-kit serve` reads the agents' start interfaces
+and the suites' evaluators without importing their code.
 """
 
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
@@ -18,6 +20,17 @@ AgentInfo = provider(
         "key": "The registry key; empty when the agent has no registry entry.",
         "label": "The name the UI shows.",
         "schema": "The agent's schema document (File).",
+        "task_queue": "The task queue its worker polls.",
+    },
+)
+
+EvalSuiteInfo = provider(
+    doc = "One eval suite's schema document and its registry entry's fields.",
+    fields = {
+        "description": "What the suite evaluates, for the UI.",
+        "key": "The registry key.",
+        "label": "The name the UI shows.",
+        "schema": "The suite's schema document (File).",
         "task_queue": "The task queue its worker polls.",
     },
 )
@@ -124,6 +137,68 @@ agent_kit_agent = macro(
     },
 )
 
+def _agent_kit_eval_suite_rule_impl(ctx):
+    schema = _write_schema(ctx, ctx.executable.tool, ["schema", ctx.attr.suite], ctx.attr.env)
+    return [
+        DefaultInfo(files = depset([schema])),
+        EvalSuiteInfo(
+            description = ctx.attr.description,
+            key = ctx.attr.key,
+            label = ctx.attr.suite_label,
+            schema = schema,
+            task_queue = ctx.attr.task_queue,
+        ),
+    ]
+
+_agent_kit_eval_suite_rule = rule(
+    implementation = _agent_kit_eval_suite_rule_impl,
+    attrs = {
+        "description": attr.string(mandatory = True),
+        "env": attr.string_dict(),
+        "key": attr.string(mandatory = True),
+        "suite": attr.string(mandatory = True),
+        "suite_label": attr.string(mandatory = True),
+        "task_queue": attr.string(mandatory = True),
+        "tool": attr.label(mandatory = True, executable = True, cfg = "exec"),
+    },
+)
+
+def _agent_kit_eval_suite_impl(name, visibility, suite, deps, env, key, task_queue, label, description):
+    # The CLI, able to import this suite: only the schema is written with it.
+    agent_kit_module_binary(
+        name = name + "_schema_tool",
+        module = _CLI_MODULE,
+        deps = [_CLI_LIB] + deps,
+    )
+    _agent_kit_eval_suite_rule(
+        name = name,
+        visibility = visibility,
+        suite = suite,
+        suite_label = label,
+        description = description,
+        env = env,
+        key = key,
+        task_queue = task_queue,
+        tool = ":" + name + "_schema_tool",
+    )
+
+agent_kit_eval_suite = macro(
+    doc = """One eval suite: its schema document (`temporal-agent-kit schema <suite>`), which a
+    agent_kit_agent_registry commits as `<name>.schema.json`, and its `[[eval_suites]]` entry's
+    fields. The entry's workflow_type is the suite the schema describes.
+    """,
+    implementation = _agent_kit_eval_suite_impl,
+    attrs = {
+        "suite": attr.string(mandatory = True, configurable = False, doc = "The suite's class, `module.path:ClassName`."),
+        "deps": attr.label_list(mandatory = True, configurable = False, doc = "Libraries that define the class."),
+        "env": attr.string_dict(configurable = False, doc = "Environment the class's module needs to import, e.g. a placeholder API key it reads at import time."),
+        "key": attr.string(mandatory = True, configurable = False, doc = "The registry key."),
+        "task_queue": attr.string(mandatory = True, configurable = False, doc = "The task queue its worker polls."),
+        "label": attr.string(mandatory = True, configurable = False, doc = "The name the UI shows."),
+        "description": attr.string(mandatory = True, configurable = False, doc = "What the suite evaluates, for the UI."),
+    },
+)
+
 _TS_CLI = Label("//typescript/packages/worker/src:agent-schema.js")
 
 def _agent_kit_ts_agent_rule_impl(ctx):
@@ -213,6 +288,7 @@ agent_kit_ts_agent = macro(
 
 def _registry_rule_impl(ctx):
     agents = [agent[AgentInfo] for agent in ctx.attr.agents]
+    suites = [suite[EvalSuiteInfo] for suite in ctx.attr.eval_suites]
     for target, agent in zip(ctx.attr.agents, agents):
         if not agent.key:
             fail("%s has no registry entry: give it key, task_queue, label, and description" % target.label)
@@ -230,12 +306,23 @@ def _registry_rule_impl(ctx):
             }
             for target, agent in zip(ctx.attr.agents, agents)
         ],
+        "eval_suites": [
+            {
+                "description": suite.description,
+                "key": suite.key,
+                "label": suite.label,
+                "schema": target.label.name + ".schema.json",
+                "schema_path": suite.schema.path,
+                "task_queue": suite.task_queue,
+            }
+            for target, suite in zip(ctx.attr.eval_suites, suites)
+        ],
         "registry": ctx.attr.registry,
         "update": ctx.attr.update,
     }))
     out = ctx.actions.declare_file(ctx.label.name + ".generated.toml")
     ctx.actions.run(
-        inputs = [spec] + [agent.schema for agent in agents],
+        inputs = [spec] + [agent.schema for agent in agents] + [suite.schema for suite in suites],
         outputs = [out],
         executable = ctx.executable._writer,
         arguments = [spec.path, out.path],
@@ -247,43 +334,50 @@ def _registry_rule_impl(ctx):
 _registry_rule = rule(
     implementation = _registry_rule_impl,
     attrs = {
-        "agents": attr.label_list(mandatory = True, providers = [AgentInfo]),
+        "agents": attr.label_list(providers = [AgentInfo]),
+        "eval_suites": attr.label_list(providers = [EvalSuiteInfo]),
         "registry": attr.string(mandatory = True),
         "update": attr.string(mandatory = True),
         "_writer": attr.label(default = "//bazel:agents_toml", executable = True, cfg = "exec"),
     },
 )
 
-def _agent_kit_agent_registry_impl(name, visibility, agents, srcs):
+def _agent_kit_agent_registry_impl(name, visibility, agents, eval_suites, srcs):
+    if not agents and not eval_suites:
+        fail("agent_kit_agent_registry: list at least one agent or eval suite")
     _registry_rule(
         name = name + "_toml",
         agents = agents,
+        eval_suites = eval_suites,
         registry = "//%s:%s" % (native.package_name(), name),
         update = "//%s:%s_update" % (native.package_name(), name),
     )
 
-    # Each schema's name is its agent_kit_agent's, which the registry's `schema` entries use too.
+    # Each schema's name is its target's, which the registry's `schema` entries use too.
     committed_files(
         name = name,
         visibility = visibility,
         srcs = srcs,
         generated = {"agents.toml": ":%s_toml" % name} | {
-            agent.name + ".schema.json": agent
-            for agent in agents
+            target.name + ".schema.json": target
+            for target in agents + eval_suites
         },
     )
 
 agent_kit_agent_registry = macro(
-    doc = """This package's agents.toml for `agents` (agent_kit_agent targets), committed beside the
-    BUILD file with each agent's `<name>.schema.json`, which its `schema` entries point at.
+    doc = """This package's agents.toml for `agents` (agent_kit_agent targets) and `eval_suites`
+    (agent_kit_eval_suite targets), committed beside the BUILD file with each one's
+    `<name>.schema.json`, which its `schema` entries point at.
 
     `bazel run :<name>_update` writes them; `<name>_toml_up_to_date_test` and
     `<name>_<Agent>_schema_json_up_to_date_test` fail while one is out of date (committed_files).
-    `srcs` lists the committed files: `agents.toml` and each agent's `<name>.schema.json`.
+    `srcs` lists the committed files: `agents.toml` and each agent's and suite's
+    `<name>.schema.json`.
     """,
     implementation = _agent_kit_agent_registry_impl,
     attrs = {
-        "agents": attr.label_list(mandatory = True, configurable = False, doc = "agent_kit_agent or agent_kit_ts_agent targets, in the order of their entries."),
+        "agents": attr.label_list(configurable = False, doc = "agent_kit_agent or agent_kit_ts_agent targets, in the order of their entries."),
+        "eval_suites": attr.label_list(configurable = False, doc = "agent_kit_eval_suite targets, in the order of their entries."),
         "srcs": attr.label_list(mandatory = True, allow_files = True, configurable = False, doc = "The committed agents.toml and each agent's schema document."),
     },
 )

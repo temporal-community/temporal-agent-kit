@@ -336,7 +336,6 @@ class AgentServiceHandler:
     @nexus.temporal_operation
     async def poll_messages(
         self,
-        ctx: nexus.TemporalStartOperationContext,
         client: nexus.TemporalNexusClient,
         input: PollMessagesInput,
     ) -> nexus.TemporalOperationResult[PollMessagesOutput]:

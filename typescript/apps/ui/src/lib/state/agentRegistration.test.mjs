@@ -184,3 +184,40 @@ describe("rowFromRegistration", () => {
     assert.equal(rowFromRegistration({ ...registration, schema: null }).schema, "");
   });
 });
+
+describe("registering eval suites", () => {
+  const SUITE_SCHEMA = { eval_suite: "HelloEvals", checks: ["replied"], observations: [] };
+  const suiteRow = (fields = {}) => ({ ...row("hello"), workflow_type: "HelloEvals", ...fields });
+
+  it("requires a suite's schema, naming its workflow under eval_suite", () => {
+    assert.deepEqual(checkRows([suiteRow()], "eval_suites"), { problems: [{ schema: "Required." }] });
+    const wrong = checkRows([suiteRow({ schema: JSON.stringify({ ...SUITE_SCHEMA, eval_suite: "Other" }) })], "eval_suites");
+    assert.match(wrong.problems[0].schema, /Describes the workflow "Other", not "HelloEvals"/);
+    const checked = checkRows([suiteRow({ schema: JSON.stringify(SUITE_SCHEMA) })], "eval_suites");
+    assert.deepEqual(checked.registrations[0].schema, SUITE_SCHEMA);
+  });
+
+  it("imports an agents.toml's [[eval_suites]] with their schemas, and not its agents", () => {
+    const files = [
+      {
+        path: "app/agents.toml",
+        text: `${REGISTRY}
+[[eval_suites]]
+key = "hello-evals"
+workflow_type = "HelloEvals"
+task_queue = "hello"
+label = "Hello evals"
+schema = "HelloEvals.schema.json"
+description = "Judges a hello."
+`
+      },
+      { path: "app/HelloEvals.schema.json", text: JSON.stringify(SUITE_SCHEMA) }
+    ];
+    const imported = rowsFromFiles(files, "eval_suites");
+    assert.deepEqual(imported.rows.map((r) => r.key), ["hello-evals"]);
+    assert.deepEqual(JSON.parse(imported.rows[0].schema), SUITE_SCHEMA);
+    assert.deepEqual(rowsFromFiles([{ path: "agents.toml", text: REGISTRY }], "eval_suites"), {
+      error: "agents.toml has no [[eval_suites]] entries."
+    });
+  });
+});

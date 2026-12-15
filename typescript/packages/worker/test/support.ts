@@ -26,11 +26,12 @@ import {
   type AgentEventType,
   type AgentMessageReply,
   type StreamEventOf,
+  type TurnStreamContext,
 } from "@temporalio/agent-kit/agent-protocol";
 import { AgentClient } from "../src/agent-client.ts";
 import { subscribe } from "../src/stream-merge/index.ts";
 import { DEFAULT_PAYLOAD_STORAGE } from "../src/utils/large-payload.ts";
-import { AgentKitPlugin, toolActivity } from "../src/index.ts";
+import { AgentKitPlugin, publisherFromActivity, toolActivity } from "../src/index.ts";
 import {
   bigResult,
   bookItem,
@@ -43,6 +44,7 @@ import {
   safeActivityTool,
   searchItems,
   heartbeatTool,
+  untilCancelledTool,
 } from "./fixtures/workflows.ts";
 
 const NAMESPACE = "default";
@@ -74,6 +76,32 @@ function fixtureActivities() {
         throw ApplicationFailure.create({ message: jev.error, nonRetryable: true });
       return jev.answer!;
     },
+    /** What a streaming model call publishes, plus a tool progress chunk. */
+    async stream_model_call(context: TurnStreamContext): Promise<string> {
+      await using pub = publisherFromActivity(context);
+      const model_interaction_id = "mi-1";
+      pub.publish({ type: "model_interaction_started", model_interaction_id, model: null });
+      pub.publish({ type: "thought_summary", model_interaction_id, delta: { text: "thinking" } });
+      pub.publish({ type: "reply_delta", model_interaction_id, text: "Hello" });
+      pub.publish({
+        type: "text_annotation",
+        model_interaction_id,
+        delta: { url: "https://example.com" },
+      });
+      pub.publish({
+        type: "tool_progress_delta",
+        tool_id: "t-1",
+        tool_name: "search",
+        progress_delta: "50%",
+      });
+      pub.publish({
+        type: "model_interaction_ended",
+        model_interaction_id,
+        model: null,
+        usage: null,
+      });
+      return "Hello";
+    },
   };
 }
 
@@ -100,6 +128,7 @@ function fixturePlugin() {
       toolActivity(failingTool, async () => {
         throw new Error("tool broke");
       }),
+      toolActivity(untilCancelledTool, () => new Promise<string>(() => {})),
       toolActivity(
         heartbeatTool,
         async ({ text }) =>
@@ -244,6 +273,9 @@ export function one<T extends AgentEventType>(events: AgentEvent[], type: T): St
   if (matches.length !== 1) throw new Error(`expected exactly one ${type}, got ${matches.length}`);
   return matches[0]!.event as StreamEventOf<T>;
 }
+
+export const toolEvents = (events: AgentEvent[]): AgentEvent["event"][] =>
+  events.flatMap((e) => ("tool_id" in e.event ? [e.event] : []));
 
 /** The text of the first handler reply. */
 export const replyText = (events: AgentEvent[]) =>

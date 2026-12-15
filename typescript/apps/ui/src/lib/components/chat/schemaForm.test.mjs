@@ -66,7 +66,8 @@ describe("schema form in the gate card's design", () => {
     assert.match(submits[0], /class="chip [^"]*\bquiet\b[^"]*\bdense\b/);
     assert.match(submits[0], /aria-label="Send set_model"/);
     assert.match(body, /<div class="schema-foot[^"]*">/);
-    for (const button of body.match(/<button[^>]*>/g) ?? []) assert.match(button, /class="chip /);
+    /* The one other button is a dropdown's box, the shared Select. */
+    for (const button of body.match(/<button[^>]*>/g) ?? []) if (!/role="combobox"/.test(button)) assert.match(button, /class="chip /);
     assert.doesNotMatch(html(), /type="submit"/, "the submit row is opt-in");
   });
 
@@ -79,15 +80,15 @@ describe("schema form in the gate card's design", () => {
     const controls = html().match(/<(?:input|textarea)\b[^>]*>/g) ?? [];
     assert.equal(controls.length, 4);
     for (const control of controls) assert.match(control, /class="form-control\b/);
-    assert.match(stripComments(html()), /<span class="field select[^"]*">\s*<select[^>]*id="t-model"/);
+    assert.match(stripComments(html()), /<span class="field select[^"]*">\s*<button[^>]*id="t-model"[^>]*role="combobox"/);
   });
 
   it("shows an unanswered required dropdown as unanswered, and says it is required", () => {
     const body = html({ values: { model: "", label: "", size: "", notes: "", tags: [] } });
-    const select = body.match(/<select[^>]*id="t-model"[^>]*>[\s\S]*?<\/select>/)?.[0] ?? "";
+    const select = stripComments(body).match(/<button[^>]*id="t-model"[^>]*>[\s\S]*?role="listbox"[\s\S]*?<\/div>\s*<\/div>\s*<\/span>/)?.[0] ?? "";
     assert.match(select, /aria-required="true"/);
-    assert.match(select, /<option value="" disabled[^>]*selected[^>]*>Choose…<\/option>/);
-    assert.doesNotMatch(select, /value="m0"[^>]*selected/, "the first choice is not drawn as picked");
+    assert.match(select, /data-empty[^>]*>\s*<span class="select-value">Choose…<\/span>/);
+    assert.doesNotMatch(select, /aria-selected="true"/, "the first choice is not drawn as picked");
     assert.doesNotMatch(select, /\(unset\)/, "a required field offers no way to unset it");
   });
 

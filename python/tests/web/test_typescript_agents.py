@@ -69,6 +69,9 @@ async def test_agents_list_publishes_the_typescript_agents_required_brief(http) 
     init_data = agents["briefed-ts"]["init_data"]
     assert init_data["required"] is True
     assert init_data["schema"]["title"] == "Brief"
+    (handler,) = agents["briefed-ts"]["handlers"]
+    assert (handler["name"], handler["mid_turn"]) == ("ask", "reject")
+    assert "text" in handler["input"]["properties"]
 
 
 async def test_starting_without_the_required_brief_is_a_422(http) -> None:

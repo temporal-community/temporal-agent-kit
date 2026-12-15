@@ -375,12 +375,11 @@ export function asKitMcpServer<S extends MCPServer>(
         result = await inner(toolName, args, meta, options);
       } catch (e) {
         // Close the bracket, then let the error travel on, as the tool wrappers do.
-        runner.publish({
-          type: "tool_error",
-          tool_id: toolId,
-          tool_name: toolName,
-          message: errorMessage(e),
-        });
+        runner.publish(
+          isCancellation(e)
+            ? { type: "tool_cancelled", tool_id: toolId, tool_name: toolName }
+            : { type: "tool_error", tool_id: toolId, tool_name: toolName, message: errorMessage(e) },
+        );
         throw e;
       }
       // An MCP server reports a failed call in the result, not by raising.

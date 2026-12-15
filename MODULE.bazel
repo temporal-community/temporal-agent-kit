@@ -55,13 +55,6 @@ uv.project(
     pyproject = "//python:pyproject.toml",
 )
 
-# temporal-nexus-mcp is an editable path dependency on nexus/mcp, which Bazel does not build.
-uv.override_package(
-    name = "temporal-nexus-mcp",
-    lock = "//python:uv.lock",
-    target = "//bazel/excluded:temporal_nexus_mcp",
-)
-
 # pywin32 (moto -> docker, on Windows only) has no wheel for any other platform. The hub's
 # gazelle_index_whls lists every locked wheel regardless of its environment markers, so the
 # Gazelle manifest cannot build while it is installable; this build does not target Windows.

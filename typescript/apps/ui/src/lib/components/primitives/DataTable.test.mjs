@@ -3,6 +3,7 @@
 // until a reader sorts, with the columns in the order the caller's atom holds.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createAtom } from "@tanstack/svelte-store";
 import { createRawSnippet } from "svelte";
 import { render } from "svelte/server";
@@ -68,7 +69,51 @@ describe("DataTable", () => {
     assert.match(body, /<td class="td[^"]*"><span>—<\/span><span class="row-actions[^"]*" title="">\s*<button type="button" class="head-button row-more[^"]*" aria-label="More actions"/, "inside the last cell, without the row's title");
   });
 
+  it("centers a row's menu on the row's first line, not below it", async () => {
+    const css = await readFile(new URL("./DataTable.svelte", import.meta.url), "utf8");
+    const rule = css.match(/\n {2}\.row-more \{([^}]*)\}/)?.[1] ?? "";
+    assert.match(rule, /margin-block: calc\(\(1lh - var\(--icon-target\)\) \/ 2\);/, "its target is taller than the line, so the margins give back the difference");
+    assert.match(rule, /line-height: inherit;/, "1lh is the row's line, not the button's own");
+  });
+
   it("names the caller's class on the table's wrapper", () => {
     assert.match(draw({ class: "bay-cols" }), /<div class="data-table bay-cols[^"]*">/);
+  });
+
+  it("fits its rows when asked, and fills its column otherwise", () => {
+    assert.match(draw({ fit: true }), /<div class="data-table fit[^"]*">/);
+    assert.doesNotMatch(draw(), /<div class="data-table fit/);
+  });
+
+  it("marks the selected row, and only that one, as current", () => {
+    const body = draw({ selected: "a" });
+    assert.equal(body.match(/<tr class="trow selected/g)?.length, 1);
+    assert.match(body, /<tr class="trow selected[^"]*"[^>]*>\s*<th scope="row"[^>]*>\s*<button[^>]*aria-current="true"[^>]*><span>Alpha<\/span>/);
+    assert.equal(body.match(/aria-current/g)?.length, 1);
+    assert.doesNotMatch(draw(), /aria-current|trow selected/, "nothing selected without a key");
+  });
+
+  it("shows a row's cells whole while the keyboard is on it", async () => {
+    const css = await readFile(new URL("./DataTable.svelte", import.meta.url), "utf8");
+    const rule = css.match(/\.trow:has\(\.row-button:focus-visible\) > :is\(td, th\),[^{]*\{([^}]*)\}/)?.[1] ?? "";
+    for (const unclipped of ["overflow: visible", "white-space: normal", "overflow-wrap: anywhere", "mask-image: none"]) {
+      assert.match(rule, new RegExp(unclipped), `a focused row's cells: ${unclipped}`);
+    }
+  });
+
+  it("opens a row's details under it, only where the row can open", () => {
+    const details = text((row) => `${row.name} details`);
+    const body = draw({ details, expandable: (row) => row.key === "a", expanded: (row) => row.key === "a" });
+    assert.match(body, /<button[^>]*class="row-button disclosure[^"]*"[^>]*aria-expanded="true"[^>]*aria-controls="([^"]+)"[^>]*><span>Alpha<\/span>/);
+    const controls = body.match(/aria-controls="([^"]+)"/)[1];
+    assert.match(body, new RegExp(`<tr class="trow open[^"]*"[\\s\\S]*?Alpha[\\s\\S]*?</tr>\\s*<tr class="details-row[^"]*" id="${controls}">\\s*<td colspan="3"[^>]*>\\s*<span>Alpha details</span>`), "under its own row, across every column");
+    assert.equal(body.match(/details-row/g)?.length, 1, "only the open row");
+    assert.match(body, /<button[^>]*class="row-button[^"]*"(?![^>]*aria-expanded)[^>]*><span>Beta<\/span>/, "a row that can't open is not a disclosure");
+    assert.doesNotMatch(body, /class="row-button disclosure[^"]*"[^>]*><span>Beta/);
+
+    const closed = draw({ details, expanded: () => false });
+    assert.equal(closed.match(/aria-expanded="false"/g)?.length, 2, "every row opens without `expandable`");
+    assert.doesNotMatch(closed, /details-row|aria-controls/);
+    assert.doesNotMatch(draw(), /disclosure|aria-expanded/, "no details, no disclosure");
   });
 });

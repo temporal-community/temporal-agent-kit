@@ -20,6 +20,7 @@ static_page(
         "//typescript/packages/client:pkg": "harness-client",
         "//typescript/packages/svelte:pkg": "harness-svelte",
     },
+    visibility = ["//:__subpackages__"],
 )
 
 # Type-checks the studio's components against the Svelte binding's sources and the agents'

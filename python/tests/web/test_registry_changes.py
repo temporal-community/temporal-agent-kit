@@ -11,13 +11,18 @@ from temporal_agent_kit.web.registry_changes import (
     RegistryBusy,
     RegistryConflict,
     UnknownAgent,
+    UnknownEvalSuite,
     change_registry,
     deleted,
+    deleted_eval_suite,
     registered,
+    registered_eval_suites,
     retired,
+    retired_eval_suite,
 )
 from temporal_agent_kit.web.registry_store import (
     RegisteredAgent,
+    RegisteredEvalSuite,
     RegistrySnapshot,
     StaleRegistry,
     VersionedSnapshot,
@@ -156,3 +161,65 @@ async def test_the_in_memory_store_refuses_a_stale_write() -> None:
     with pytest.raises(StaleRegistry):
         await store.write(RegistrySnapshot(), 0)
     assert await store.read() == VersionedSnapshot(version=1)
+
+
+def _suite(key: str, workflow_type: str | None = None, **fields: object) -> RegisteredEvalSuite:
+    return RegisteredEvalSuite.model_validate(
+        {
+            "key": key,
+            "workflow_type": workflow_type or f"{key.title()}Evals",
+            "task_queue": f"{key}-queue",
+            "label": key.title(),
+            "description": f"The {key} suite.",
+            "schema_document": {},
+            "checks": ["passed"],
+            "observations": [],
+            **fields,
+        }
+    )
+
+
+def test_suites_are_registered_retired_and_deleted_beside_agents() -> None:
+    snapshot = registered_eval_suites(
+        RegistrySnapshot.of([_agent("a")]), [_suite("s"), _suite("t")]
+    )
+
+    assert sorted(snapshot.eval_suites) == ["s", "t"]
+    assert sorted(snapshot.agents) == ["a"]
+    assert retired_eval_suite(snapshot, "s").eval_suites["s"].retired is True
+    assert sorted(deleted_eval_suite(snapshot, "s").eval_suites) == ["t"]
+    assert registered(snapshot, [_agent("b")]).eval_suites == snapshot.eval_suites
+    with pytest.raises(UnknownEvalSuite):
+        retired_eval_suite(snapshot, "a")
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "suites", "message"),
+    [
+        pytest.param(RegistrySnapshot(), [_suite("s"), _suite("s")], "given twice", id="a key twice"),
+        pytest.param(
+            RegistrySnapshot.of([_agent("a", "Same")]),
+            [_suite("s", "Same")],
+            "already registered as the agent 'a'",
+            id="an agent's type",
+        ),
+        pytest.param(
+            registered_eval_suites(RegistrySnapshot(), [_suite("s")]),
+            [_suite("s", task_queue="elsewhere")],
+            "since its runs are found",
+            id="a repointed queue",
+        ),
+    ],
+)
+def test_registering_suites_refuses_what_would_break_routing(
+    snapshot: RegistrySnapshot, suites: list[RegisteredEvalSuite], message: str
+) -> None:
+    with pytest.raises(RegistryConflict, match=message):
+        registered_eval_suites(snapshot, suites)
+
+
+def test_an_agent_cannot_take_a_suites_workflow_type() -> None:
+    snapshot = registered_eval_suites(RegistrySnapshot(), [_suite("s", "Same")])
+
+    with pytest.raises(RegistryConflict, match="already registered as the eval suite 's'"):
+        registered(snapshot, [_agent("a", "Same")])

@@ -42,6 +42,8 @@
     paneContent: Snippet<[Pane]>;
     /** The pane filling the screen on its own; the rest of the rail stands down. */
     bleedingId?: string | null;
+    /** What an empty desk says instead of offering panes to open, when it has none to offer. */
+    empty?: Snippet;
   }
 
   const ownDragState = $state<PaneDragState>({ id: null, source: null });
@@ -50,7 +52,8 @@
     dragState = $bindable(ownDragState),
     describe,
     paneContent,
-    bleedingId = null
+    bleedingId = null,
+    empty
   }: Props = $props();
 
   /* Long enough to read as one column overtaking another, short enough that a
@@ -479,7 +482,9 @@
   onscrollend={focusSnappedColumn}
   onpointermove={revealNearBottom}
 >
-  {#if stack.groups.length === 0}
+  {#if stack.groups.length === 0 && empty}
+    <div class="rail-empty">{@render empty()}</div>
+  {:else if stack.groups.length === 0}
     <div class="rail-empty">
       <p class="empty-title">Open space</p>
       <p class="empty-body">

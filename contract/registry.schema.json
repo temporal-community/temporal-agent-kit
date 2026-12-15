@@ -48,22 +48,98 @@
       ],
       "title": "AgentRegistryEntry",
       "type": "object"
+    },
+    "EvalSuiteRegistryEntry": {
+      "description": "One ``[[eval_suites]]`` entry of an ``agents.toml`` registry: an eval suite to run.",
+      "properties": {
+        "key": {
+          "description": "Unique among the registry's eval suites.",
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "workflow_type": {
+          "description": "The suite's workflow type.",
+          "minLength": 1,
+          "title": "Workflow Type",
+          "type": "string"
+        },
+        "task_queue": {
+          "description": "The task queue the suite's worker polls.",
+          "minLength": 1,
+          "title": "Task Queue",
+          "type": "string"
+        },
+        "label": {
+          "description": "The name the UI shows.",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "description": {
+          "description": "What the suite evaluates, for the UI.",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "schema": {
+          "description": "The suite's schema document (`temporal-agent-kit schema` on the suite class), relative to this file.",
+          "minLength": 1,
+          "title": "Schema",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "workflow_type",
+        "task_queue",
+        "label",
+        "description",
+        "schema"
+      ],
+      "title": "EvalSuiteRegistryEntry",
+      "type": "object"
     }
   },
-  "description": "An ``agents.toml`` registry: agents to register with ``temporal-agent-kit``.",
+  "anyOf": [
+    {
+      "properties": {
+        "agents": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "agents"
+      ]
+    },
+    {
+      "properties": {
+        "eval_suites": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "eval_suites"
+      ]
+    }
+  ],
+  "description": "An ``agents.toml`` registry: agents and eval suites to register with\n``temporal-agent-kit``.",
   "properties": {
     "agents": {
       "items": {
         "$ref": "#/$defs/AgentRegistryEntry"
       },
-      "minItems": 1,
       "title": "Agents",
+      "type": "array"
+    },
+    "eval_suites": {
+      "items": {
+        "$ref": "#/$defs/EvalSuiteRegistryEntry"
+      },
+      "title": "Eval Suites",
       "type": "array"
     }
   },
-  "required": [
-    "agents"
-  ],
   "title": "AgentRegistryFile",
   "type": "object"
 }

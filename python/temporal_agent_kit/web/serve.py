@@ -18,17 +18,17 @@ from typing import TYPE_CHECKING
 
 from temporal_agent_kit.ui import packaged_ui_dist
 from temporal_agent_kit.web.client import verify_temporal_reachable
-from temporal_agent_kit.web.registry import load_registrations
+from temporal_agent_kit.web.registry import Registrations, load_registrations
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
 
 def create_app(*registry_paths: Path, registry_store_endpoint: str | None = None) -> "FastAPI":
-    """Build the packaged harness web app, registering the agents of ``registry_paths`` when it
-    starts.
+    """Build the packaged harness web app, registering the agents and eval suites of
+    ``registry_paths`` when it starts.
 
-    Every file's agents are registered together, all or none. The registry is kept in the
+    Every file's agents and eval suites are registered together, all or none. The registry is kept in the
     registry workflow, or with ``registry_store_endpoint`` in the registry store behind that
     Nexus endpoint (see :mod:`temporal_agent_kit.web.nexus_registry_store`). With no paths the app
     serves what the registry already holds.
@@ -40,9 +40,11 @@ def create_app(*registry_paths: Path, registry_store_endpoint: str | None = None
     from temporal_agent_kit.web.nexus_registry_store import nexus_registry_store
     from temporal_agent_kit.web.registry_workflow import workflow_registry_store
 
-    registrations = [
-        registration for path in registry_paths for registration in load_registrations(path)
-    ]
+    loaded = [load_registrations(path) for path in registry_paths]
+    registrations = Registrations(
+        agents=[agent for file in loaded for agent in file.agents],
+        eval_suites=[suite for file in loaded for suite in file.eval_suites],
+    )
     return create_agent_kit_app(
         registrations=registrations,
         registry_store=(

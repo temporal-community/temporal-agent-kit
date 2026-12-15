@@ -342,6 +342,26 @@ describe("frame arrival", () => {
     );
   });
 
+  // A closed workflow's stream stays readable, so opening one that closed before this page
+  // ever watched it replays what it retained, rather than showing an empty session.
+  it("a session whose workflow closed before it was opened", async () => {
+    const stream = controllableStream();
+    const { controller, attachCalls } = boot({
+      sessions: [{ ...session("wf-closed"), closed: true, execution_status: "COMPLETED" }],
+      streamFor: () => stream,
+      statusFor: () => "COMPLETED"
+    });
+
+    void controller.selectSession("wf-closed");
+    await waitFor("the closed workflow's stream to be attached", () => attachCalls.length === 1);
+    stream.push(...Array.from({ length: underAChunk }, (_, i) => frame("root", i)));
+    stream.end();
+    await waitFor("the retained events to publish", () => controller.frames.length === underAChunk);
+    await sleep(120);
+
+    assert.equal(attachCalls.length, 1, "a closed workflow's stream is replayed once, not re-attached");
+  });
+
   // The live-session gap. Nothing ends the stream, so no terminal flush can help;
   // only the deadline publishes. Waiting has to be sufficient.
   it("a stream that stays open under a chunk", async () => {

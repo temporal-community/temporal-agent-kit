@@ -53,8 +53,8 @@ studio:
 check-ui:
     bazel test //python/examples/agent_dag/ui:svelte_check_test
 
-# `server` and `worker` in one terminal, against a running Temporal (`just temporal`). Ctrl-C
-# stops them all.
+# `server`, `worker`, and `studio` in one terminal, against a running Temporal (`just temporal`).
+# Ctrl-C stops them all.
 #
 # Run this example's local stack.
 dev:

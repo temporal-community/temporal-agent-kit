@@ -269,10 +269,10 @@ describe("StartSessionDialog", () => {
 });
 
 describe("AgentManagement", () => {
-  const manage = (props) =>
+  const manage = ({ agent, ...props }) =>
     stripComments(
       render(AgentManagement, {
-        props: { onEdit() {}, onRetire() {}, onRestore() {}, onDelete() {}, ...props }
+        props: { retired: agent.retired === true, onEdit() {}, onRetire() {}, onRestore() {}, onDelete() {}, ...props }
       }).body
     );
 
@@ -290,6 +290,14 @@ describe("AgentManagement", () => {
       manage({ agent: fleet(1)[0], confirmingDelete: true }),
       /class="chip xs solid error[^"]*"[^>]*>\s*Delete, and drop its sessions from the list<\/button>/
     );
+  });
+
+  it("says a suite keeps and drops its runs, and offers no Edit without one", () => {
+    const retired = manage({ agent: { retired: true }, kind: "suite", onEdit: undefined });
+    assert.match(retired, /Retired: its runs are still listed/);
+    const active = manage({ agent: {}, kind: "suite", onEdit: undefined, confirmingDelete: true });
+    assert.doesNotMatch(active, />\s*Edit<\/button>/);
+    assert.match(active, />\s*Delete, and drop its runs from the list<\/button>/);
   });
 
   it("reports a refusal", () => {

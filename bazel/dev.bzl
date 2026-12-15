@@ -23,6 +23,7 @@ def _agent_kit_dev_rule_impl(ctx):
         "examples": [_example_dir(ctx, example) for example in ctx.attr.examples],
         "server": ctx.attr.server,
         "workers": {_example_dir(ctx, example): _program(worker) for worker, example in ctx.attr.workers.items()},
+        "uis": {_example_dir(ctx, example): _program(ui) for ui, example in ctx.attr.uis.items()},
     }))
 
     runner = ctx.attr._runner
@@ -46,7 +47,7 @@ def _agent_kit_dev_rule_impl(ctx):
     )
 
     runfiles = ctx.runfiles([instructions, ctx.executable._runner])
-    for target in [runner] + ([ctx.attr.cli] if ctx.attr.cli else []) + ctx.attr.workers.keys():
+    for target in [runner] + ([ctx.attr.cli] if ctx.attr.cli else []) + ctx.attr.workers.keys() + ctx.attr.uis.keys():
         runfiles = runfiles.merge(target[DefaultInfo].default_runfiles)
     return [DefaultInfo(executable = launcher, runfiles = runfiles)]
 
@@ -58,11 +59,12 @@ _agent_kit_dev_rule = rule(
         "examples": attr.string_list(mandatory = True),
         "server": attr.bool(),
         "workers": attr.label_keyed_string_dict(cfg = "target"),
+        "uis": attr.label_keyed_string_dict(cfg = "target"),
         "_runner": attr.label(default = "//bazel:dev_runner", executable = True, cfg = "target"),
     },
 )
 
-def _agent_kit_dev_impl(name, visibility, examples, cli, server, workers):
+def _agent_kit_dev_impl(name, visibility, examples, cli, server, workers, uis):
     if server and not cli:
         fail("agent_kit_dev: the server runs `cli`")
     _agent_kit_dev_rule(
@@ -72,6 +74,7 @@ def _agent_kit_dev_impl(name, visibility, examples, cli, server, workers):
         examples = examples,
         server = server,
         workers = {"//%s/%s:worker" % (native.package_name(), example): example for example in examples} if workers else {},
+        uis = {ui: example for example, ui in uis.items()},
     )
 
 agent_kit_dev = macro(
@@ -79,7 +82,8 @@ agent_kit_dev = macro(
 
     For each example named at run time (its directory under this package, or that path's last
     segment; none means all of `examples`), runs its `:worker` when `workers` is set, plus
-    `cli serve` over the chosen examples' agents.toml registries when `server` is set. Every output line carries its program's label, and
+    `cli serve` over the chosen examples' agents.toml registries when `server` is set, and the
+    example's program in `uis` if it has one. Every output line carries its program's label, and
     Ctrl-C stops them all (bazel/dev_runner.py).
     """,
     implementation = _agent_kit_dev_impl,
@@ -88,5 +92,6 @@ agent_kit_dev = macro(
         "cli": attr.label(configurable = False, doc = "The temporal-agent-kit CLI, able to import every example's agents."),
         "server": attr.bool(configurable = False, doc = "Run `cli serve` over the chosen examples' registries on :8000."),
         "workers": attr.bool(configurable = False, doc = "Run each chosen example's `:worker`."),
+        "uis": attr.string_keyed_label_dict(configurable = False, doc = "Each example's own UI program, run beside it."),
     },
 )

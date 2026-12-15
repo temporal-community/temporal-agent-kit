@@ -6,11 +6,6 @@
 // tool's input and output — the one thing an approval card is not about. The evaluator is also
 // separate work running somewhere else, so a state of the tool node was the wrong shape for it
 // regardless of what the inspector showed.
-//
-// The cancellation path is asserted here too, because it is the case with no other surface: when
-// a human answers while the evaluator is still thinking the harness cancels it and publishes
-// `superseded`, and a reader needs to see an approval check that stopped rather than one that
-// failed or one that silently vanished.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -96,29 +91,7 @@ describe("the auto approval evaluation as its own node", () => {
     assert.equal(sectionText(card, "Tool output"), undefined);
   });
 
-  it("shows a cancelled evaluator as cancelled, not as failed", () => {
-    const graph = buildAgentGraph([
-      started,
-      ...gatedCall,
-      evaluationFrame("auto_approval_evaluation_started"),
-      frame("tool_approval_resolved", {
-        tool_id: "t1",
-        tool_name: "refund",
-        approved: true,
-        reason: "human got there first"
-      }),
-      evaluationFrame("auto_approval_evaluation_superseded", { verdict: null })
-    ]);
-
-    const [card] = evaluationCards(graph);
-    assert.equal(card.data.state, "cancelled");
-    /* Neutral rather than error-toned: nothing went wrong. The answer arrived from
-       somewhere else and the evaluator was stopped, which is the design working. */
-    assert.equal(card.data.tone, "neutral");
-    assert.match(card.data.detail, /decided first/);
-  });
-
-  it("keeps a failed evaluator distinct from a cancelled one", () => {
+  it("shows a failed evaluator as failed", () => {
     const graph = buildAgentGraph([
       started,
       ...gatedCall,
@@ -225,24 +198,6 @@ describe("dismissing the evaluation once its gate is decided", () => {
       })
     ];
     assert.equal(evaluationCards(buildAgentGraph(autoApproved)).length, 0);
-  });
-
-  it("keeps a CANCELLED evaluation, which the decision caused rather than preceded", () => {
-    /* The one terminal that must outlive the resolution. A human answering is what
-       cancels the evaluator, so dropping the card on that same resolution would mean an
-       evaluator pre-empted by a human could never be seen to have been pre-empted — and
-       showing exactly that is why the cancellation is published in the first place. */
-    const cancelled = [
-      started,
-      ...gatedCall,
-      evaluationFrame("auto_approval_evaluation_started"),
-      humanApproved,
-      evaluationFrame("auto_approval_evaluation_superseded", { verdict: null })
-    ];
-    const [card] = evaluationCards(buildAgentGraph(cancelled));
-    assert.equal(card.data.state, "cancelled");
-    // And it stays readable while the tool it pre-empted runs.
-    assert.equal(evaluationCards(buildAgentGraph([...cancelled, toolRan[0]])).length, 1);
   });
 
   it("lets a denied call keep its evaluation for the beat the call itself is held", () => {

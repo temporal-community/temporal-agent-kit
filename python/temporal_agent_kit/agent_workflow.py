@@ -22,7 +22,7 @@ import inspect
 import math
 import textwrap
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -49,7 +49,7 @@ from temporalio.contrib.workflow_streams import (
     WorkflowStreamClient,
     WorkflowTopicHandle,
 )
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit.state import StateRef
@@ -92,6 +92,7 @@ from temporal_agent_kit.agent_protocol import (
     MessageHandlerStart,
     MidTurn,
     PendingApproval,
+    ReplyDelta,
     SteeringClaimed,
     SteeringDropped,
     SteeringEnqueued,
@@ -106,18 +107,23 @@ from temporal_agent_kit.agent_protocol import (
     AutoApprovalContext,
     AutoApprovalCriteria,
     ToolApprovalDecision,
+    AutoApprovalEvaluationCancellationRequested,
+    AutoApprovalEvaluationCancelled,
     AutoApprovalEvaluationEnded,
     AutoApprovalEvaluationError,
     AutoApprovalEvaluationStarted,
-    AutoApprovalEvaluationSuperseded,
     ToolApprovalPolicy,
     ToolApprovalRequested,
+    ToolApprovalRequestCancelled,
     ToolApprovalResolved,
     ToolApprovalResult,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
+    TextAnnotationDelta,
     TextReply,
+    ThoughtSummaryDelta,
     TurnEnded,
     TurnStarted,
     AgentMessageReply,
@@ -129,6 +135,10 @@ from temporal_agent_kit.agent_protocol import (
 # it without a circular import back through this module.
 from temporal_agent_kit.stream_context import TurnStreamContext
 from temporal_agent_kit.steering import ClaimedSteering, SteeringMessage
+
+# The model text deltas an agent drops when ``stream_model_deltas`` resolves to ``False``. ``ToolProgressDelta`` is
+# a tool event, not model output, so it streams either way.
+_MODEL_DELTA_EVENTS = (ReplyDelta, ThoughtSummaryDelta, TextAnnotationDelta)
 
 # ParamSpec/return-type vars for the tool decorators. They let each be typed as an
 # identity over the wrapped callable (``Callable[P, Awaitable[R]] -> Callable[P,
@@ -472,9 +482,6 @@ def _current_tool_id() -> str:
     return tool_id
 
 
-_TOOL_CANCELLED = "Tool call cancelled."
-
-
 def _current_runner() -> AgentWorkflowRunner:
     """The runner executing the in-flight tool call, or raise if there is none.
 
@@ -625,7 +632,13 @@ async def _apply_approval_policy(
         )
     except asyncio.CancelledError:
         if not runner._status.is_approval_resolved(tool_id):
-            runner._resolve_and_publish(tool_id, approved=False, reason=_TOOL_CANCELLED)
+            runner._status.cancel_approval(tool_id)
+            runner._pub(
+                ctx.turn_id,
+                ctx.turn_number,
+                ToolApprovalRequestCancelled(tool_id=tool_id, tool_name=tool_name),
+                message_id=ctx.message_id,
+            )
         raise
 
     # CAUSAL ORDERING: the ToolApprovalResolved event is published at the RESOLUTION SITE
@@ -1334,7 +1347,12 @@ class TurnEventPublisher:
         activity boundary: the workflow side resolved the ambient one when it built the
         context, so an activity streaming a model call attributes its deltas to the right
         message without ever knowing there is such a thing.
+
+        Model text deltas are dropped here, before they reach the stream client, when the agent
+        turned them off (``TurnStreamContext.stream_model_deltas``).
         """
+        if not self._context.stream_model_deltas and isinstance(event, _MODEL_DELTA_EVENTS):
+            return
         self._events.publish(
             AgentEvent(
                 event=event,
@@ -1358,6 +1376,7 @@ class _ApprovalStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     DENIED = "denied"
+    CANCELLED = "cancelled"
 
 
 @dataclass
@@ -1733,6 +1752,9 @@ class _WorkflowStatus:
         entry.reason = reason
         entry.remember = remember
 
+    def cancel_approval(self, tool_id: str) -> None:
+        self._approvals[tool_id].status = _ApprovalStatus.CANCELLED
+
     def finalize_approval(self, tool_id: str, *, closed: bool) -> _ApprovalOutcome:
         """Resolve the gate's wait into an outcome. If the entry is still PENDING the
         wait must have woken on agent close — auto-deny it so the workflow winds down."""
@@ -1982,6 +2004,7 @@ class AgentWorkflowRunner:
         auto_approval_criteria_default: AutoApprovalCriteria | None = None,
         auto_mode_evaluator: AutoModeEvaluator | None = None,
         close_after_idle_default: timedelta | None = None,
+        stream_model_deltas_default: bool = True,
     ) -> None:
         """Construct the runner inside the agent's ``@agent.init``::
 
@@ -2012,6 +2035,15 @@ class AgentWorkflowRunner:
         when the turn loop starts and again whenever the agent goes idle; only an admitted
         message stops it. ``None`` or ``timedelta(0)`` never closes on idle. A caller's
         ``AgentConfig.close_after_idle`` overrides it, so a caller can also switch it off.
+
+        ``stream_model_deltas_default=False`` stops model activities from publishing
+        ``reply_delta``, ``thought_summary`` and ``text_annotation`` events. Each batch of deltas is a Signal, so in
+        a long session they can be most of the workflow History; without them a session runs many
+        more turns before it reaches History limits. Clients still get the reply from
+        ``message_handler_end.output`` when the handler returns, and every other event is
+        unchanged, but there is no live typing, no thought summaries, no citations, and no model
+        text written between tool calls. A caller's ``AgentConfig.stream_model_deltas`` overrides
+        it either way.
 
         The accepted messages are NOT configured here — they are
         discovered from the agent's ``@agent.accepts`` handler methods, which also declare
@@ -2071,6 +2103,11 @@ class AgentWorkflowRunner:
         _assert_async_auto_mode_evaluator(auto_mode_evaluator)
         _assert_auto_mode_has_an_evaluator(approval_policy, auto_mode_evaluator)
         self._auto_mode_evaluator = auto_mode_evaluator
+        self._stream_model_deltas: bool = (
+            config.stream_model_deltas
+            if config.stream_model_deltas is not None
+            else stream_model_deltas_default
+        )
         self._status = _WorkflowStatus(
             agent_id=self._agent_id,
             approval_policy=approval_policy,
@@ -2573,14 +2610,14 @@ class AgentWorkflowRunner:
         evaluation bracket around it.
 
         Returns the verdict the GATE should act on, or ``None`` when there is nothing to act
-        on — no evaluator wired, the evaluator failed, or it was superseded. In every
+        on — no evaluator wired, the evaluator failed, or it was cancelled. In every
         ``None`` case the bracket has already been closed here with the terminal that says
         which it was.
 
         THE BRACKET IS PUBLISHED HERE, BY THE HARNESS, around ANY evaluator — so a developer
         gets the observability by wiring one at all, not by remembering to instrument it.
         ``auto_approval_evaluation_started`` goes out before the call and exactly one of
-        ``..._ended`` / ``..._superseded`` / ``..._error`` closes it. An evaluator does
+        ``..._ended`` / ``..._error`` / ``..._cancelled`` closes it. An evaluator does
         arbitrarily slow work — the builtin Jev evaluator spends a model round-trip per
         gated call — and a bracket is the only shape that makes that work visible while it
         is happening, times it exactly off the two envelope timestamps, and leaves a hung
@@ -2593,8 +2630,8 @@ class AgentWorkflowRunner:
         paying for a model call nobody is waiting for (and, for a Temporal activity, hold a
         worker slot). That race is the entire reason an evaluator is required to be async —
         a synchronous predicate runs to completion inside one activation with no seam to
-        cancel at. A cancelled evaluation closes on ``..._superseded``, never on
-        ``..._ended``: a verdict published as ended is one that was ACTED ON.
+        cancel at. A cancelled evaluation closes on ``..._cancelled``: a verdict on an
+        ``..._ended`` event is one that was ACTED ON.
 
         FAIL-SAFE, NOT FAIL-OPEN: an evaluator that raises — or returns something that is
         not an :class:`AutoApprovalDecision`, which is the same kind of bug — escalates to
@@ -2629,7 +2666,7 @@ class AgentWorkflowRunner:
         except asyncio.CancelledError:
             await _cancel_and_settle(task)
             self.publish(
-                AutoApprovalEvaluationSuperseded(
+                AutoApprovalEvaluationCancelled(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
                     evaluation_id=evaluation_id,
@@ -2646,9 +2683,19 @@ class AgentWorkflowRunner:
             reached: AutoApprovalVerdict | None = None
             if task.done() and not task.cancelled() and task.exception() is None:
                 reached = task.result().verdict
+
+            self.publish(
+                AutoApprovalEvaluationCancellationRequested(
+                    tool_id=tool_id,
+                    tool_name=ctx.tool_name,
+                    evaluation_id=evaluation_id,
+                    evaluator=evaluator,
+                    reason="superseded",
+                )
+            )
             await _cancel_and_settle(task)
             self.publish(
-                AutoApprovalEvaluationSuperseded(
+                AutoApprovalEvaluationCancelled(
                     tool_id=tool_id,
                     tool_name=ctx.tool_name,
                     evaluation_id=evaluation_id,
@@ -3049,7 +3096,12 @@ class AgentWorkflowRunner:
         ctx = self._status.current_stream_context
         if ctx is None:
             return None
-        return ctx.model_copy(update={"message_id": _CURRENT_MESSAGE_ID.get()})
+        return ctx.model_copy(
+            update={
+                "message_id": _CURRENT_MESSAGE_ID.get(),
+                "stream_model_deltas": self._stream_model_deltas,
+            }
+        )
 
     def _handle_close(self) -> None:
         self._close(CloseReason.REQUESTED)
@@ -3955,23 +4007,10 @@ def activity_tool_defn(
                         tool_input=tool_input,
                     )
                 )
-                try:
-                    result = await user_fn(*user_args, **kwargs)
-                    tool_output = _tool_output_json(tool_name, result)
-                except Exception as e:
-                    pub.publish(
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=str(e)
-                        )
-                    )
-                    raise
-                except asyncio.CancelledError:
-                    pub.publish(
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_TOOL_CANCELLED
-                        )
-                    )
-                    raise
+
+                result = await user_fn(*user_args, **kwargs)
+                tool_output = _tool_output_json(tool_name, result)
+
                 pub.publish(
                     ToolEndEvent(
                         tool_id=tool_ctx.tool_id,
@@ -4035,16 +4074,41 @@ def activity_tool_defn(
                     activity_args.append(injections[p.name])
                 else:
                     activity_args.append(bound.arguments[p.name])
-            activity_args.append(AgentToolContext.for_current_tool_id())
+            tool_ctx = AgentToolContext.for_current_tool_id()
+            activity_args.append(tool_ctx)
             # Dispatch by activity NAME, so pass result_type explicitly — otherwise a
             # model/dataclass return comes back as a raw dict (Temporal can't infer the
             # type from a name the way it would from a function reference).
-            return await workflow.execute_activity(
-                tool_name,
-                args=activity_args,
-                result_type=sig.return_type,
-                **config,
-            )
+            try:
+                return await workflow.execute_activity(
+                    tool_name,
+                    args=activity_args,
+                    result_type=sig.return_type,
+                    **config,
+                )
+            except BaseException as e:
+                runner = _CURRENT_RUNNER.get()
+                if runner is None:
+                    raise
+
+                if is_cancelled_exception(e):
+                    runner._pub(
+                        tool_ctx.stream_context.turn_id,
+                        tool_ctx.stream_context.turn_number,
+                        ToolCancelled(tool_id=tool_ctx.tool_id, tool_name=tool_name),
+                        message_id=tool_ctx.stream_context.message_id,
+                    )
+                elif isinstance(e, ActivityError):
+                    runner._pub(
+                        tool_ctx.stream_context.turn_id,
+                        tool_ctx.stream_context.turn_number,
+                        ToolErrorEvent(
+                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_exception_text(e)
+                        ),
+                        message_id=tool_ctx.stream_context.message_id,
+                    )
+
+                raise
 
         _apply_model_facing_views(dispatch, user_fn, sig, tool_name)
         dispatch.activity = the_activity  # type: ignore[attr-defined]
@@ -4180,19 +4244,20 @@ def tool_defn(
             try:
                 result = await user_fn(*args, **inject_kwargs, **kwargs)
                 tool_output = _tool_output_json(tool_name, result)
-            except Exception as e:
-                runner._pub(
-                    ctx.turn_id,
-                    ctx.turn_number,
-                    ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
-                )
-                raise
-            except asyncio.CancelledError:
-                runner._pub(
-                    ctx.turn_id,
-                    ctx.turn_number,
-                    ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=_TOOL_CANCELLED),
-                )
+            except BaseException as e:
+                if is_cancelled_exception(e):
+                    runner._pub(
+                        ctx.turn_id,
+                        ctx.turn_number,
+                        ToolCancelled(tool_id=tool_id, tool_name=tool_name),
+                    )
+                elif isinstance(e, Exception):
+                    runner._pub(
+                        ctx.turn_id,
+                        ctx.turn_number,
+                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
+                    )
+
                 raise
             runner._pub(
                 ctx.turn_id,

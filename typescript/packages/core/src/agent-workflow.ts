@@ -18,6 +18,7 @@ import {
   defineSignal,
   defineUpdate,
   getExternalWorkflowHandle,
+  isCancellation,
   log,
   proxyActivities,
   setHandler,
@@ -170,6 +171,7 @@ export class AgentWorkflowRunner {
   readonly #evaluator: AutoModeEvaluator | undefined;
   // Milliseconds idle before the runner closes the agent; null never closes on idle.
   readonly #closeAfterIdleMs: number | null;
+  readonly #streamModelDeltas: boolean;
 
   #closed = false;
   /** Whether the `TITLE_MEMO` memo holds a title yet. */
@@ -209,6 +211,8 @@ export class AgentWorkflowRunner {
       throw new TypeError("closeAfterIdleDefault must not be negative; use 0 or omit it for never");
     // 0 is "never", kept as null from here on so there is one spelling.
     this.#closeAfterIdleMs = closeAfterIdleMs > 0 ? closeAfterIdleMs : null;
+    this.#streamModelDeltas =
+      config.stream_model_deltas ?? options.streamModelDeltasDefault ?? true;
     this.stream = new WorkflowStream();
     this.#events = this.stream.topic<AgentEvent>(TURN_EVENTS_TOPIC);
     // Before any handler is installed: a buffered first message is dispatched by setHandler, and
@@ -254,6 +258,7 @@ export class AgentWorkflowRunner {
       turn_number: this.#currentTurn,
       message_id: messageIdStore.getStore() ?? null,
       agent_id: this.agentId,
+      stream_model_deltas: this.#streamModelDeltas,
     };
   }
 
@@ -720,15 +725,34 @@ export class AgentWorkflowRunner {
     });
 
     const entry = this.#approvals.get(toolId)!;
-    const autoCtx = this.#autoModeContext(toolName, toolInput, opts);
-    const decision =
-      autoCtx === null ? null : await this.#runAutoModeEvaluator(autoCtx, toolId, ctx);
-    if (decision?.verdict === ApprovalVerdict.APPROVED)
-      this.#resolveAndPublish(toolId, true, decision.reason ?? null);
-    else if (decision?.verdict === ApprovalVerdict.DENIED)
-      this.#resolveAndPublish(toolId, false, decision.reason ?? null);
+    try {
+      const autoCtx = this.#autoModeContext(toolName, toolInput, opts);
+      const decision =
+        autoCtx === null ? null : await this.#runAutoModeEvaluator(autoCtx, toolId, ctx);
+      if (decision?.verdict === ApprovalVerdict.APPROVED)
+        this.#resolveAndPublish(toolId, true, decision.reason ?? null);
+      else if (decision?.verdict === ApprovalVerdict.DENIED)
+        this.#resolveAndPublish(toolId, false, decision.reason ?? null);
 
-    await condition(() => this.#isApprovalResolved(toolId) || this.#closed);
+      await condition(() => this.#isApprovalResolved(toolId) || this.#closed);
+    } catch (e) {
+      if (isCancellation(e) && !this.#isApprovalResolved(toolId)) {
+        entry.status = "cancelled";
+        this.pub(
+          ctx.turn_id,
+          ctx.turn_number,
+          {
+            type: "tool_approval_request_cancelled",
+            tool_id: toolId,
+            tool_name: toolName,
+          },
+          ctx.message_id,
+        );
+      }
+
+      throw e;
+    }
+
     // Resolutions publish at their resolution site, in causal order. Only a close that wakes a
     // still-pending gate is finalized (as an auto-deny) here.
     if (entry.status === "pending") {
@@ -811,15 +835,28 @@ export class AgentWorkflowRunner {
         (err: unknown) => (outcome = { err }),
       );
     const settled = () => this.#isApprovalResolved(toolId) || this.#closed;
-    await condition(() => outcome !== undefined || settled());
+    try {
+      await condition(() => outcome !== undefined || settled());
+    } catch (e) {
+      scope.cancel();
+      await running;
+      close({ type: "auto_approval_evaluation_cancelled", ...ids, verdict: null });
+      throw e;
+    }
+
     if (settled()) {
       const reached =
         outcome !== undefined && "ok" in outcome
           ? (WIRE_VERDICT[outcome.ok?.verdict] ?? null)
           : null;
+      close({
+        type: "auto_approval_evaluation_cancellation_requested",
+        ...ids,
+        reason: "superseded",
+      });
       scope.cancel();
       await running;
-      close({ type: "auto_approval_evaluation_superseded", ...ids, verdict: reached });
+      close({ type: "auto_approval_evaluation_cancelled", ...ids, verdict: reached });
       return null;
     }
     if (

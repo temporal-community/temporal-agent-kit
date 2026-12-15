@@ -76,6 +76,7 @@ ts_project(
         ":tools",
         "//typescript/packages/worker:node_modules/@openai/agents-core",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/workflow",
         "//typescript/packages/worker:node_modules/zod",
     ],
 )

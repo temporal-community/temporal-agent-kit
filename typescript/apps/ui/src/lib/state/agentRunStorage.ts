@@ -34,6 +34,8 @@ export type OperatorPrefs = {
   transcriptFilter?: string | string[];
   drawerHeight?: number;
   sessionDrawerWidth?: number;
+  /** The evals sidebar's width, kept apart from the sessions sidebar's: its table is wider. */
+  evalRunsWidth?: number;
   followDefault?: boolean;
   /** Fold settled tool cards on the graph. Absent means yes; see agentRun. */
   graphFocus?: boolean;

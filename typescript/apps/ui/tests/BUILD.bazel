@@ -82,6 +82,15 @@ vitest_test(
 )
 
 vitest_test(
+    name = "places_test",
+    src = "places.test.mjs",
+    deps = [
+        "//typescript/apps/ui/src:App",
+        "//typescript/apps/ui/tests/support:controllerHarness",
+    ],
+)
+
+vitest_test(
     name = "home-view_test",
     src = "home-view.test.mjs",
     deps = [

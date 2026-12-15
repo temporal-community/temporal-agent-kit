@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from importlib.util import find_spec
+import asyncio
 from typing import Any, cast
 
 import pytest
@@ -21,6 +21,7 @@ from mcp import types
 from temporal_agent_kit.ai_sdks.openai_agents import _kit as h
 from temporal_agent_kit.agent_protocol import (
     AgentEventType,
+    ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
@@ -32,19 +33,6 @@ from temporal_agent_kit.agent_workflow import (
 )
 
 CALL_ID = "call_abc123"
-
-# `nexus_native_mcp_server` and `NexusGateway` import `nexus_mcp` — an unpublished
-# distribution resolved from nexus/mcp, so an environment built outside a checkout of this
-# repo does not have it and those factories raise rather than build. Scoped to the tests
-# that call them, NOT to the module: everything else here (the approval gate, the
-# tool_start/tool_end bracket, the call-id correlation, the runner's durability check)
-# needs nothing from nexus and has to keep running. Same line
-# tests/ai_sdks/openai_agents/conftest.py draws.
-requires_nexus_mcp = pytest.mark.skipif(
-    find_spec("nexus_mcp") is None,
-    reason="temporal-nexus-mcp is not installed (unpublished; resolves from nexus/mcp)",
-)
-
 
 class _FakeRunner:
     """The bits of AgentWorkflowRunner the wrapper touches.
@@ -71,7 +59,7 @@ class _FakeRunner:
 class _FakeMCPServer(MCPServer):  # type: ignore[misc]
     """An MCP server that records its calls and returns a canned result."""
 
-    def __init__(self, result: types.CallToolResult | Exception, **kwargs: Any) -> None:
+    def __init__(self, result: types.CallToolResult | BaseException, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._result = result
         self.calls: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
@@ -102,7 +90,7 @@ class _FakeMCPServer(MCPServer):  # type: ignore[misc]
         meta: dict[str, Any] | None = None,
     ) -> types.CallToolResult:
         self.calls.append((tool_name, arguments, meta))
-        if isinstance(self._result, Exception):
+        if isinstance(self._result, BaseException):
             raise self._result
         return self._result
 
@@ -277,6 +265,19 @@ async def test_raising_server_publishes_tool_error_and_reraises(
     assert error.message == "transport down"
 
 
+async def test_cancelled_call_publishes_tool_cancelled_and_reraises(
+    gate_calls: list[dict[str, Any]], runner: _FakeRunner
+) -> None:
+    server = _govern(_FakeMCPServer(asyncio.CancelledError()), runner)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _call_through(server, runner)
+
+    start, cancelled = runner.published
+    assert isinstance(start, ToolStartEvent)
+    assert cancelled == ToolCancelled(tool_id=CALL_ID, tool_name="get_forecast")
+
+
 async def test_denied_call_never_runs_and_returns_an_error_result(
     monkeypatch: pytest.MonkeyPatch, runner: _FakeRunner
 ) -> None:
@@ -413,6 +414,7 @@ def test_every_mcp_server_factory_returns_a_governed_server() -> None:
     # Governance is applied at construction, so an agent author passes the result
     # straight to Agent(mcp_servers=[...]).
     from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
+        nexus_native_mcp_server,
         stateful_mcp_server,
         stateless_mcp_server,
     )
@@ -422,22 +424,7 @@ def test_every_mcp_server_factory_returns_a_governed_server() -> None:
         {
             "stateless": stateless_mcp_server("probe", runner=runner),
             "stateful": stateful_mcp_server("probe", runner=runner),
-        }
-    )
-
-
-@requires_nexus_mcp
-def test_every_nexus_mcp_server_factory_returns_a_governed_server() -> None:
-    from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusGateway
-    from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
-        nexus_native_mcp_server,
-    )
-
-    runner = cast("AgentWorkflowRunner", _FakeRunner())
-    _assert_governed_and_durable(
-        {
             "nexus_native": nexus_native_mcp_server("demo-nexus", "endpoint", runner=runner),
-            "gateway": NexusGateway("agent-1").mcp_servers("demo", runner=runner),
         }
     )
 
@@ -460,6 +447,7 @@ def test_every_factory_passes_runner_and_inherently_safe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
+        nexus_native_mcp_server,
         stateful_mcp_server,
         stateless_mcp_server,
     )
@@ -469,26 +457,9 @@ def test_every_factory_passes_runner_and_inherently_safe(
 
     stateless_mcp_server("probe", runner=runner, inherently_safe=True)
     stateful_mcp_server("probe", runner=runner, inherently_safe=True)
-
-    assert seen == [(True, True)] * 2
-
-
-@requires_nexus_mcp
-def test_every_nexus_factory_passes_runner_and_inherently_safe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from temporal_agent_kit.ai_sdks.openai_agents._nexus_mcp import NexusGateway
-    from temporal_agent_kit.ai_sdks.openai_agents.workflow import (
-        nexus_native_mcp_server,
-    )
-
-    runner = cast("AgentWorkflowRunner", _FakeRunner())
-    seen = _spy_on_governance(monkeypatch, runner)
-
     nexus_native_mcp_server("demo-nexus", "endpoint", runner=runner, inherently_safe=True)
-    NexusGateway("agent-1").mcp_servers("demo", runner=runner, inherently_safe=True)
 
-    assert seen == [(True, True)] * 2
+    assert seen == [(True, True)] * 3
 
 
 def _prepare_with(server: MCPServer) -> None:
@@ -524,11 +495,11 @@ def test_runner_accepts_a_marked_and_governed_mcp_server(runner: _FakeRunner) ->
     _prepare_with(server)
 
 
-def test_runner_validation_does_not_import_nexus_mcp() -> None:
-    """Only the nexus factories may import nexus_mcp.
+def test_runner_validation_does_not_import_nexusmcp() -> None:
+    """Only the nexus factory may import temporalio.nexusmcp.
 
-    Validation of a non-Nexus MCP server must not import it. Otherwise the harness
-    cannot be released without temporal-nexus-mcp.
+    Validation of a non-Nexus MCP server must not import it. The `nexus-mcp` extra
+    is optional.
     """
     import subprocess
     import sys
@@ -552,13 +523,13 @@ def test_runner_validation_does_not_import_nexus_mcp() -> None:
         TemporalOpenAIRunner(ModelActivityParameters())._prepare_workflow_run(
             Agent(name="probe", mcp_servers=[server]), {}
         )
-        assert "nexus_mcp" not in sys.modules, sorted(
+        assert "temporalio.nexusmcp" not in sys.modules, sorted(
             m for m in sys.modules if "nexus" in m
         )
         print("clean")
         """
     )
-    # A subprocess: another test in this session may already have imported nexus_mcp.
+    # A subprocess: another test in this session may already have imported it.
     out = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )

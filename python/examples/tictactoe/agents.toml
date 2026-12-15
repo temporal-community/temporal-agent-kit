@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/tictactoe:agents_update`.
 
 [[agents]]
-key = "tictactoe"
+key = "11-tictactoe"
 workflow_type = "TicTacToeAgent"
 task_queue = "tictactoe-agent"
 label = "Tic-Tac-Toe (TypeSafe)"

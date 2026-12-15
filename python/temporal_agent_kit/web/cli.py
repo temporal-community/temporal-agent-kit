@@ -16,10 +16,12 @@ A normal dev setup is:
 in its registry store, registering those of any ``agents.toml`` files it is given as it starts. It
 starts sessions as the registry's agent workflows and lists them from Temporal visibility, so
 beside Temporal it needs only the agents' workers. ``agents`` adds, lists, retires and deletes a
-running server's agents through its HTTP API.
+running server's agents through its HTTP API, and ``eval-suites`` lists, retires and deletes its
+eval suites.
 
 ``schema`` needs no Temporal connection: it imports one agent class and prints its handlers and
-declared state as JSON Schema (``harness.agent_schema``), the input to client codegen. With
+declared state as JSON Schema (``harness.agent_schema``), the input to client codegen. Given an
+``@agent.eval_suite_defn`` class instead, it prints the suite's checks and observations. With
 ``--protocol`` it prints the event stream's wire types instead, with ``--registry`` the schema
 of an ``agents.toml`` registry, and with ``--registry-store`` the schema of the registry
 store's Nexus operations. The running server exposes the HTTP contract at ``/openapi.json``.
@@ -96,7 +98,7 @@ def _serve(args: argparse.Namespace) -> None:
 def _agents(args: argparse.Namespace) -> None:
     from temporal_agent_kit.web.agent_commands import (
         AgentCommandError,
-        add_agents,
+        add_registry,
         delete_agent,
         format_agents,
         list_agents,
@@ -105,7 +107,7 @@ def _agents(args: argparse.Namespace) -> None:
 
     try:
         if args.action == "add":
-            keys = add_agents(Path(args.registry_path), args.server)
+            keys = add_registry(Path(args.registry_path), args.server)
             print("Registered " + ", ".join(keys))
         elif args.action == "list":
             print(format_agents(list_agents(args.server)))
@@ -117,6 +119,28 @@ def _agents(args: argparse.Namespace) -> None:
             print(f"Deleted {args.key}")
     except (AgentCommandError, OSError, ValueError) as e:
         raise SystemExit(f"temporal-agent-kit agents {args.action}: {e}") from None
+
+
+def _eval_suites(args: argparse.Namespace) -> None:
+    from temporal_agent_kit.web.agent_commands import (
+        AgentCommandError,
+        delete_eval_suite,
+        format_eval_suites,
+        list_eval_suites,
+        retire_eval_suite,
+    )
+
+    try:
+        if args.action == "list":
+            print(format_eval_suites(list_eval_suites(args.server)))
+        elif args.action == "retire":
+            retire_eval_suite(args.key, args.server)
+            print(f"Retired {args.key}")
+        else:
+            delete_eval_suite(args.key, args.server)
+            print(f"Deleted {args.key}")
+    except AgentCommandError as e:
+        raise SystemExit(f"temporal-agent-kit eval-suites {args.action}: {e}") from None
 
 
 def _schema(args: argparse.Namespace) -> None:
@@ -143,7 +167,14 @@ def _schema(args: argparse.Namespace) -> None:
 
             text = dump_registry_store_schema()
         else:
-            text = dump_agent_schema(load_agent_class(args.agent))
+            from temporal_agent_kit.evals.eval_workflow import eval_suite_schema, is_eval_suite
+
+            cls = load_agent_class(args.agent)
+            text = (
+                json.dumps(eval_suite_schema(cls), indent=2, ensure_ascii=False) + "\n"
+                if is_eval_suite(cls)
+                else dump_agent_schema(cls)
+            )
     except ValueError as e:
         raise SystemExit(f"temporal-agent-kit schema: {e}") from None
     if args.output is None:
@@ -300,13 +331,16 @@ def main(argv: list[str] | None = None) -> None:
         "agents",
         help="Add, list, retire or delete a running server's agents.",
         description="Change a running server's agent registry through its HTTP API. `add` "
-        "registers every agent of an agents.toml file, all or none, with the schema files its "
-        "entries name; registering a key again replaces it and makes it active. `retire` stops "
+        "registers every agent of an agents.toml file, all or none, then every eval suite, all "
+        "or none, with the schema files their entries name; registering a key again replaces it "
+        "and makes it active. `retire` stops "
         "an agent from starting new sessions but keeps its sessions listed; `delete` removes "
         "it, and its sessions leave the session list.",
     )
     agents_actions = agents.add_subparsers(dest="action", metavar="<action>", required=True)
-    agents_add = agents_actions.add_parser("add", help="Register the agents of an agents.toml.")
+    agents_add = agents_actions.add_parser(
+        "add", help="Register the agents and eval suites of an agents.toml."
+    )
     agents_add.add_argument("registry_path", metavar="agents.toml")
     agents_actions.add_parser("list", help="List the registered agents.")
     for action, help_text in (
@@ -324,20 +358,47 @@ def main(argv: list[str] | None = None) -> None:
         )
     agents.set_defaults(handler=_agents)
 
+    eval_suites = subparsers.add_parser(
+        "eval-suites",
+        help="List, retire or delete a running server's eval suites.",
+        description="Change a running server's eval suites through its HTTP API. `agents add` "
+        "registers them from an agents.toml. `retire` stops a suite from starting new runs but "
+        "keeps its runs listed; `delete` removes it, and its runs leave the run list.",
+    )
+    suite_actions = eval_suites.add_subparsers(dest="action", metavar="<action>", required=True)
+    suite_actions.add_parser("list", help="List the registered eval suites.")
+    for action, help_text in (
+        ("retire", "Stop an eval suite from starting new runs."),
+        ("delete", "Remove an eval suite from the registry."),
+    ):
+        suite_key = suite_actions.add_parser(action, help=help_text)
+        suite_key.add_argument("key")
+    for action_parser in suite_actions.choices.values():
+        action_parser.add_argument(
+            "--server",
+            default="http://localhost:8000",
+            metavar="URL",
+            help="The Agent Kit server (default: http://localhost:8000).",
+        )
+    eval_suites.set_defaults(handler=_eval_suites)
+
     schema = subparsers.add_parser(
         "schema",
         help="Print an agent's handlers and declared state, the event protocol, or the "
         "agents.toml format, as JSON Schema.",
         description="Import one agent class and print its @agent.accepts handlers (input "
         "and output models) and its agent.state(...) declarations as a single JSON Schema "
-        "document with shared $defs — the input to client codegen. Starts no workflow and "
-        "needs no Temporal connection.",
+        "document with shared $defs — the input to client codegen. Given an "
+        "@agent.eval_suite_defn class, print the suite's checks and observations, which an "
+        "agents.toml [[eval_suites]] entry points at. Starts no workflow and needs no Temporal "
+        "connection.",
     )
     schema.add_argument(
         "agent",
         nargs="?",
         metavar="module.path:ClassName",
-        help="The agent class, e.g. examples.tictactoe.workflow:TicTacToeAgentWorkflow.",
+        help="The agent or eval suite class, e.g. "
+        "examples.tictactoe.workflow:TicTacToeAgentWorkflow.",
     )
     schema.add_argument(
         "--protocol",

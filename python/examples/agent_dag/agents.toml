@@ -2,7 +2,7 @@
 # agent_kit_agent targets, then `bazel run //python/examples/agent_dag:agents_update`.
 
 [[agents]]
-key = "agent-dag"
+key = "99-agent-dag"
 workflow_type = "DagBuilderAgent"
 task_queue = "agent-dag"
 label = "Agent DAG Studio"

@@ -15,7 +15,10 @@ type of its completed value. Use a scalar, an enum, or a Pydantic model.
   calls, through Activities it starts. Use it for checks computed from the events alone, or
   for multi-step evals where each step should be retried and recorded separately.
 - `@agent.activity_evaluator_defn` runs the whole evaluator in one Activity, retried as a unit.
-  Use it to call a model or service directly.
+  Use it to call a model or service directly. Pass `activity_config` using
+  `temporalio.workflow.ActivityConfig` to set Activity options such as
+  `start_to_close_timeout` and `retry_policy`. They default to five minutes
+  per attempt and three attempts.
 
 Both decorators accept `name=` to override the function name used as the suite result key.
 An Activity evaluator uses the same name as its Activity type and exposes its Activity body

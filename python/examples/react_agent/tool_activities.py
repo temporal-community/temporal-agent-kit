@@ -60,6 +60,7 @@ async def get_location_info(ipaddress: str) -> str:
 
 @agent.activity_tool_defn(
     activity_config=ActivityConfig(start_to_close_timeout=_TOOL_TIMEOUT),
+    inherently_safe=True,
 )
 async def get_coordinates(city: str) -> str:
     """Get the latitude and longitude for a city name.
@@ -76,6 +77,7 @@ async def get_coordinates(city: str) -> str:
 
 @agent.activity_tool_defn(
     activity_config=ActivityConfig(start_to_close_timeout=_TOOL_TIMEOUT),
+    inherently_safe=True,
 )
 async def get_weather(latitude: float, longitude: float) -> str:
     """Get current weather at a latitude/longitude: temperature (Fahrenheit), weather code, wind speed.

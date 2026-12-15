@@ -117,29 +117,45 @@ def evaluator_defn(
 
 @overload
 def activity_evaluator_defn(
-    fn: Evaluator[_Value], /, *, name: str | None = None
+    fn: Evaluator[_Value],
+    /,
+    *,
+    name: str | None = None,
+    activity_config: workflow.ActivityConfig | None = None,
 ) -> Evaluator[_Value]: ...
 
 
 @overload
 def activity_evaluator_defn(
-    *, name: str | None = None
+    *,
+    name: str | None = None,
+    activity_config: workflow.ActivityConfig | None = None,
 ) -> Callable[[Evaluator[_Value]], Evaluator[_Value]]: ...
 
 
 def activity_evaluator_defn(
-    fn: Evaluator[_Value] | None = None, /, *, name: str | None = None
+    fn: Evaluator[_Value] | None = None,
+    /,
+    *,
+    name: str | None = None,
+    activity_config: workflow.ActivityConfig | None = None,
 ) -> Evaluator[_Value] | Callable[[Evaluator[_Value]], Evaluator[_Value]]:
     """Return a Workflow dispatcher with the registered Activity body on `.activity`.
 
-    The evaluator name defaults to the function name. Pass `name` to override the
-    result key and the Activity type.
+    The evaluator name defaults to the function name. Pass `name` to override
+    the result key and the Activity type. Use `activity_config` to override
+    Activity options. The start-to-close timeout defaults to five minutes and
+    the retry policy defaults to three attempts.
     """
-    return _define_evaluator(fn, kind="activity", name=name)
+    return _define_evaluator(fn, kind="activity", name=name, activity_config=activity_config)
 
 
 def _define_evaluator(
-    fn: Evaluator[_Value] | None, *, kind: _EvaluatorKind, name: str | None
+    fn: Evaluator[_Value] | None,
+    *,
+    kind: _EvaluatorKind,
+    name: str | None,
+    activity_config: workflow.ActivityConfig | None = None,
 ) -> Evaluator[_Value] | Callable[[Evaluator[_Value]], Evaluator[_Value]]:
     decorator = "@agent.evaluator_defn" if kind == "inline" else "@agent.activity_evaluator_defn"
 
@@ -217,14 +233,18 @@ def _define_evaluator(
             # The SDK uses the Activity annotation to decode the result in the Workflow.
             run.__annotations__["return"] = result_type
             activity_body = activity.defn(name=evaluator_name)(run)
+            config: workflow.ActivityConfig = {
+                "start_to_close_timeout": timedelta(minutes=5),
+                "retry_policy": _EVALUATOR_RETRY,
+                **(activity_config or {}),
+            }
 
             @wraps(evaluator, updated=())
             async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult[_Value]:
                 return await workflow.execute_activity(
                     activity_body,
                     args=[evaluation.events.all, evaluation.turn_id],
-                    start_to_close_timeout=timedelta(minutes=5),
-                    retry_policy=_EVALUATOR_RETRY,
+                    **config,
                 )
 
             vars(dispatch)["activity"] = activity_body

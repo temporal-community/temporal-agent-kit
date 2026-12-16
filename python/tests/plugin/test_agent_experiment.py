@@ -27,6 +27,7 @@ with workflow.unsafe.imports_passed_through():
         ToolApprovalPolicy,
     )
     from temporal_agent_kit.evals import (
+        EVAL_SOURCE_MEMO,
         EXPERIMENT_EVENTS_TOPIC,
         EXPERIMENT_MEMO,
         EXPERIMENT_STOP_MEMO,
@@ -352,6 +353,17 @@ async def test_experiment_rejects_an_expectation_for_an_observation(experiment_e
     assert isinstance(trial.outcome, TrialEvalFailed)
     assert trial.outcome.error == (
         "UnknownCheckExpectation: Task expectations reference unknown suite checks: reply_text."
+    )
+
+    assert trial.outcome.eval is not None
+    handle = experiment_env.get_workflow_handle(
+        trial.outcome.eval.workflow_id, run_id=trial.outcome.eval.run_id
+    )
+    run = await handle.describe()
+    assert await run.memo_value(EVAL_SOURCE_MEMO, type_hint=AgentTurn) == AgentTurn(
+        workflow_id=trial.outcome.agent.workflow_id,
+        run_id=trial.outcome.agent.run_id,
+        turn_number=1,
     )
 
 

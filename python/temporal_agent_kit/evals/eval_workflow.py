@@ -292,9 +292,10 @@ def _suite_run(
     async def run(
         self: object, request: AgentTurn | _EvalSuiteInput
     ) -> EvalSuiteResult:
+        source = request.source if isinstance(request, _EvalSuiteInput) else request
+        workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         effective_rules = rules
         if isinstance(request, _EvalSuiteInput):
-            source = request.source
             unknown_checks = request.expectations.keys() - rules.keys()
             if unknown_checks:
                 names = ", ".join(sorted(unknown_checks))
@@ -304,9 +305,6 @@ def _suite_run(
                     non_retryable=True,
                 )
             effective_rules = {**rules, **request.expectations}
-        else:
-            source = request
-        workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             source,

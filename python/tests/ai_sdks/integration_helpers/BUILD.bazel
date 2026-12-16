@@ -1,3 +1,4 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
 load("//bazel:pytest.bzl", "agent_kit_pytest_test")
 
 agent_kit_pytest_test(
@@ -8,5 +9,19 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",
         "//python/tests:conftest",
         "@pypi//pytest",
+    ],
+)
+
+py_library(
+    name = "lineage",
+    srcs = ["lineage.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:agent_client",
+        "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//pytest",
+        "@pypi//temporalio",
     ],
 )

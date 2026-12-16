@@ -543,8 +543,19 @@ Superseded = Annotated[
 ]
 
 
-class ModelInteractionEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
+class ModelInteraction(BaseModel):
     model_interaction_id: str = Field(description="Identifier for this model interaction.")
+
+
+class Tool(BaseModel):
+    tool_id: str = Field(
+        description="Stable correlation id chosen once when the call is requested and echoed by "
+        "every later event of the SAME tool invocation (requested → start → progress → end/error)."
+    )
+
+
+class ModelInteractionEvent(ModelInteraction, StreamEvent[EventTypeT], Generic[EventTypeT]):
+    pass
 
 
 class ModelInteractionStarted(
@@ -563,6 +574,11 @@ class ModelInteractionStarted(
         default=None,
         description="The model the call was issued against (the requested id), when the "
         "producer knows it — None otherwise.",
+    )
+    parent: Tool | None = Field(
+        default=None,
+        description="The tool that started this model call, or None for a model call made "
+        "outside any tool. Set by the runner's ``prepare_model_interaction``.",
     )
 
 
@@ -607,7 +623,7 @@ class ModelInteractionCancelled(
     )
 
 
-class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
+class ToolEvent(Tool, StreamEvent[EventTypeT], Generic[EventTypeT]):
     """Base for every tool-lifecycle event.
 
     Correlates all the events of ONE tool invocation — requested → start →
@@ -620,20 +636,13 @@ class ToolEvent(StreamEvent[EventTypeT], Generic[EventTypeT]):
     integration it is the API's per-call id.
     """
 
-    tool_id: str = Field(
-        description="Stable correlation id chosen once when the call is requested and echoed by "
-        "every later event of the SAME tool invocation (requested → start → progress → end/error)."
-    )
     tool_name: str = Field(
         description="The name of the invoked tool. Cannot ALONE disambiguate two parallel calls "
         "to the same tool, hence the separate tool_id."
     )
 
 
-class ToolRequested(
-    ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]],
-    ModelInteractionEvent[Literal[AgentEventType.TOOL_REQUESTED]],
-):
+class ToolRequested(ToolEvent[Literal[AgentEventType.TOOL_REQUESTED]]):
     """The model has requested a tool call that has not begun executing yet.
 
     Precedes :class:`ToolStartEvent` in the tool lifecycle (requested → start →
@@ -647,6 +656,9 @@ class ToolRequested(
         default_factory=dict,
         description="The full arguments of the requested call, so a UI can render the pending "
         "call and a future approval policy can evaluate it before it runs.",
+    )
+    parent: ModelInteraction = Field(
+        description="The model interaction that requested the call. Set by ``ModelInteractionPublisher.request_tool``.",
     )
 
 
@@ -821,6 +833,11 @@ class ToolStartEvent(ToolEvent[Literal[AgentEventType.TOOL_START]]):
     tool_input: dict[str, Any] = Field(
         default_factory=dict,
         description="The full arguments the tool began executing with.",
+    )
+    parent: ModelInteraction | Tool | None = Field(
+        default=None,
+        description="The model interaction that requested this tool call, or the tool that "
+        "invoked it. None for a standalone call. Set by ``run_tool``.",
     )
 
 

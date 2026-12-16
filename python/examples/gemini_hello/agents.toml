@@ -8,5 +8,4 @@ task_queue = "gemini-hello"
 label = "Gemini Hello"
 schema = "GeminiHelloAgent.schema.json"
 description = """
-A temporary Gemini test agent with one custom tool (roll_dice) plus Gemini's built-in
-code_execution and google_search tools."""
+Chat with Gemini and stream its replies."""

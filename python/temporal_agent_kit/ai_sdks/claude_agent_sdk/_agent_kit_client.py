@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     HookMatcher,
     Message,
@@ -16,6 +17,7 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     StreamEvent,
     ToolPermissionContext,
+    ToolUseBlock,
 )
 from claude_agent_sdk.types import (
     HookCallback,
@@ -30,8 +32,8 @@ from temporalio.claude_agent_sdk import TemporalClaudeSDKClient, TransportHooks
 from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_protocol import (
-    AgentEventType,
     AgentStreamItem,
+    ModelInteraction,
     ModelInteractionCancellationRequested,
     ModelInteractionCancelled,
     ToolCancellationRequested,
@@ -63,7 +65,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         options: ClaudeAgentOptions | None = None,
         *,
         runner: AgentWorkflowRunner,
-        tools: Sequence[Callable[..., Awaitable[Any]]] = (),
+        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]] = (),
         injections: Mapping[str, Any] | None = None,
         **transport_kwargs: Any,
     ) -> None:
@@ -90,6 +92,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         self._awaiting_approval_built_in_tools: set[str] = set()
         self._in_flight_agent_kit_tools: dict[str, str] = {}
 
+        self._tool_parents: dict[str, ModelInteraction] = {}
         self._model_interaction_id: str | None = None
 
         self._context: TurnStreamContext | None = None
@@ -127,6 +130,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
 
         self._in_flight_agent_kit_tools.clear()
         self._awaiting_approval_built_in_tools.clear()
+        self._tool_parents.clear()
         self._model_interaction_id = None
         await super().disconnect()
         self._in_flight_built_in_tools.clear()
@@ -140,6 +144,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         if self._prompt is not None:
             raise ApplicationError("A query is already running on this client. Use runner.steer(...) to send input mid-turn.")
 
+        self._tool_parents.clear()
         self._context = self._runner.current_stream_context
         await super().query(prompt, session_id, query_context=self._context)
 
@@ -152,12 +157,18 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
                     self._model_interaction_id = None
                 elif message.event["type"] == "message_stop":
                     self._model_interaction_id = None
+            elif isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, ToolUseBlock):
+                        assert self._model_interaction_id is not None
+                        self._tool_parents[block.id] = ModelInteraction(model_interaction_id=self._model_interaction_id)
+
             yield message
 
     def _options(
         self,
         base: ClaudeAgentOptions,
-        tools: Sequence[Callable[..., Awaitable[Any]]],
+        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
         injections: Mapping[str, Any] | None,
     ) -> ClaudeAgentOptions:
         post_tool_hooks = HookMatcher(hooks=[self._steering_claude_hook(self._runner), self._builtin_tools_end_claude_hook])
@@ -182,7 +193,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     def _mcp_servers(
         self,
         base: dict[str, McpServerConfig] | str | Path,
-        tools: Sequence[Callable[..., Awaitable[Any]]],
+        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
         injections: Mapping[str, Any] | None,
     ) -> dict[str, McpServerConfig] | str | Path:
         """``base`` with the Agent Kit server added, if there are tools. ``__init__`` checked that it can be."""
@@ -190,7 +201,11 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
             return base
         assert isinstance(base, dict)
         server = agent_kit_mcp_server(
-            self._runner, tools, injections=injections, in_flight_tools=self._in_flight_agent_kit_tools
+            self._runner,
+            tools,
+            injections=injections,
+            in_flight_tools=self._in_flight_agent_kit_tools,
+            tool_parents=self._tool_parents,
         )
         return {**base, AGENT_KIT_MCP_SERVER_NAME: server}
 
@@ -224,13 +239,20 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         finally:
             self._awaiting_approval_built_in_tools.discard(tool_id)
 
-        self._publish(ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=tool_input))
+        self._publish(
+            ToolStartEvent(
+                tool_id=tool_id,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                parent=self._tool_parents.get(tool_id),
+            )
+        )
         return PermissionResultAllow()
 
     async def _approve_built_in_tool(self, tool_id: str, tool_name: str, tool_input: dict[str, Any]) -> None:
         """Wait for the approval policy to allow a built-in tool. A cancelled approval cancels the tool after it."""
         try:
-            await self._runner.run_tool(tool_id, _apply_approval_policy, tool_name, tool_input, inherently_safe=False)
+            await _apply_approval_policy(tool_id, tool_name, tool_input, inherently_safe=False)
         except asyncio.CancelledError:
             if self._in_flight_built_in_tools.pop(tool_id, None) is not None:
                 self._publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
@@ -315,7 +337,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
 
         return hooks
 
-    def _publish(self, event: AgentStreamItem):
+    def _publish(self, event: AgentStreamItem) -> None:
         if self._context:
             self._runner._pub(
                 self._context.turn_id, self._context.turn_number, event, message_id=self._context.message_id

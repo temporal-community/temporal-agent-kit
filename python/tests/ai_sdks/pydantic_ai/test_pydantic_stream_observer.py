@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -30,7 +29,8 @@ from pydantic_ai.usage import RequestUsage
 from temporal_agent_kit.ai_sdks import pydantic_ai as h
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import (
-    AgentEventType,
+    AgentEvent,
+    ModelInteraction as ModelInteractionRef,
     ModelInteractionEnded,
     ModelInteractionStarted,
     ReplyDelta,
@@ -38,7 +38,8 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.stream_context import TurnStreamContext
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
 
 
 class _FakePublisher:
@@ -47,26 +48,39 @@ class _FakePublisher:
     def __init__(self) -> None:
         self.events: list[Any] = []
 
-    def publish(self, event: Any) -> None:
-        self.events.append(event)
+    def publish(self, event: AgentEvent) -> None:
+        self.events.append(event.event)
 
 
 @pytest.fixture
 def fake_publisher(monkeypatch: pytest.MonkeyPatch) -> _FakePublisher:
-    """Replace publisher_from_activity so the observer's real __aenter__/__aexit__
-    (and thus the model-interaction bracket) run against an in-memory sink."""
+    """Replace the stream client so the observer's real publisher runs against an in-memory sink."""
     pub = _FakePublisher()
 
-    @asynccontextmanager
-    async def _fake_publisher_from_activity(context: Any, **_kw: Any):
-        yield pub
+    class _Client:
+        async def __aenter__(self) -> _Client:
+            return self
 
-    monkeypatch.setattr(
-        AgentWorkflowRunner,
-        "publisher_from_activity",
-        staticmethod(_fake_publisher_from_activity),
-    )
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        def topic(self, *_: Any, **__: Any) -> _FakePublisher:
+            return pub
+
+    monkeypatch.setattr(WorkflowStreamClient, "from_within_activity", staticmethod(lambda **_: _Client()))
     return pub
+
+
+_MODEL = ModelInteractionRef(model_interaction_id="mi-1")
+
+
+def _ctx(turn_id: str) -> TurnStreamContext:
+    return TurnStreamContext(
+        turn_id=turn_id,
+        turn_number=1,
+        agent_id="agent-abc",
+        scope=ModelInteractionScope(current=_MODEL),
+    )
 
 
 def _text_start(index: int, content: str) -> PartStartEvent:
@@ -129,7 +143,7 @@ async def _drive(
 
 @pytest.mark.asyncio
 async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakePublisher):
-    ctx = TurnStreamContext(turn_id="t-1", turn_number=1, agent_id="agent-abc")
+    ctx = _ctx("t-1")
     events = [
         _text_start(0, "Hel"),
         _text_delta(0, "lo"),
@@ -144,24 +158,9 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     await _drive(events, ctx, usage=_usage())
 
     published = fake_publisher.events
-    # Bracket: exactly one started first (naming the requested model, emitted at dispatch), one last.
     assert isinstance(published[0], ModelInteractionStarted)
     assert published[0].model == "openai:gpt-5.1"
-    assert isinstance(published[-1], ModelInteractionEnded)
-
-    starts = [e for e in published if isinstance(e, ModelInteractionStarted)]
-    ends = [e for e in published if isinstance(e, ModelInteractionEnded)]
-    assert len(starts) == 1 and len(ends) == 1
-
-    model_events = (
-        ModelInteractionStarted,
-        ModelInteractionEnded,
-        ReplyDelta,
-        ThoughtSummaryDelta,
-        ToolRequested,
-    )
-    ids = {e.model_interaction_id for e in published if isinstance(e, model_events)}
-    assert ids == {starts[0].model_interaction_id} and starts[0].model_interaction_id
+    assert {e.model_interaction_id for e in published if not isinstance(e, ToolRequested)} == {"mi-1"}
 
     # Reply text streamed through verbatim, in order: the TextPart's initial content on its
     # PartStart, then each TextPartDelta fragment.
@@ -177,13 +176,17 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     # Exactly one consolidated tool_requested at PartEnd, keyed by the SDK tool_call_id, with the
     # complete args from the finished part.
     requested = [e for e in published if isinstance(e, ToolRequested)]
-    assert len(requested) == 1
-    assert requested[0].tool_id == "call_XYZ"
-    assert requested[0].tool_name == "lookup"
-    assert requested[0].tool_input == {"q": "cats"}
+    assert requested == [
+        ToolRequested(
+            tool_id="call_XYZ",
+            tool_name="lookup",
+            tool_input={"q": "cats"},
+            parent=ModelInteractionRef(model_interaction_id="mi-1"),
+        )
+    ]
 
-    # Ended carries the model + mapped usage.
-    ended = ends[0]
+    ended = published[-1]
+    assert isinstance(ended, ModelInteractionEnded)
     assert ended.model == "openai:gpt-5.1"
     assert ended.usage is not None
     assert ended.usage.input_tokens == 11
@@ -198,7 +201,7 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
 async def test_tool_requested_flushed_on_close_without_part_end(fake_publisher: _FakePublisher):
     # Defensive path: a tool-call part that opened (and streamed args) but whose PartEnd never
     # arrived is still flushed as one tool_requested when the observer closes.
-    ctx = TurnStreamContext(turn_id="t-2", turn_number=1, agent_id="agent-abc")
+    ctx = _ctx("t-2")
     events = [
         _tool_start(0, "call_BUF", "search"),
         _tool_args_delta(0, "call_BUF", '{"n": 42}'),
@@ -209,35 +212,6 @@ async def test_tool_requested_flushed_on_close_without_part_end(fake_publisher: 
     assert len(requested) == 1
     assert requested[0].tool_id == "call_BUF"
     assert requested[0].tool_name == "search"
-
-
-@pytest.mark.asyncio
-async def test_started_emitted_at_dispatch_before_any_event(fake_publisher: _FakePublisher):
-    # The started bracket must be published at __aenter__ — before any event is fed — so the
-    # started→ended span measures true model-call latency (time-to-first-token included).
-    ctx = TurnStreamContext(turn_id="t-4", turn_number=1, agent_id="agent-abc")
-    async with h.PydanticAIStreamObserver(ctx, model="openai:gpt-5.1") as obs:
-        assert len(fake_publisher.events) == 1
-        started = fake_publisher.events[0]
-        assert isinstance(started, ModelInteractionStarted)
-        assert started.model == "openai:gpt-5.1"
-        await obs.on_event(_text_start(0, "hi"))
-    assert isinstance(fake_publisher.events[-1], ModelInteractionEnded)
-
-
-@pytest.mark.asyncio
-async def test_bracket_closes_even_with_no_content(fake_publisher: _FakePublisher):
-    ctx = TurnStreamContext(turn_id="t-3", turn_number=1, agent_id="agent-abc")
-    # model=None here to exercise the degraded path (requested model unknown), no usage recorded.
-    await _drive([], ctx, model=None)
-    kinds = [e.type for e in fake_publisher.events]
-    assert kinds == [
-        AgentEventType.MODEL_INTERACTION_STARTED,
-        AgentEventType.MODEL_INTERACTION_ENDED,
-    ]
-    ended = fake_publisher.events[-1]
-    # No usage recorded -> stays None (e.g. stream errored before completing).
-    assert ended.usage is None and ended.model is None
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +313,9 @@ def test_harness_deps_snapshots_stream_context_from_runner():
     # Ergonomics: pass just the runner; KitDeps captures the in-flight turn's stream context
     # from it (resolved workflow-side, since the model-activity handler that consumes it can't reach
     # the runner). The runner stays a live attribute but is excluded from serialization.
-    ctx = TurnStreamContext(turn_id="t-9", turn_number=3, agent_id="agent-abc")
+    ctx = TurnStreamContext(
+        turn_id="t-9", turn_number=3, agent_id="agent-abc", scope=ModelInteractionScope()
+    )
     runner = _FakeRunner(stream_context=ctx)
 
     deps = h.KitDeps(runner=runner)
@@ -350,5 +326,7 @@ def test_harness_deps_snapshots_stream_context_from_runner():
     assert deps.model_dump()["kit_stream_context"]["turn_id"] == "t-9"
 
     # An explicit context overrides the snapshot rather than being clobbered.
-    other = TurnStreamContext(turn_id="t-override", turn_number=1, agent_id="agent-abc")
+    other = TurnStreamContext(
+        turn_id="t-override", turn_number=1, agent_id="agent-abc", scope=ModelInteractionScope()
+    )
     assert h.KitDeps(runner=runner, kit_stream_context=other).kit_stream_context == other

@@ -95,3 +95,31 @@ agent_kit_pytest_test(
         "@pypi//pytest",
     ],
 )
+
+py_library(
+    name = "lineage_workflow",
+    srcs = ["lineage_workflow.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "//python/tests/dice:workflow",
+        "@pypi//claude_agent_sdk",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_lineage_workflow",
+    srcs = ["test_lineage_workflow.py"],
+    imports = ["../../.."],
+    deps = [
+        ":_helpers",
+        ":lineage_workflow",
+        "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
+        "//python/tests:conftest",
+        "//python/tests/dice:harness",
+        "@pypi//pytest",
+    ],
+)

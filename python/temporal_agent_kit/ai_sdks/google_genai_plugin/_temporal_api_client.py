@@ -235,13 +235,6 @@ class TemporalApiClient(BaseApiClient):
             config["summary"] = f"{http_method.upper()} {path}"
         overrides = self._process_http_options(http_options, config)
 
-        # When a runner is bound, forward its opaque per-turn stream
-        # carrier so the streaming activity can ask the harness for a
-        # publisher and publish the call as a model interaction.
-        stream_context = (
-            self._runner.current_stream_context if self._runner is not None else None
-        )
-
         resp = await temporal_workflow.execute_activity(
             "gemini_api_client_async_request_streamed",
             _GeminiApiRequest(
@@ -249,7 +242,7 @@ class TemporalApiClient(BaseApiClient):
                 path=path,
                 request_dict=request_dict,
                 http_options_overrides=overrides,
-                stream_context=stream_context,
+                stream_context=self._runner.prepare_model_interaction() if self._runner else None,
             ),
             result_type=_GeminiApiStreamedResponse,
             **config,

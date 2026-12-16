@@ -63,25 +63,24 @@ from temporalio.exceptions import ApplicationError, is_cancelled_exception
 
 from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
 from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
-    TextAnnotationDelta,
-    ThoughtSummaryDelta,
     TokenUsage,
     ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
-    ToolRequested,
     ToolStartEvent,
 )
+from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.agent_workflow import (
     AgentWorkflowRunner,
     ToolApprovalDenied,
-    TurnEventPublisher,
     _apply_approval_policy,
 )
-from temporal_agent_kit.stream_context import TurnStreamContext
+from temporal_agent_kit.stream_context import (
+    ToolScope,
+    ToolScopeOptions,
+    TurnStreamContext,
+    run_with_scope,
+)
 
 if TYPE_CHECKING:
     from agents import Tool
@@ -139,15 +138,12 @@ class OpenAIStreamObserver:
     """Translate one streamed OpenAI model call into harness turn events, live.
 
     A :class:`StreamObserver` — one instance per streamed call, so its per-call
-    state (function-call arg buffers, captured usage) never bleeds across the
-    concurrent calls a shared worker runs. Constructed with the call's
-    :class:`TurnStreamContext` and the requested ``model`` id; opens a
-    :class:`TurnEventPublisher` bound to that turn on ``__aenter__`` and publishes
-    ``model_interaction_started`` THERE — at model-call dispatch, before the first
-    event — so the started→ended span measures the true model-call latency
-    (time-to-first-token included). ``on_event`` folds each raw event into harness
-    vocabulary; ``__aexit__`` closes the bracket with ``…_ended`` carrying usage read
-    off the terminal ``response.completed``.
+    state (function-call arg buffers) never bleeds across the concurrent calls a
+    shared worker runs. Constructed with the call's :class:`TurnStreamContext`, whose
+    current call names the model interaction the workflow started for the call
+    (:func:`stream_to_provider`); opens
+    :class:`ModelInteractionPublisher` on ``__aenter__``, and
+    ``on_event`` folds each raw event into harness vocabulary.
     """
 
     def __init__(
@@ -158,21 +154,14 @@ class OpenAIStreamObserver:
         batch_interval: timedelta | None = None,
     ) -> None:
         self._context = context
-        # The requested model id, known at dispatch (from the streaming activity input),
-        # so BOTH brackets name it — matching how the Gemini plugin reads the model from
-        # the request. Never read from the stream: doing so would delay `started` past the
-        # first event and corrupt the measured model-call latency.
         self._model = model
-        self._model_interaction_id = str(uuid.uuid4())
         self._stack: AsyncExitStack | None = None
-        self._publisher: TurnEventPublisher | None = None
+        self._publisher: ModelInteractionPublisher | None = None
         # Function-call item id -> (call_id, tool_name), recorded on
         # response.output_item.added and consumed on the matching …arguments.done.
         self._fn_calls: dict[str, tuple[str, str]] = {}
         # Function-call item id -> accumulated JSON-string argument fragments.
         self._arg_buffers: dict[str, str] = {}
-        # Token usage, captured off the terminal response.completed for the ended bracket.
-        self._usage: TokenUsage | None = None
         # Publish-flush cadence for this call's publisher — the plugin's configured
         # ``ModelActivityParameters.streaming_batch_interval``, threaded in by
         # ``kit_observer_factory``. ``None`` defers to the harness default in
@@ -182,36 +171,18 @@ class OpenAIStreamObserver:
     async def __aenter__(self) -> Self:
         self._stack = AsyncExitStack()
         self._publisher = await self._stack.enter_async_context(
-            AgentWorkflowRunner.publisher_from_activity(
-                self._context, batch_interval=self._batch_interval
-            )
-        )
-        # Open the model-interaction span at dispatch, before awaiting any event, so the
-        # span duration is the real call latency.
-        self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
+            ModelInteractionPublisher(
+                self._context, model=self._model, batch_interval=self._batch_interval
             )
         )
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool | None:
         try:
-            if self._publisher is not None:
-                # In a finally-equivalent: always close the started bracket, even if the
-                # stream errored (usage then stays None). Published while the
-                # publisher/stack is still open.
-                self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
-                    )
-                )
-        finally:
             if self._stack is not None:
-                await self._stack.aclose()
+                await self._stack.__aexit__(exc_type, exc, tb)
                 self._stack = None
+        finally:
             self._publisher = None
         # Never swallow a stream error: the batched-collect path owns failures.
         return False
@@ -224,28 +195,13 @@ class OpenAIStreamObserver:
 
         if isinstance(event, ResponseTextDeltaEvent):
             if event.delta:
-                pub.publish(
-                    ReplyDelta(
-                        model_interaction_id=self._model_interaction_id,
-                        text=event.delta,
-                    )
-                )
+                pub.reply_delta(event.delta)
         elif isinstance(event, ResponseReasoningSummaryTextDeltaEvent):
             # Reasoning *summary* text (capability-gated, spec §6). The raw
             # payload is dumped so a consumer can position it like Gemini's.
-            pub.publish(
-                ThoughtSummaryDelta(
-                    model_interaction_id=self._model_interaction_id,
-                    delta=event.model_dump(exclude_none=True, mode="json"),
-                )
-            )
+            pub.thought_summary_delta(event.model_dump(exclude_none=True, mode="json"))
         elif isinstance(event, ResponseOutputTextAnnotationAddedEvent):
-            pub.publish(
-                TextAnnotationDelta(
-                    model_interaction_id=self._model_interaction_id,
-                    delta=event.model_dump(exclude_none=True, mode="json"),
-                )
-            )
+            pub.text_annotation_delta(event.model_dump(exclude_none=True, mode="json"))
         elif isinstance(event, ResponseOutputItemAddedEvent):
             item = event.item
             if isinstance(item, ResponseFunctionToolCall):
@@ -262,12 +218,14 @@ class OpenAIStreamObserver:
         elif isinstance(event, ResponseFunctionCallArgumentsDoneEvent):
             self._emit_tool_requested(event, pub)
         elif isinstance(event, ResponseCompletedEvent):
-            self._usage = _to_token_usage(getattr(event.response, "usage", None))
+            usage = _to_token_usage(getattr(event.response, "usage", None))
+            if usage is not None:
+                pub.set_usage(usage)
 
     def _emit_tool_requested(
         self,
         event: ResponseFunctionCallArgumentsDoneEvent,
-        pub: TurnEventPublisher,
+        pub: ModelInteractionPublisher,
     ) -> None:
         """Publish the consolidated ``tool_requested`` for one custom function call.
 
@@ -289,14 +247,7 @@ class OpenAIStreamObserver:
             entry = (item_id, getattr(event, "name", None) or f"<unnamed tool {item_id}>")
         call_id, name = entry
         raw = event.arguments or buffered
-        pub.publish(
-            ToolRequested(
-                model_interaction_id=self._model_interaction_id,
-                tool_id=call_id,
-                tool_name=name,
-                tool_input=_parse_tool_args(raw),
-            )
-        )
+        pub.request_tool(call_id, name, _parse_tool_args(raw))
 
 
 def _parse_tool_args(raw: str) -> dict[str, Any]:
@@ -335,10 +286,9 @@ def _to_token_usage(usage: Any) -> TokenUsage | None:
 class _KitStreamToken(BaseModel):
     """The opaque routing token the harness hands the streaming activity.
 
-    Bundles the in-flight turn's :class:`TurnStreamContext` with the requested model id,
-    so the observer can open the model-interaction bracket — naming the model — at
-    dispatch (``__aenter__``), before any event arrives. Rides the streaming activity
-    input as an untyped field, so the factory rehydrates it from a plain dict.
+    The in-flight turn's :class:`TurnStreamContext`, whose scope names the model
+    interaction the call streams into, and the requested model id. Rides the streaming
+    activity input as an untyped field, so the factory rehydrates it from a plain dict.
     """
 
     context: TurnStreamContext
@@ -350,15 +300,17 @@ def stream_to_provider(model: str | None, run_context: Any) -> _KitStreamToken |
 
     Called once per streamed request, in workflow context, with the requested model id
     and the object the agent passed as ``Runner.run_streamed(..., context=self._runner)``.
-    Reads the in-flight turn's stream context off that runner and bundles it with the
-    model. Returns ``None`` when the run context is not a harness runner or there is no
-    active turn, so the vendored stub falls back to ``streaming_topic``.
+    Prepares the model interaction and captures its stream context. Returns ``None`` when
+    the run context is not a harness runner or there is no active turn, so the vendored stub
+    falls back to ``streaming_topic``.
     """
     if not isinstance(run_context, AgentWorkflowRunner):
         return None
-    context = run_context.current_stream_context
+
+    context = run_context.prepare_model_interaction()
     if context is None:
         return None
+
     return _KitStreamToken(context=context, model=model)
 
 
@@ -666,6 +618,7 @@ def as_kit_mcp_server(
         async def invoke() -> "CallToolResult":
             try:
                 await _apply_approval_policy(
+                    tool_id,
                     tool_name,
                     tool_input,
                     inherently_safe=inherently_safe,
@@ -676,9 +629,13 @@ def as_kit_mcp_server(
                 # call never starts, so it gets no tool_start/tool_error bracket.
                 return _mcp_error_result(str(denied))
 
+            runner.prepare_tool(tool_id)
             runner.publish(
                 ToolStartEvent(
-                    tool_id=tool_id, tool_name=tool_name, tool_input=tool_input
+                    tool_id=tool_id,
+                    tool_name=tool_name,
+                    tool_input=tool_input,
+                    parent=ToolScope.get().parent,
                 )
             )
             try:
@@ -690,9 +647,7 @@ def as_kit_mcp_server(
                     runner.publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
                 elif isinstance(exc, Exception):
                     runner.publish(
-                        ToolErrorEvent(
-                            tool_id=tool_id, tool_name=tool_name, message=str(exc)
-                        )
+                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(exc))
                     )
                 raise
             # An MCP server reports a failed call in the result, not by raising.
@@ -714,7 +669,7 @@ def as_kit_mcp_server(
                 )
             return result
 
-        result = await runner.run_tool(tool_id, invoke)
+        result = await run_with_scope(invoke(), options=ToolScopeOptions())
         steering = runner.claim_steering(tool_id=tool_id)
         if steering is None:
             return result

@@ -42,7 +42,6 @@ the Gemini and OpenAI integrations produce.
 from __future__ import annotations
 
 import inspect
-import uuid
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
@@ -67,9 +66,13 @@ _INSTALL_MESSAGE = (
 )
 
 try:
-    from pydantic_ai import FunctionToolset, Tool
+    from pydantic_ai import AgentRunResult, FunctionToolset, Tool
     from pydantic_ai.agent.abstract import AbstractAgent
-    from pydantic_ai.capabilities import AbstractCapability, ModelIdResolver
+    from pydantic_ai.capabilities import (
+        AbstractCapability,
+        ModelIdResolver,
+        WrapRunHandler,
+    )
     from pydantic_ai.durable_exec.temporal import TemporalDurability
     from pydantic_ai.exceptions import UserError
     from pydantic_ai.messages import (
@@ -87,6 +90,7 @@ try:
     from pydantic_ai.models import (
         KnownModelName,
         Model,
+        ModelRequestContext,
         ModelRequestParameters,
         ModelResolutionContext,
         StreamedResponse,
@@ -95,22 +99,14 @@ try:
     from pydantic_ai.models.wrapper import WrapperModel
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.tools import AgentDepsT, RunContext
+    from pydantic_ai.usage import RequestUsage
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise RuntimeError(_INSTALL_MESSAGE) from exc
 
-from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
-    ThoughtSummaryDelta,
-    TokenUsage,
-    ToolRequested,
-)
-from temporal_agent_kit.agent_workflow import (
-    AgentWorkflowRunner,
-    TurnEventPublisher,
-)
-from temporal_agent_kit.stream_context import TurnStreamContext
+from temporal_agent_kit.agent_protocol import TokenUsage
+from temporal_agent_kit.publishers import ModelInteractionPublisher
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.stream_context import TurnStreamContext, with_scope
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import AgentStreamEvent
@@ -160,41 +156,36 @@ class PydanticAIStreamObserver:
     """Translate one streamed Pydantic AI model call into harness turn events, live.
 
     A :class:`StreamObserver` — one instance per streamed call, so its per-call state (pending
-    tool-call parts, captured usage) never bleeds across the concurrent calls a shared worker runs.
-    Constructed with the call's :class:`TurnStreamContext` and the requested ``model`` id; opens a
-    :class:`TurnEventPublisher` on ``__aenter__`` and publishes ``model_interaction_started`` THERE —
-    at model-call dispatch, before the first event — so the started→ended span measures the true
-    model-call latency (time-to-first-token included). ``on_event`` folds each raw event into harness
-    vocabulary; ``__aexit__`` closes the bracket with ``…_ended`` carrying usage recorded via
-    :meth:`set_usage`.
+    tool-call parts) never bleeds across the concurrent calls a shared worker runs. Constructed
+    with the call's :class:`TurnStreamContext`, whose current call names the model interaction the
+    workflow started for the call (:class:`TemporalAgentKitDurability`); opens
+    :class:`ModelInteractionPublisher` on ``__aenter__``, and ``on_event``
+    folds each raw event into harness vocabulary.
     """
 
-    def __init__(self, context: TurnStreamContext, *, model: str | None = None) -> None:
+    def __init__(self, context: TurnStreamContext, model: str | None = None) -> None:
         self._context = context
-        # The requested model id, known at dispatch, so BOTH brackets name it. Never read from the
-        # stream: doing so would delay `started` past the first event and corrupt the latency.
         self._model = model
-        self._model_interaction_id = str(uuid.uuid4())
         self._stack: AsyncExitStack | None = None
-        self._publisher: TurnEventPublisher | None = None
+        self._publisher: ModelInteractionPublisher | None = None
         # Part index -> the tool-call part seen at PartStart, flushed on the matching PartEnd (or,
         # defensively, on close if the stream ended without one).
         self._pending_tool_calls: dict[int, BaseToolCallPart] = {}
-        # Token usage for the ended bracket, when the driver can supply it (see set_usage).
-        self._usage: TokenUsage | None = None
 
     async def __aenter__(self) -> Self:
         self._stack = AsyncExitStack()
         self._publisher = await self._stack.enter_async_context(
-            AgentWorkflowRunner.publisher_from_activity(self._context)
-        )
-        # Open the model-interaction span at dispatch, before awaiting any event.
-        self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
-            )
+            ModelInteractionPublisher(self._context, model=self._model)
         )
         return self
+
+    def set_usage(self, usage: RequestUsage) -> None:
+        if self._publisher is None:
+            return
+
+        token_usage = _to_token_usage(usage)
+        if token_usage is not None:
+            self._publisher.set_usage(token_usage)
 
     async def __aexit__(
         self,
@@ -205,30 +196,17 @@ class PydanticAIStreamObserver:
         try:
             if self._publisher is not None:
                 # Flush any tool call whose PartEnd never arrived (defensive — Pydantic AI
-                # synthesizes PartEnd for tool-call parts), then always close the started bracket
-                # (usage stays None if the stream errored). Published while the publisher is open.
+                # synthesizes PartEnd for tool-call parts), while the publisher is open.
                 for part in self._pending_tool_calls.values():
                     self._emit_tool_requested(self._publisher, part)
                 self._pending_tool_calls.clear()
-                self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
-                    )
-                )
         finally:
             if self._stack is not None:
-                await self._stack.aclose()
+                await self._stack.__aexit__(exc_type, exc, tb)
                 self._stack = None
             self._publisher = None
         # Never swallow a stream error: the batched-collect path owns failures.
         return False
-
-    def set_usage(self, usage: Any) -> None:
-        """Record the call's usage (a Pydantic AI ``RequestUsage``/``RunUsage``) for the ended
-        bracket. Called after the stream is drained, before ``__aexit__``."""
-        self._usage = _to_token_usage(usage)
 
     async def on_event(self, event: AgentStreamEvent) -> None:
         """Fold one raw model-stream event into harness vocabulary."""
@@ -240,20 +218,10 @@ class PydanticAIStreamObserver:
             part = event.part
             if isinstance(part, TextPart):
                 if part.content:
-                    pub.publish(
-                        ReplyDelta(
-                            model_interaction_id=self._model_interaction_id,
-                            text=part.content,
-                        )
-                    )
+                    pub.reply_delta(part.content)
             elif isinstance(part, ThinkingPart):
                 if part.content:
-                    pub.publish(
-                        ThoughtSummaryDelta(
-                            model_interaction_id=self._model_interaction_id,
-                            delta=_dump(part),
-                        )
-                    )
+                    pub.thought_summary_delta(_dump(part))
             elif isinstance(part, BaseToolCallPart):
                 # A tool call is opening; its args may still stream. Hold it and publish one
                 # consolidated tool_requested on the part's PartEnd.
@@ -262,21 +230,11 @@ class PydanticAIStreamObserver:
             delta = event.delta
             if isinstance(delta, TextPartDelta):
                 if delta.content_delta:
-                    pub.publish(
-                        ReplyDelta(
-                            model_interaction_id=self._model_interaction_id,
-                            text=delta.content_delta,
-                        )
-                    )
+                    pub.reply_delta(delta.content_delta)
             elif isinstance(delta, ThinkingPartDelta) and (
                 delta.content_delta or delta.signature_delta
             ):
-                pub.publish(
-                    ThoughtSummaryDelta(
-                        model_interaction_id=self._model_interaction_id,
-                        delta=_dump(delta),
-                    )
-                )
+                pub.thought_summary_delta(_dump(delta))
             # A ToolCallPartDelta streams arg fragments; the COMPLETE part arrives on PartEnd, so
             # there is nothing to consolidate here.
         elif isinstance(event, PartEndEvent):
@@ -285,21 +243,14 @@ class PydanticAIStreamObserver:
                 self._emit_tool_requested(pub, event.part)
 
     def _emit_tool_requested(
-        self, pub: TurnEventPublisher, part: BaseToolCallPart
+        self, pub: ModelInteractionPublisher, part: BaseToolCallPart
     ) -> None:
         """Publish the consolidated ``tool_requested`` for one custom tool call.
 
         ``tool_id`` is the SDK ``tool_call_id`` (shared with the execution lifecycle in
         ``run_tool`` via ``RunContext.tool_call_id``). ``args_as_dict`` is best-effort for
         display/approval; the workflow-side reducer does the authoritative parse on its own copy."""
-        pub.publish(
-            ToolRequested(
-                model_interaction_id=self._model_interaction_id,
-                tool_id=part.tool_call_id,
-                tool_name=part.tool_name,
-                tool_input=_args_as_dict(part),
-            )
-        )
+        pub.request_tool(part.tool_call_id, part.tool_name, _args_as_dict(part))
 
 
 def _dump(obj: Any) -> dict[str, Any]:
@@ -426,13 +377,12 @@ _ACTIVE_OBSERVER: ContextVar[PydanticAIStreamObserver | None] = ContextVar(
 
 
 class KitStreamingModel(WrapperModel):
-    """Wraps the agent's model so each streamed call publishes its harness model-interaction bracket.
+    """Wraps the agent's model so each streamed call streams its content onto the harness turn.
 
     Its ``request_stream`` runs inside the model-request activity, where it sees the provider's
-    ``StreamedResponse``. It opens a :class:`PydanticAIStreamObserver` before the request is sent,
-    so ``model_interaction_started`` measures time-to-first-token. It closes the observer once the
-    stream is drained, with the call's usage on ``model_interaction_ended``. The deltas in between
-    reach the observer through :func:`kit_event_stream_handler`.
+    ``StreamedResponse``. It opens a :class:`PydanticAIStreamObserver` for the call; the deltas
+    reach the observer through :func:`kit_event_stream_handler`. The workflow starts the model
+    interaction before the activity (:class:`TemporalAgentKitDurability`).
 
     Outside a harness turn (no stream context on ``deps``) it is a plain pass-through.
     """
@@ -453,7 +403,6 @@ class KitStreamingModel(WrapperModel):
                 yield streamed
             return
 
-        # The observer is entered first, so `started` is published before the request is sent.
         async with (
             PydanticAIStreamObserver(context, model=self.model_name) as observer,
             self.wrapped.request_stream(
@@ -465,7 +414,8 @@ class KitStreamingModel(WrapperModel):
                 yield streamed
             finally:
                 _ACTIVE_OBSERVER.reset(token)
-            observer.set_usage(streamed.usage)
+
+            observer.set_usage(streamed.get().usage)
 
 
 @dataclass(init=False, kw_only=True)
@@ -506,6 +456,21 @@ class TemporalAgentKitDurability(TemporalDurability[AgentDepsT]):
     ) -> None:
         super().__init__(event_stream_handler=kit_event_stream_handler, **kwargs)
         self._model_resolver = model_resolver
+
+    @with_scope()
+    async def wrap_run(
+        self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler
+    ) -> AgentRunResult[Any]:
+        return await super().wrap_run(ctx, handler=handler)
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentDepsT], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        deps = ctx.deps
+        if request_context.streaming and isinstance(deps, KitDeps) and deps.runner is not None:
+            deps.kit_stream_context = deps.runner.prepare_model_interaction()
+
+        return await super().before_model_request(ctx, request_context)
 
     def for_agent(self, agent: AbstractAgent[AgentDepsT, Any]) -> AbstractCapability[AgentDepsT]:
         model = agent.model

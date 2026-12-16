@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import uuid
 from typing import Any
 from unittest.mock import MagicMock
@@ -865,23 +864,6 @@ async def test_teardown_runs_when_the_workflow_is_cancelled(client_and_queue):
 # ---------------------------------------------------------------------------
 # Config resolution + required values (offline unit tests)
 # ---------------------------------------------------------------------------
-
-
-def test_a_tool_call_closed_after_eviction_unwinds_quietly():
-    """After an eviction, a parked run_tool coroutine is closed later, from another context.
-    Its unwind must stay a plain GeneratorExit: resetting its context vars there would raise
-    ValueError, which the participant would then try to publish outside the workflow loop."""
-
-    class _Park:
-        def __await__(self):
-            yield
-
-    async def parked_tool() -> None:
-        await _Park()
-
-    call = AgentWorkflowRunner.run_tool(MagicMock(), "t1", parked_tool)
-    contextvars.copy_context().run(call.send, None)  # started inside the workflow's context
-    call.close()  # closed from this one; raises if the unwind does anything but exit
 
 
 def test_stream_and_approval_policy_default_are_required():

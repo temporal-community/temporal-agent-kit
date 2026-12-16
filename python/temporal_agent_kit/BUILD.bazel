@@ -145,6 +145,7 @@ py_library(
     imports = [".."],
     visibility = ["//:__subpackages__"],
     deps = [
+        ":publishers",
         ":steering",
         ":stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
@@ -152,7 +153,6 @@ py_library(
         "//python/temporal_agent_kit/state:decl",
         "//python/temporal_agent_kit/state:events",
         "@pypi//pydantic",
-        "@pypi//pydantic_core",
         "@pypi//temporalio",
     ],
 )
@@ -169,7 +169,10 @@ py_library(
     srcs = ["stream_context.py"],
     imports = [".."],
     visibility = ["//:__subpackages__"],
-    deps = ["@pypi//pydantic"],
+    deps = [
+        "//python/temporal_agent_kit/agent_protocol:events",
+        "@pypi//pydantic",
+    ],
 )
 
 py_library(
@@ -195,6 +198,20 @@ py_library(
         ":agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "publishers",
+    srcs = ["publishers.py"],
+    imports = [".."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":stream_context",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "@pypi//pydantic",
+        "@pypi//pydantic_core",
         "@pypi//temporalio",
     ],
 )

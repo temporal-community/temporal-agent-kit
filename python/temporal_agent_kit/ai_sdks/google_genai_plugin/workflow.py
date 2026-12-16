@@ -8,7 +8,7 @@ workflows.  The key entry point is:
 
 Tools are defined with :func:`harness.agent.activity_tool_defn` (durable, activity-backed)
 or :func:`harness.agent.tool_defn` (inline), and their model-facing schema is built with
-:func:`function_param`. The in-workflow dispatch + ``AgentToolContext`` plumbing lives
+:func:`function_param`. The in-workflow dispatch + ``TurnStreamContext`` plumbing lives
 inside those decorators (in the harness), not here.
 """
 

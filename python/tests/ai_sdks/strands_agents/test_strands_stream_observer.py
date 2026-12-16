@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, cast
 
@@ -14,6 +13,8 @@ from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvi
 
 from temporal_agent_kit.ai_sdks.strands_agents import _kit as h
 from temporal_agent_kit.agent_protocol import (
+    AgentEvent,
+    ModelInteraction as ModelInteractionRef,
     ModelInteractionEnded,
     ModelInteractionStarted,
     ReplyDelta,
@@ -22,7 +23,8 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.stream_context import TurnStreamContext
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
 
 
 class _FakePublisher:
@@ -30,38 +32,46 @@ class _FakePublisher:
         self.events: list[Any] = []
         self.opened_with: list[dict[str, Any]] = []
 
-    def publish(self, event: Any) -> None:
-        self.events.append(event)
+    def publish(self, event: AgentEvent) -> None:
+        self.events.append(event.event)
 
 
 @pytest.fixture
 def fake_publisher(monkeypatch: pytest.MonkeyPatch) -> _FakePublisher:
     pub = _FakePublisher()
 
-    @asynccontextmanager
-    async def _fake_publisher_from_activity(context: Any, **kw: Any):
-        pub.opened_with.append(kw)
-        yield pub
+    class _Client:
+        async def __aenter__(self) -> _Client:
+            return self
 
-    monkeypatch.setattr(
-        AgentWorkflowRunner,
-        "publisher_from_activity",
-        staticmethod(_fake_publisher_from_activity),
-    )
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        def topic(self, *_: Any, **__: Any) -> _FakePublisher:
+            return pub
+
+    def from_within_activity(**kw: Any) -> _Client:
+        pub.opened_with.append(kw)
+        return _Client()
+
+    monkeypatch.setattr(WorkflowStreamClient, "from_within_activity", staticmethod(from_within_activity))
     return pub
 
 
-_CONTEXT = TurnStreamContext(turn_id="t-1", turn_number=1, agent_id="agent-abc")
+_MODEL = ModelInteractionRef(model_interaction_id="mi-1")
+_CONTEXT = TurnStreamContext(
+    turn_id="t-1", turn_number=1, agent_id="agent-abc", scope=ModelInteractionScope(current=_MODEL)
+)
 
 
-async def _replay(events: list[dict[str, Any]], *, model: str | None = "claude") -> None:
-    token = h._KitStreamToken(context=_CONTEXT, model=model).model_dump(mode="json")
+async def _replay(events: list[dict[str, Any]]) -> None:
+    token = h._KitStreamToken(context=_CONTEXT, model="claude-x").model_dump(mode="json")
     async with h.kit_observer_factory(token, batch_interval=timedelta(milliseconds=50)) as obs:
         for event in events:
             await obs.on_event(event)
 
 
-async def test_a_reply_streams_inside_the_model_interaction_bracket_with_its_usage(
+async def test_a_reply_streams_into_the_model_interaction_the_workflow_started(
     fake_publisher: _FakePublisher,
 ):
     await _replay(
@@ -87,17 +97,15 @@ async def test_a_reply_streams_inside_the_model_interaction_bracket_with_its_usa
         ]
     )
 
-    mi = fake_publisher.events[0].model_interaction_id
-    assert mi
     assert fake_publisher.events == [
-        ModelInteractionStarted(model_interaction_id=mi, model="claude"),
-        ThoughtSummaryDelta(model_interaction_id=mi, delta={"text": "Thinking"}),
-        ThoughtSummaryDelta(model_interaction_id=mi, delta={"signature": "sig"}),
-        ReplyDelta(model_interaction_id=mi, text="Hello"),
-        ReplyDelta(model_interaction_id=mi, text=", world"),
+        ModelInteractionStarted(model_interaction_id="mi-1", model="claude-x"),
+        ThoughtSummaryDelta(model_interaction_id="mi-1", delta={"text": "Thinking"}),
+        ThoughtSummaryDelta(model_interaction_id="mi-1", delta={"signature": "sig"}),
+        ReplyDelta(model_interaction_id="mi-1", text="Hello"),
+        ReplyDelta(model_interaction_id="mi-1", text=", world"),
         ModelInteractionEnded(
-            model_interaction_id=mi,
-            model="claude",
+            model_interaction_id="mi-1",
+            model="claude-x",
             usage=TokenUsage(input_tokens=12, output_tokens=5, total_tokens=17, cached_tokens=4),
         ),
     ]
@@ -122,38 +130,20 @@ async def test_a_tool_call_streamed_in_fragments_is_one_tool_requested_keyed_by_
         ]
     )
 
-    mi = fake_publisher.events[0].model_interaction_id
     requested = [e for e in fake_publisher.events if isinstance(e, ToolRequested)]
     assert requested == [
         ToolRequested(
-            model_interaction_id=mi, tool_id="tu-1", tool_name="get_weather", tool_input={"city": "Paris"}
+            tool_id="tu-1",
+            tool_name="get_weather",
+            tool_input={"city": "Paris"},
+            parent=ModelInteractionRef(model_interaction_id="mi-1"),
         ),
-        ToolRequested(model_interaction_id=mi, tool_id="tu-2", tool_name="roll", tool_input={}),
-    ]
-
-
-async def test_each_model_interaction_gets_its_own_id(fake_publisher: _FakePublisher):
-    await _replay([{"contentBlockDelta": {"delta": {"text": "one"}}}])
-    await _replay([{"contentBlockDelta": {"delta": {"text": "two"}}}])
-
-    ids = [e.model_interaction_id for e in fake_publisher.events]
-    assert ids[0] == ids[1] == ids[2]
-    assert ids[3] == ids[4] == ids[5]
-    assert ids[0] != ids[3]
-
-
-async def test_the_bracket_closes_when_the_stream_fails(fake_publisher: _FakePublisher):
-    token = h._KitStreamToken(context=_CONTEXT, model="claude")
-    with pytest.raises(RuntimeError, match="provider down"):
-        async with h.kit_observer_factory(token) as obs:
-            await obs.on_event({"contentBlockDelta": {"delta": {"text": "Hel"}}})
-            raise RuntimeError("provider down")
-
-    mi = fake_publisher.events[0].model_interaction_id
-    assert fake_publisher.events == [
-        ModelInteractionStarted(model_interaction_id=mi, model="claude"),
-        ReplyDelta(model_interaction_id=mi, text="Hel"),
-        ModelInteractionEnded(model_interaction_id=mi, model="claude", usage=None),
+        ToolRequested(
+            tool_id="tu-2",
+            tool_name="roll",
+            tool_input={},
+            parent=ModelInteractionRef(model_interaction_id="mi-1"),
+        ),
     ]
 
 

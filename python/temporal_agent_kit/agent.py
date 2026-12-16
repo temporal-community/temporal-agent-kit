@@ -88,7 +88,6 @@ from temporal_agent_kit.agent_protocol import (
     ToolApprovalPolicy,
 )
 from temporal_agent_kit.agent_workflow import (
-    AgentToolContext,
     CallbackToolError,
     AutoModeEvaluator,
     Injected,
@@ -128,7 +127,6 @@ from temporal_agent_kit.subagent_toolset import (
 )
 
 __all__ = [
-    "AgentToolContext",
     "AutoApprovalCriteria",
     "AutoApprovalCriteriaSet",
     "AutoApprovalVerdict",

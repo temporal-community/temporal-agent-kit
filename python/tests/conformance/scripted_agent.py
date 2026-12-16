@@ -22,16 +22,22 @@ from temporal_agent_kit.agent_protocol import (
     AutoApprovalCriteriaSet,
     AutoApprovalDecision,
     MidTurn,
-    ToolApprovalPolicy,
-)
-from temporal_agent_kit.agent_protocol.events import (
+    ModelInteraction,
     ModelInteractionEnded,
     ModelInteractionStarted,
     ReplyDelta,
+    ToolApprovalPolicy,
     ToolRequested,
 )
+from temporal_agent_kit.agent_workflow import Injected
 from temporal_agent_kit.state import AgentState
+from temporal_agent_kit.stream_context import (
+    ModelInteractionScope,
+    ModelInteractionScopeOptions,
+    run_with_scope,
+)
 from tests.conformance.script import (
+    ModelCall,
     ModelStep,
     RaiseStep,
     Script,
@@ -47,6 +53,48 @@ from tests.conformance.script import (
 )
 
 SCRIPTED_AGENT = "ScriptedAgent"
+
+
+async def _run_tool(runner: AgentWorkflowRunner, call: ToolCall) -> None:
+    try:
+        await runner.run_tool(
+            call.id,
+            TOOLS[call.name],
+            **call.args,
+            injections={"model_calls": call.model_calls},
+        )
+    except Exception:  # noqa: BLE001 — a failed call is the model's next input
+        pass
+
+
+async def _simulate_model_call(runner: AgentWorkflowRunner, call: ModelCall) -> list[str]:
+    runner.prepare_model_interaction(model_interaction_id=call.id)
+    runner.publish(
+        ModelInteractionStarted(
+            model_interaction_id=call.id,
+            model=call.model,
+            parent=ModelInteractionScope.get().parent,
+        )
+    )
+    for chunk in call.reply:
+        runner.publish(ReplyDelta(model_interaction_id=call.id, text=chunk))
+    for tc in call.tool_calls:
+        runner.publish(
+            ToolRequested(
+                tool_id=tc.id,
+                tool_name=tc.name,
+                tool_input=tc.args,
+                parent=ModelInteraction(model_interaction_id=call.id),
+            )
+        )
+    runner.publish(
+        ModelInteractionEnded(model_interaction_id=call.id, model=call.model, usage=call.usage)
+    )
+
+    for tc in call.tool_calls:
+        await _run_tool(runner, tc)
+        runner.claim_steering(tool_id=tc.id)
+    return list(call.reply)
 
 
 @agent.activity_tool_defn(
@@ -96,6 +144,20 @@ async def gated(action: str) -> str:
     return f"done: {action}"
 
 
+@agent.tool_defn()
+async def call_model(model_calls: Injected[list[ModelCall]]) -> str:
+    """Make model calls of its own and return what they replied."""
+    runner = AgentWorkflowRunner.get()
+    reply: list[str] = []
+    for call in model_calls:
+        reply.extend(
+            await run_with_scope(
+                _simulate_model_call(runner, call), options=ModelInteractionScopeOptions()
+            )
+        )
+    return "".join(reply)
+
+
 @agent.callback_tool_defn()
 async def ask_client(question: str) -> str:
     """Ask the attached client a question."""
@@ -110,6 +172,7 @@ TOOLS: dict[str, Callable[..., Awaitable[Any]]] = {
     "fail": fail,
     "gated": gated,
     "ask_client": ask_client,
+    "call_model": call_model,
 }
 
 CRITERIA = AutoApprovalCriteria(
@@ -144,7 +207,7 @@ class ScriptedAgent:
             config,
             stream=WorkflowStream(),
             approval_policy_default=ToolApprovalPolicy.allow_tools(
-                ["add", "lookup", "echo", "noop", "fail", "ask_client"]
+                ["add", "lookup", "echo", "noop", "fail", "ask_client", "call_model"]
             ),
             auto_approval_criteria_default=CRITERIA,
             auto_mode_evaluator=evaluate_until_cancelled,
@@ -172,42 +235,19 @@ class ScriptedAgent:
         """Play the script; joins an open turn."""
         return await self._play(script)
 
-    async def _run_tool(self, call: ToolCall | StandaloneToolCallStep) -> None:
-        try:
-            await self._runner.run_tool(call.id, TOOLS[call.name], **call.args)
-        except Exception:  # noqa: BLE001 — a failed call is the model's next input
-            pass
-
     async def _play(self, script: Script) -> ScriptReply:
         reply: list[str] = []
         for step in script.steps:
             match step:
                 case ModelStep():
-                    self._runner.publish(
-                        ModelInteractionStarted(model_interaction_id=step.id, model=step.model)
-                    )
-                    for chunk in step.reply:
-                        self._runner.publish(ReplyDelta(model_interaction_id=step.id, text=chunk))
-                    reply.extend(step.reply)
-                    for call in step.tool_calls:
-                        self._runner.publish(
-                            ToolRequested(
-                                model_interaction_id=step.id,
-                                tool_id=call.id,
-                                tool_name=call.name,
-                                tool_input=call.args,
-                            )
-                        )
-                    self._runner.publish(
-                        ModelInteractionEnded(
-                            model_interaction_id=step.id, model=step.model, usage=step.usage
+                    reply.extend(
+                        await run_with_scope(
+                            _simulate_model_call(self._runner, step),
+                            options=ModelInteractionScopeOptions(),
                         )
                     )
-                    for call in step.tool_calls:
-                        await self._run_tool(call)
-                        self._runner.claim_steering(tool_id=call.id)
                 case StandaloneToolCallStep():
-                    await self._run_tool(step)
+                    await _run_tool(self._runner, step)
                 case SteerStep():
                     self._runner.steer(step.text)
                 case StateSetStep():

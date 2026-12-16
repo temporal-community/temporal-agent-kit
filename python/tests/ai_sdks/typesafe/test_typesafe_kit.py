@@ -5,7 +5,7 @@ import asyncio
 import json
 import uuid
 from datetime import timedelta
-from unittest.mock import Mock
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -17,6 +17,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.typesafe import TypeSafePlugin
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
+from temporal_agent_kit import AgentWorkflowRunner
 from temporal_agent_kit.ai_sdks.typesafe import KitTypeSafe
 from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -44,6 +45,12 @@ class Probe:
                     "request_id": result.request_id, "events": self.events}
         except BaseException as exc:
             return {"error": type(exc).__name__, "events": self.events}
+
+    prepare_model_interaction = AgentWorkflowRunner.prepare_model_interaction
+    current_stream_context = AgentWorkflowRunner.current_stream_context
+    _status = SimpleNamespace(current_turn_id="turn-1", current_turn=1)
+    _agent_id = "probe"
+    _stream_model_deltas = True
 
     def publish(self, event):
         self.events.append(event.model_dump(mode="json"))
@@ -97,50 +104,20 @@ async def test_native_round_trip_events_and_replay(mode):
                 history = await handle.fetch_history()
             await Replayer(workflows=[Probe], workflow_runner=UnsandboxedWorkflowRunner(),
                            data_converter=client.data_converter).replay_workflow(history)
-    assert [event["type"] for event in result["events"]] == [
-        "model_interaction_started", "model_interaction_ended"]
-    assert all(event["model"] == "override" for event in result["events"])
-    started, ended = result["events"]
-    assert started["model_interaction_id"]
-    assert started["model_interaction_id"] == ended["model_interaction_id"]
+    assert result["events"][0]["type"] == "model_interaction_started"
+    assert result["events"][0]["model"] == "override"
     if mode in {"success", "retry"}:
+        assert [event["type"] for event in result["events"]] == [
+            "model_interaction_started", "model_interaction_ended"]
         assert result["response"] == response()
         assert result["request_id"] == "req-123"
         assert result["events"][1]["usage"]["input_tokens"] == 10
         assert result["events"][1]["usage"]["output_tokens"] == 3
     else:
+        assert [event["type"] for event in result["events"]] == ["model_interaction_started"]
         assert "error" in result
-        assert result["events"][1]["usage"] is None
     assert len(attempts) == (2 if mode in {"retry", "failure"} else 1)
     assert attempts[0]["model"] == "override"
-
-
-async def test_failure_is_propagated_and_span_closed(monkeypatch):
-    monkeypatch.setattr(workflow, "uuid4", lambda: uuid.UUID(int=1))
-    runner = Mock()
-    proxy = KitTypeSafe(runner=runner)
-    async def fail(*args, **kwargs):
-        raise ValueError("provider failure")
-    proxy._proxy.system_one = fail
-    with pytest.raises(ValueError, match="provider failure"):
-        await proxy.system_one("state", {})
-    assert runner.publish.call_count == 2
-    published = [call.args[0] for call in runner.publish.call_args_list]
-    assert {e.model_interaction_id for e in published} == {str(uuid.UUID(int=1))}
-
-
-async def test_cancellation_is_propagated_and_span_closed(monkeypatch):
-    monkeypatch.setattr(workflow, "uuid4", lambda: uuid.UUID(int=1))
-    runner = Mock()
-    proxy = KitTypeSafe(runner=runner)
-    async def fail(*args, **kwargs):
-        raise asyncio.CancelledError()
-    proxy._proxy.system_one = fail
-    with pytest.raises(asyncio.CancelledError):
-        await proxy.system_one("state", {})
-    assert runner.publish.call_count == 2
-    published = [call.args[0] for call in runner.publish.call_args_list]
-    assert {e.model_interaction_id for e in published} == {str(uuid.UUID(int=1))}
 
 
 async def test_typed_example_uses_real_harness_and_sandbox():

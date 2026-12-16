@@ -1,6 +1,6 @@
 # ABOUTME: Tests the turn events the Gemini plugin's streaming activities publish: the
-# Interactions API's built-in tool lifecycle, and the model interaction bracket around a
-# generateContent stream. The client is a real genai.Client pointed at a local HTTP server
+# Interactions API's built-in tool lifecycle, and the content of a generateContent stream and its
+# usage. The client is a real genai.Client pointed at a local HTTP server
 # (no network), and the activity-side publisher is replaced by a recorder.
 #
 # Run with: uv run --frozen python -m pytest tests/ai_sdks/google_genai_plugin/test_stream_events.py -v
@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -22,6 +21,8 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from temporal_agent_kit.agent_protocol import (
+    AgentEvent,
+    ModelInteraction as ModelInteractionRef,
     ModelInteractionEnded,
     ModelInteractionStarted,
     ReplyDelta,
@@ -30,32 +31,46 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
     ToolStartEvent,
 )
-from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.ai_sdks.google_genai_plugin._gemini_activity import (
-    GeminiApiCaller,
-)
+from temporal_agent_kit.publishers import ModelInteractionPublisher
+from temporal_agent_kit.ai_sdks.google_genai_plugin._gemini_activity import GeminiApiCaller
 from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_activity import (
-    _StreamEventPublisher,
+    _ModelCall as _InteractionCall,
 )
 from temporal_agent_kit.ai_sdks.google_genai_plugin._models import _GeminiApiRequest
 from temporal_agent_kit.ai_sdks.google_genai_plugin._temporal_interactions import (
     _deserialize_event,
 )
-from temporal_agent_kit.stream_context import TurnStreamContext
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
+
+
+_MODEL = ModelInteractionRef(model_interaction_id="mi-1")
+_CONTEXT = TurnStreamContext(
+    turn_id="t", turn_number=1, agent_id="a", scope=ModelInteractionScope(current=_MODEL)
+)
 
 
 class _Recorder:
     def __init__(self) -> None:
         self.events: list[Any] = []
 
-    def publish(self, event: Any) -> None:
-        self.events.append(event)
+    def publish(self, event: AgentEvent) -> None:
+        self.events.append(event.event)
 
 
-def test_built_in_tool_call_publishes_requested_start_and_end():
-    recorder = _Recorder()
-    publisher = _StreamEventPublisher(recorder, "mi-1")  # type: ignore[arg-type]
+@pytest.fixture
+async def publisher(recorder: _Recorder) -> AsyncIterator[ModelInteractionPublisher]:
+    async with ModelInteractionPublisher(_CONTEXT) as pub:
+        recorder.events.clear()
+        yield pub
 
+
+@pytest.fixture
+def interaction_call(publisher: ModelInteractionPublisher) -> _InteractionCall:
+    return _InteractionCall(publisher)
+
+
+def test_file_search_publishes_its_request_start_and_end(interaction_call, recorder):
     for event in [
         StepStart.model_validate(
             {
@@ -74,24 +89,21 @@ def test_built_in_tool_call_publishes_requested_start_and_end():
         ),
         StepStop.model_validate({"event_type": "step.stop", "index": 1}),
     ]:
-        publisher.handle(event)
+        interaction_call.add_event(event)
 
     assert recorder.events == [
         ToolRequested(
-            model_interaction_id="mi-1",
             tool_id="call-1",
             tool_name="file_search",
             tool_input={},
+            parent=_MODEL,
         ),
-        ToolStartEvent(tool_id="call-1", tool_name="file_search", tool_input={}),
-        ToolEndEvent(tool_id="call-1", tool_name="file_search"),
+        ToolStartEvent(tool_id="call-1", tool_name="file_search", tool_input={}, parent=_MODEL),
+        ToolEndEvent(tool_id="call-1", tool_name="file_search", tool_output=None),
     ]
 
 
-def test_code_execution_publishes_its_code_and_result():
-    recorder = _Recorder()
-    publisher = _StreamEventPublisher(recorder, "mi-1")  # type: ignore[arg-type]
-
+def test_code_execution_publishes_its_code_and_result(interaction_call, recorder):
     for event in [
         _deserialize_event(
             {
@@ -127,17 +139,17 @@ def test_code_execution_publishes_its_code_and_result():
         ),
         _deserialize_event({"event_type": "step.stop", "index": 1}),
     ]:
-        publisher.handle(event)
+        interaction_call.add_event(event)
 
     code = {"code": "print(1)\n", "language": "python"}
     assert recorder.events == [
         ToolRequested(
-            model_interaction_id="mi-1",
             tool_id="call-1",
             tool_name="code_execution",
             tool_input=code,
+            parent=_MODEL,
         ),
-        ToolStartEvent(tool_id="call-1", tool_name="code_execution", tool_input=code),
+        ToolStartEvent(tool_id="call-1", tool_name="code_execution", tool_input=code, parent=_MODEL),
         ToolEndEvent(
             tool_id="call-1",
             tool_name="code_execution",
@@ -204,15 +216,17 @@ def server() -> Iterator[ThreadingHTTPServer]:
 def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     recorder = _Recorder()
 
-    @asynccontextmanager
-    async def publisher_from_activity(
-        context: TurnStreamContext, **_: Any
-    ) -> AsyncIterator[_Recorder]:
-        yield recorder
+    class _Client:
+        async def __aenter__(self) -> _Client:
+            return self
 
-    monkeypatch.setattr(
-        AgentWorkflowRunner, "publisher_from_activity", publisher_from_activity
-    )
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        def topic(self, *_: Any, **__: Any) -> _Recorder:
+            return recorder
+
+    monkeypatch.setattr(WorkflowStreamClient, "from_within_activity", staticmethod(lambda **_: _Client()))
     return recorder
 
 
@@ -232,32 +246,29 @@ async def _run_streamed(server: ThreadingHTTPServer, path: str) -> None:
             http_method="post",
             path=path,
             request_dict={"_url": {"model": "models/gemini-x"}},
-            stream_context=TurnStreamContext(turn_id="t", turn_number=1, agent_id="a"),
+            stream_context=_CONTEXT,
         ),
     )
 
 
-async def test_generate_content_stream_is_bracketed_as_a_model_interaction(
+async def test_generate_content_stream_streams_into_the_model_interaction_the_workflow_started(
     server: ThreadingHTTPServer, recorder: _Recorder
 ):
     await _run_streamed(server, "models/gemini-x:streamGenerateContent?alt=sse")
 
-    interaction_id = recorder.events[0].model_interaction_id
     assert recorder.events == [
-        ModelInteractionStarted(model_interaction_id=interaction_id, model="gemini-x"),
-        ReplyDelta(model_interaction_id=interaction_id, text="Hel"),
-        ReplyDelta(model_interaction_id=interaction_id, text="lo"),
+        ModelInteractionStarted(model_interaction_id="mi-1", model="gemini-x"),
+        ReplyDelta(model_interaction_id="mi-1", text="Hel"),
+        ReplyDelta(model_interaction_id="mi-1", text="lo"),
         ModelInteractionEnded(
-            model_interaction_id=interaction_id,
+            model_interaction_id="mi-1",
             model="gemini-x",
-            usage=TokenUsage(
-                input_tokens=5, output_tokens=2, thought_tokens=3, total_tokens=10
-            ),
+            usage=TokenUsage(input_tokens=5, output_tokens=2, thought_tokens=3, total_tokens=10),
         ),
     ]
 
 
-async def test_failed_generate_content_stream_still_ends_the_interaction(
+async def test_a_failed_generate_content_stream_fails_the_activity(
     server: ThreadingHTTPServer, recorder: _Recorder
 ):
     server.fail = True  # type: ignore[attr-defined]
@@ -265,10 +276,4 @@ async def test_failed_generate_content_stream_still_ends_the_interaction(
     with pytest.raises(ApplicationError):
         await _run_streamed(server, "models/gemini-x:streamGenerateContent?alt=sse")
 
-    interaction_id = recorder.events[0].model_interaction_id
-    assert recorder.events == [
-        ModelInteractionStarted(model_interaction_id=interaction_id, model="gemini-x"),
-        ModelInteractionEnded(
-            model_interaction_id=interaction_id, model="gemini-x", usage=None
-        ),
-    ]
+    assert recorder.events == [ModelInteractionStarted(model_interaction_id="mi-1", model="gemini-x")]

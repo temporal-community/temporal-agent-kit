@@ -211,6 +211,7 @@ py_library(
         ":_temporal_mcp_client",
         ":_temporal_sandbox",
         "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:publishers",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",

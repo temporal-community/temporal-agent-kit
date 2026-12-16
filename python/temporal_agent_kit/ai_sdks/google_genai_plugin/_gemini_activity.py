@@ -15,7 +15,6 @@ activity attempt makes one request and Temporal's retry policy owns retries.
 from __future__ import annotations
 
 import json
-import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Callable, TypeVar, cast
@@ -28,16 +27,8 @@ from google.genai.types import HttpResponse as SdkHttpResponse
 
 from temporalio import activity
 
-from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
-    TokenUsage,
-    ToolEndEvent,
-    ToolRequested,
-    ToolStartEvent,
-)
-from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, TurnEventPublisher
+from temporal_agent_kit.agent_protocol import TokenUsage
+from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.ai_sdks.google_genai_plugin._errors import translate_gemini_errors
 from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_activity import (
     make_gemini_interactions_create_streamed,
@@ -54,52 +45,46 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._models import (
 
 
 class _ModelCall:
-    def __init__(
-        self, req: _GeminiApiRequest, publisher: TurnEventPublisher | None
-    ) -> None:
-        url = cast(dict[str, str], req.request_dict["_url"])
-        self.model = url["model"].rpartition("/")[2]
-        self.id = str(uuid.uuid4())
-        self.usage: TokenUsage | None = None
-        self.publisher = publisher
-        self._tool_id: str | None = None
+    def __init__(self, pub: ModelInteractionPublisher | None) -> None:
+        self.pub = pub
+        self.chunks: list[_GeminiApiResponse] = []
 
     @classmethod
     @asynccontextmanager
-    async def open(cls, req: _GeminiApiRequest) -> AsyncIterator[_ModelCall]:
+    async def stream(cls, req: _GeminiApiRequest) -> AsyncIterator[_ModelCall]:
         if req.stream_context is None:
-            yield cls(req, None)
+            yield cls(None)
             return
 
-        async with AgentWorkflowRunner.publisher_from_activity(
-            req.stream_context
-        ) as publisher:
-            model_call = cls(req, publisher)
-            publisher.publish(
-                ModelInteractionStarted(
-                    model_interaction_id=model_call.id, model=model_call.model
-                )
-            )
+        url = cast(dict[str, str], req.request_dict["_url"])
+        async with ModelInteractionPublisher(
+            req.stream_context, model=url["model"].rpartition("/")[2]
+        ) as pub:
+            yield cls(pub)
 
-            try:
-                yield model_call
-            finally:
-                publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=model_call.id,
-                        model=model_call.model,
-                        usage=model_call.usage,
-                    )
-                )
+    def add_chunk(self, chunk: SdkHttpResponse) -> None:
+        body = chunk.body or ""
+        self.chunks.append(_GeminiApiResponse(headers=chunk.headers or {}, body=body))
 
-    def add_chunk(self, body: str) -> None:
-        if self.publisher is None:
+        if self.pub is None:
             return
 
         response = types.GenerateContentResponse._from_response(
             response=json.loads(body), kwargs={}
         )
-        self._update_usage(response.usage_metadata)
+
+        metadata = response.usage_metadata
+        if metadata is not None:
+            self.pub.set_usage(
+                TokenUsage(
+                    input_tokens=metadata.prompt_token_count,
+                    output_tokens=metadata.candidates_token_count,
+                    thought_tokens=metadata.thoughts_token_count,
+                    cached_tokens=metadata.cached_content_token_count,
+                    tool_use_tokens=metadata.tool_use_prompt_token_count,
+                    total_tokens=metadata.total_token_count,
+                )
+            )
 
         text = ""
         for candidate in response.candidates or []:
@@ -123,55 +108,26 @@ class _ModelCall:
                     call = part.tool_call
                     self._tool_call(call.id, (call.tool_type or "unknown").lower(), call.args or {})
                 elif part.tool_response is not None:
-                    tool_response = part.tool_response
-                    self._tool_end(
-                        tool_response.id,
-                        (tool_response.tool_type or "unknown").lower(),
-                        tool_response.response,
-                    )
+                    reply = part.tool_response
+                    self._tool_end(reply.id, (reply.tool_type or "unknown").lower(), reply.response)
 
         if not text:
             return
 
-        self.publisher.publish(ReplyDelta(model_interaction_id=self.id, text=text))
+        self.pub.reply_delta(text)
 
     def _tool_call(self, tool_id: str | None, tool_name: str, tool_input: dict[str, Any]) -> None:
-        assert self.publisher is not None
-        self._tool_id = tool_id or str(uuid.uuid4())
-        self.publisher.publish(
-            ToolRequested(
-                model_interaction_id=self.id,
-                tool_id=self._tool_id,
-                tool_name=tool_name,
-                tool_input=tool_input,
-            )
-        )
-        self.publisher.publish(
-            ToolStartEvent(tool_id=self._tool_id, tool_name=tool_name, tool_input=tool_input)
-        )
+        assert self.pub is not None
+        assert tool_id
+
+        self.pub.request_tool(tool_id, tool_name, tool_input)
+        self.pub.start_tool(tool_id, tool_name, tool_input)
 
     def _tool_end(self, tool_id: str | None, tool_name: str, tool_output: Any) -> None:
-        assert self.publisher is not None
-        self.publisher.publish(
-            ToolEndEvent(
-                tool_id=tool_id or self._tool_id or str(uuid.uuid4()),
-                tool_name=tool_name,
-                tool_output=tool_output,
-            )
-        )
+        assert self.pub is not None
+        assert tool_id
 
-    def _update_usage(self, usage: types.GenerateContentResponseUsageMetadata | None) -> None:
-        if usage is None:
-            return
-
-        self.usage = TokenUsage(
-            input_tokens=usage.prompt_token_count,
-            output_tokens=usage.candidates_token_count,
-            thought_tokens=usage.thoughts_token_count,
-            cached_tokens=usage.cached_content_token_count,
-            tool_use_tokens=usage.tool_use_prompt_token_count,
-            total_tokens=usage.total_token_count,
-        )
+        self.pub.end_tool(tool_id, tool_name, tool_output)
 
 
 def _resolve_http_options(
@@ -260,18 +216,13 @@ class GeminiApiCaller:
         ) -> _GeminiApiStreamedResponse:
             """Execute a streamed Gemini SDK API call, collecting all chunks.
 
-            When ``req.stream_context`` is set, the call is published as one
-            model interaction on the parent workflow's :class:`WorkflowStream`:
-            ``model_interaction_started`` before the request, a ``reply_delta``
-            for each chunk's text as soon as it arrives, and
-            ``model_interaction_ended`` once the stream finishes or fails,
-            carrying the model and the usage from the last chunk that reported
-            ``usageMetadata``. Function-call chunks (no text parts) publish no
-            delta.
+            When ``req.stream_context`` is set, the call streams into the model
+            interaction the workflow started for it, on the parent workflow's
+            :class:`WorkflowStream`: a ``reply_delta`` for each chunk's text as
+            soon as it arrives, and the events of the built-in tools the model
+            runs. Function-call chunks (no text parts) publish no delta.
             """
-            chunks: list[_GeminiApiResponse] = []
-
-            async with _ModelCall.open(req) as model_call:
+            async with _ModelCall.stream(req) as model_call:
                 # The SDK raises a mid-stream error chunk while iterating, so
                 # the translation covers the whole stream, not just opening it.
                 with translate_gemini_errors():
@@ -285,13 +236,9 @@ class GeminiApiCaller:
                     )
 
                     async for chunk in stream:
-                        body = chunk.body or ""
-                        chunks.append(
-                            _GeminiApiResponse(headers=chunk.headers or {}, body=body)
-                        )
-                        model_call.add_chunk(body)
+                        model_call.add_chunk(chunk)
 
-            return _GeminiApiStreamedResponse(chunks=chunks)
+                return _GeminiApiStreamedResponse(chunks=model_call.chunks)
 
         @activity.defn
         async def gemini_files_upload(

@@ -126,22 +126,21 @@ class TemporalAsyncInteractions(AsyncInteractionsResource):
             )
         kwargs["stream"] = True
 
-        # The runner (if any) is wired into the TemporalApiClient at
-        # construction time; the streaming activity reads
-        # ``current_stream_context`` from it to publish per-text-chunk
-        # ``reply_delta`` events on the workflow's stream.
-        stream_context = (
-            self._api_client._runner.current_stream_context
-            if self._api_client._runner is not None
-            else None
-        )
         act_config: ActivityConfig = {**self._activity_config}
         if "summary" not in act_config:
             act_config["summary"] = "interactions.create"
+
+        stream_context = (
+            self._api_client._runner.prepare_model_interaction()
+            if self._api_client._runner
+            else None
+        )
+
         result: _InteractionResult = await temporal_workflow.execute_activity(
             _INTERACTIONS_ACTIVITY_NAME,
             args=[kwargs, stream_context],
             result_type=_InteractionResult,
             **act_config,
         )
+
         return _TemporalAsyncInteractionStream(result.events)

@@ -141,10 +141,35 @@ key returns 404 (`unknown_agent`, `unknown_eval_suite`), a retired one 409 (`age
 
 `GET /api/experiments` lists the experiments on the registered suites' task queues a page at a
 time, newest first, whoever started them, each with its `summary` (agent and suite workflow
-types and the number of tasks, variants and repetitions) from its memo.
+types and the number of tasks, variants and repetitions) from its memo, and its `stop`, with its
+`reason` and `requested_at`, when it was stopped.
 `GET /api/experiments/{workflow_id}` returns one with its `input`, and its
-`AgentExperimentResult` once it completes, including each trial's token usage and cost, or its
-error's type and message when it fails.
+`AgentExperimentResult` once it completes, including each trial's outcome, token usage and cost,
+or its error's type and message when it fails.
+
+`GET /api/experiments/{workflow_id}/events` streams the experiment's progress as server-sent
+events, the `ExperimentEvent`s it publishes (see
+[Watch an experiment's progress](../guides/evals.md#watch-an-experiments-progress)). Each event
+is named by its type, such as `trial_ended`, and its data is the event's fields with its
+`timestamp` and a `resume_offset`. Pass the last `resume_offset` back as `from_offset` to pick up
+after it. A running experiment's stream follows it until `experiment_ended`; a closed one's
+replays what it published and ends.
+
+```bash
+curl -N http://localhost:8000/api/experiments/agent-experiment-1234/events
+```
+
+`POST /api/experiments/{workflow_id}/stop` stops a running experiment with its `stop_experiment`
+Update: no further trial starts, the trials in flight are cancelled, and it returns a result that
+lists every trial. The body is optional, `{"reason": "..."}`. It answers with the
+`StopExperimentAck`: `already_stopping`, and the trials `in_flight` and `not_started`. A closed
+experiment returns 409 (`experiment_not_running`). Both routes return 404 for a workflow that is
+not an experiment on a registered suite's queue.
+
+```bash
+curl --fail-with-body -X POST http://localhost:8000/api/experiments/agent-experiment-1234/stop \
+  -H 'Content-Type: application/json' -d '{"reason":"every trial is failing"}'
+```
 
 ## Registry and deployment
 

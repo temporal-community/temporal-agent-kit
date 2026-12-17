@@ -156,6 +156,20 @@ async def test_docker_timeout_names_operation_and_deadline(monkeypatch):
     process.wait.assert_awaited_once()
 
 
+def test_bundled_task_can_be_loaded_into_an_experiment():
+    task_ids = ["cargo-flight-dispatch"]
+    tasks = run.load_tasks(run.DATASET_DIR, task_ids)
+    images = run.load_task_images(run.DATASET_DIR / "prebuilt-images.json", task_ids)
+    request = run.build_experiment(tasks, list(run.MODELS))
+
+    assert [task.id for task in request.dataset.tasks] == task_ids
+    assert list(images) == task_ids
+    assert all(
+        "@sha256:" in image.environment and "@sha256:" in image.verifier
+        for image in images.values()
+    )
+
+
 def test_experiment_reserves_time_for_verification():
     task = ExperimentTask(
         id="cargo-flight-dispatch",

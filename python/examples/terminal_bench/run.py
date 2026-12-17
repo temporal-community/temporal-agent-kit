@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import shutil
-import subprocess
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -38,55 +37,25 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+DATASET_DIR = Path(__file__).parent
 REVISION = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
-TASKS = (
-    "batched-eval-parity",
-    "cargo-flight-dispatch",
-    "coq-block-bound",
-    "distributed-dedup",
-    "mp-checkpoint-consolidation",
-    "ontology-kg-querying",
-    "production-planning",
-    "telecom-entity-resolution",
-    "vf2-speedup-networkx",
-    "wal-recovery-ordering",
-)
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 TASK_QUEUE = "terminal-bench"
 # Reserve a minute for the child workflows to start and close.
 TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
 IMAGE_MANIFEST_SHA256 = (
-    "49a2b9ce70dbbb957f3eaf74c737ccb8c6d68b3167d4ccfb5c58762a9726b289"
+    "8da4fd754635d2971e77f5966ef965459e8ad7af7308aa3db4841342b7da78af"
 )
 
 
 def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
-    git = ["git", "-C", str(dataset)]
-    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    if revision != REVISION:
-        raise ValueError(f"Checkout must be at Terminal-Bench v4.1.0 ({REVISION}).")
-
-    paths = [dataset / "tasks" / task_id for task_id in task_ids]
-    changes = subprocess.check_output(
-        [
-            *git,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored",
-            "--",
-            *(str(path.relative_to(dataset)) for path in paths),
-        ],
-        text=True,
-    )
-    if changes or any(
-        not (path / filename).is_file()
-        for path in paths
-        for filename in ("task.toml", "instruction.md")
-    ):
-        raise ValueError(
-            "The selected tasks must be present and match the pinned checkout."
-        )
+    for task_id in task_ids:
+        task_dir = dataset / "tasks" / task_id
+        for filename in ("instruction.md", "task.toml"):
+            if not (task_dir / filename).is_file():
+                raise FileNotFoundError(
+                    f"Terminal-Bench task file is missing: {task_dir / filename}"
+                )
 
     return [
         ExperimentTask(
@@ -105,9 +74,7 @@ def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
 def load_task_images(manifest: Path, tasks: list[str]) -> dict[str, TaskImages]:
     data = manifest.read_bytes()
     if sha256(data).hexdigest() != IMAGE_MANIFEST_SHA256:
-        raise ValueError(
-            "Use prebuilt-images.json from the Terminal-Bench v4.1.0 release."
-        )
+        raise ValueError("Use the bundled Terminal-Bench v4.1.0 image manifest.")
     entries = {entry["task"]: entry["images"] for entry in json.loads(data)["tasks"]}
     images = {}
     for task in tasks:

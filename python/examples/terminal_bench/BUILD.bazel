@@ -1,8 +1,14 @@
 load("@aspect_rules_py//py:defs.bzl", "py_library")
 
+# gazelle:exclude tasks
+
 py_library(
     name = "run",
     srcs = ["run.py"],
+    data = ["prebuilt-images.json"] + glob([
+        "tasks/*/instruction.md",
+        "tasks/*/task.toml",
+    ]),
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [

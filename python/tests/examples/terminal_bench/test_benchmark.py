@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 from datetime import timedelta
@@ -77,8 +78,14 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
     executions = {}
     start_workspace = docker.start_workspace
 
-    async def record_workspace(workspace):
-        await start_workspace(workspace)
+    async def record_workspace(workspace, claude_binary):
+        await start_workspace(workspace, claude_binary)
+        _, output, _ = await docker.docker("inspect", workspace.name)
+        [container] = json.loads(output)
+        assert container["Config"]["Image"] == workspace.images.environment
+        [mount] = container["Mounts"]
+        assert mount["Destination"] == "/usr/local/bin/agent-kit-claude"
+        assert mount["RW"] is False
         info = activity.info()
         executions[workspace.name] = (info.workflow_id, info.workflow_run_id)
 

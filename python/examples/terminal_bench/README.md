@@ -6,10 +6,9 @@ experiment task. The [runner](run.py) adds the task to a dataset and supplies
 `to_coding_message` as the experiment's `task_adapter`. The adapter sends the
 instructions and the workspace ID to the [coding agent's](workflow.py) `solve`
 handler. The [Claude SDK connector](docker.py) starts Claude Code and its built-in
-tools inside the trial container. The container image layers the Claude CLI onto
-the task's published environment image, preserving the working directory and
-dependencies from the task's Dockerfile. Claude Code calls the Anthropic API from
-the container.
+tools inside the published task container. The runner downloads a pinned Linux
+Claude Code executable once per experiment and bind-mounts it read-only into
+each trial container. Claude Code calls the Anthropic API from the container.
 Agent Kit records model interactions and tool calls on the turn. After the
 agent workflow closes, the [eval suite](evaluators.py) copies the task's
 declared artifacts to the same absolute paths in a fresh, offline verifier container.

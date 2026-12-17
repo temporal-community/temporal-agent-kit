@@ -9,6 +9,7 @@ import shutil
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from examples.terminal_bench.docker import (
     VERIFIER_ACTIVITY_TIMEOUT,
@@ -16,6 +17,7 @@ from examples.terminal_bench.docker import (
     LocalBenchmark,
     TaskImages,
     current_benchmark,
+    download_claude_code,
     remove_workspace,
 )
 from examples.terminal_bench.evaluators import TerminalBenchEvals
@@ -124,43 +126,46 @@ async def run_experiment(
     logs: Path,
     images: dict[str, TaskImages],
 ) -> AgentExperimentResult:
-    benchmark = LocalBenchmark(dataset, logs, images)
-    token = current_benchmark.set(benchmark)
-    try:
-        async with (
-            await WorkflowEnvironment.start_local(
-                dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
-                or shutil.which("temporal"),
-                plugins=[
-                    AgentKitPlugin(
-                        evaluators=TerminalBenchEvals.evaluators,
-                    )
-                ],
-            ) as env,
-            Worker(
-                env.client,
-                task_queue=TASK_QUEUE,
-                workflows=[AgentExperiment, CodingAgent, TerminalBenchEvals],
-                plugins=[
-                    ClaudeAgentSDKPlugin(
-                        connector=DockerClaudeConnector(),
-                        connection_hooks=AgentKitConnectionHooks,
-                    )
-                ],
-                activities=[benchmark.prepare_coding_workspace],
-            ),
-        ):
-            return await env.client.execute_workflow(
-                AgentExperiment.run,
-                request,
-                id="terminal-bench",
-                task_queue=TASK_QUEUE,
+    with TemporaryDirectory(prefix="terminal-bench-claude-") as directory:
+        claude_binary = Path(directory) / "claude"
+        await asyncio.to_thread(download_claude_code, claude_binary)
+        benchmark = LocalBenchmark(dataset, logs, images, claude_binary)
+        token = current_benchmark.set(benchmark)
+        try:
+            async with (
+                await WorkflowEnvironment.start_local(
+                    dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
+                    or shutil.which("temporal"),
+                    plugins=[
+                        AgentKitPlugin(
+                            evaluators=TerminalBenchEvals.evaluators,
+                        )
+                    ],
+                ) as env,
+                Worker(
+                    env.client,
+                    task_queue=TASK_QUEUE,
+                    workflows=[AgentExperiment, CodingAgent, TerminalBenchEvals],
+                    plugins=[
+                        ClaudeAgentSDKPlugin(
+                            connector=DockerClaudeConnector(),
+                            connection_hooks=AgentKitConnectionHooks,
+                        )
+                    ],
+                    activities=[benchmark.prepare_coding_workspace],
+                ),
+            ):
+                return await env.client.execute_workflow(
+                    AgentExperiment.run,
+                    request,
+                    id="terminal-bench",
+                    task_queue=TASK_QUEUE,
+                )
+        finally:
+            current_benchmark.reset(token)
+            await asyncio.gather(
+                *(
+                    remove_workspace(workspace)
+                    for workspace in benchmark.workspaces.values()
+                )
             )
-    finally:
-        current_benchmark.reset(token)
-        await asyncio.gather(
-            *(
-                remove_workspace(workspace)
-                for workspace in benchmark.workspaces.values()
-            )
-        )

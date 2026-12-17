@@ -31,17 +31,15 @@ from temporal_agent_kit.evals import (
     EXPERIMENT_MEMO,
     EXPERIMENT_STOP_MEMO,
     STOP_EXPERIMENT_UPDATE,
-    AgentExperimentInput,
     AgentExperimentResult,
-    AgentVariant,
     ExperimentEnded,
     ExperimentEvent,
     ExperimentStop,
     ExperimentSummary,
-    ExperimentTask,
     StopExperimentAck,
     StopExperimentRequest,
 )
+from temporal_agent_kit.evals.wire import AgentExperimentInput, AgentVariant, ExperimentTask
 from temporal_agent_kit.web.evals import (
     UNREADABLE_RESULT,
     EvalRunFailure,
@@ -110,8 +108,8 @@ class ExperimentStart(BaseModel):
     @field_validator("tasks")
     @classmethod
     def _uses_registered_suite(cls, tasks: list[ExperimentTask]) -> list[ExperimentTask]:
-        if any(task.eval_suite is not None for task in tasks):
-            raise ValueError("set task eval suites when starting AgentExperiment directly")
+        if any(task.eval_suite is not None or task.eval_params is not None for task in tasks):
+            raise ValueError("use ExperimentBuilder to set task eval suites or params")
         return tasks
 
 

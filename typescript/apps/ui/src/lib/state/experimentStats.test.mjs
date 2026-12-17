@@ -34,7 +34,7 @@ const check = (outcome, value = null, threshold = null) => ({
       : outcome === "skipped"
         ? { status: "skipped", value: null, reasoning: "No reply", error_kind: null }
         : { status: "completed", value, reasoning: null, error_kind: null },
-  threshold,
+  criterion: threshold ?? { operator: "custom", name: "test", description: null },
   error: null
 });
 
@@ -52,7 +52,7 @@ function trial(task, variant, repetition, spec, usage = null) {
   const checks = Object.fromEntries(Object.entries(spec).map(([name, o]) => [name, typeof o === "string" ? check(o) : o]));
   const outcomes = Object.values(checks).map((c) => c.outcome);
   const verdict = outcomes.includes("fail") ? "fail" : outcomes.includes("error") ? "incomplete" : "pass";
-  const result = { schema_version: 1, source: turn, checks, observations: {}, verdict };
+  const result = { schema_version: 2, source: turn, checks, observations: {}, params: {}, verdict };
   return { trial: ref, outcome: { status: "scored", agent, eval: evaluation, result, usage, usage_error: usage ? null : "The eval suite reported no usage" } };
 }
 
@@ -215,6 +215,15 @@ describe("check health", () => {
     assert.equal(health.limit, 100);
     // Within ±10 of 100: only 95.
     assert.equal(health.nearShare, 1 / 3);
+  });
+  it("omits threshold diagnostics when tasks use different limits", () => {
+    const result = experiment([
+      trial("short", "v", 1, { words: check("pass", 40, { value: 40, operator: "lte" }) }),
+      trial("long", "v", 1, { words: check("pass", 70, { value: 100, operator: "lte" }) })
+    ]);
+    const [health] = checkHealth(result, matrixOf(result, null), ["words"]);
+    assert.equal(health.limit, null);
+    assert.equal(health.nearShare, null);
   });
 });
 

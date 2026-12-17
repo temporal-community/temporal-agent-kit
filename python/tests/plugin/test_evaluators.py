@@ -43,6 +43,10 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit.ai_sdks.openai_agents import OpenAIAgentsPlugin
     from temporal_agent_kit.evals import (
+        EvalSuite,
+        Custom,
+        EvalSuiteInput,
+        NoParams,
         EVAL_SOURCE_MEMO,
         EVAL_VERDICT_MEMO,
         AgentEvents,
@@ -82,19 +86,19 @@ with workflow.unsafe.imports_passed_through():
     )
 
 
-def test_equals_compares_json_structure():
-    matches = Equals({"text": "ok", "flags": [True, False]})
-
-    assert matches({"flags": [True, False], "text": "ok"})
-    assert not matches({"text": "ok", "flags": [1, False]})
-    assert not matches({"text": "ok", "flags": [False, True]})
-
-
-def test_equals_rejects_top_level_null():
-    with pytest.raises(ValueError, match="Equals requires a non-null top-level expected value"):
-        Equals(None)
-
-    assert Equals({"answer": None})({"answer": None})
+@pytest.mark.parametrize(
+    ("expected", "actual", "matches"),
+    [
+        pytest.param({"a": 1, "b": 2}, {"b": 2, "a": 1.0}, True, id="object-order-and-numbers"),
+        pytest.param([True, False], [1, False], False, id="booleans-and-numbers"),
+        pytest.param([True, False], [False, True], False, id="list-order"),
+        pytest.param({"answer": None}, {"answer": None}, True, id="nested-null"),
+        pytest.param(None, "null", False, id="null-and-string"),
+        pytest.param(None, None, True, id="top-level-null"),
+    ],
+)
+def test_equals_compares_json_structure(expected, actual, matches):
+    assert Equals(expected)(actual) is matches
 
 
 class _WrappingCodec(PayloadCodec):
@@ -175,7 +179,7 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
         async def evaluate(suite, words):
             return await env.client.execute_workflow(
                 suite.run,
-                AgentTurn(workflow_id="source", run_id="run", turn_number=words),
+                EvalSuiteInput(source=AgentTurn(workflow_id="source", run_id="run", turn_number=words)),
                 id=f"{suite.__name__}-{words}",
                 task_queue="evals",
             )
@@ -215,8 +219,8 @@ async def test_suite_applies_its_own_rules_to_typed_activity_results():
     strict_count = strict.checks["reply_word_count"]
     loose_count = loose.checks["reply_word_count"]
     assert strict_count.result.value == loose_count.result.value == 52
-    assert strict_count.threshold == AtMost(40)
-    assert loose_count.threshold == AtMost(200)
+    assert strict_count.criterion == AtMost(40)
+    assert loose_count.criterion == AtMost(200)
     assert strict_count.outcome is CheckOutcome.FAIL
     assert loose_count.outcome is CheckOutcome.PASS
     assert strict.verdict == "fail"
@@ -257,6 +261,7 @@ def test_a_suites_schema_names_its_checks_and_observations_in_declaration_order(
         "source": "tests.plugin.eval_suite_fixture:BrokenRuleEvals",
         "checks": ["reply_facts"],
         "observations": ["reply_word_count"],
+        "params": NoParams.model_json_schema(),
     }
     assert eval_suite_schema(BrevityAndErrorEvals)["checks"] == [
         "reported_activity_error",
@@ -273,16 +278,16 @@ def test_suite_rejects_invalid_evaluator_declarations():
     with pytest.raises(TypeError, match=r"Undecorated\.observations\[0\].*@agent.evaluator_defn"):
 
         @agent.eval_suite_defn
-        class Undecorated:
+        class Undecorated(EvalSuite):
             observations = (undecorated,)
 
     with pytest.raises(ValueError, match="DuplicateChecks.*count_failed_tools.*twice in checks"):
 
         @agent.eval_suite_defn
-        class DuplicateChecks:
+        class DuplicateChecks(EvalSuite):
             checks = (
-                Check(count_failed_tools, passes=AtMost(0)),
-                Check(count_failed_tools, passes=AtMost(1)),
+                Check(count_failed_tools, criterion=AtMost(0)),
+                Check(count_failed_tools, criterion=AtMost(1)),
             )
 
     with pytest.raises(
@@ -291,7 +296,7 @@ def test_suite_rejects_invalid_evaluator_declarations():
     ):
 
         @agent.eval_suite_defn
-        class DuplicateObservations:
+        class DuplicateObservations(EvalSuite):
             observations = (count_failed_tools, count_failed_tools)
 
     with pytest.raises(
@@ -299,29 +304,29 @@ def test_suite_rejects_invalid_evaluator_declarations():
     ):
 
         @agent.eval_suite_defn
-        class Overlap:
-            checks = (Check(count_failed_tools, passes=AtMost(0)),)
+        class Overlap(EvalSuite):
+            checks = (Check(count_failed_tools, criterion=AtMost(0)),)
             observations = (count_failed_tools,)
 
     async def async_rule(value: int) -> bool:
         return value == 0
 
-    with pytest.raises(TypeError, match="AsyncRule.*count_failed_tools.*synchronous"):
+    with pytest.raises(TypeError, match="count_failed_tools.*synchronous"):
 
         @agent.eval_suite_defn
-        class AsyncRule:
-            checks = (Check(count_failed_tools, passes=async_rule),)
+        class AsyncRule(EvalSuite):
+            checks = (Check(count_failed_tools, criterion=Custom(async_rule)),)
 
     with pytest.raises(TypeError, match="Empty requires at least one check or observation"):
 
         @agent.eval_suite_defn
-        class Empty:
+        class Empty(EvalSuite):
             pass
 
     with pytest.raises(TypeError, match="AuthoredRun defines run"):
 
         @agent.eval_suite_defn
-        class AuthoredRun:
+        class AuthoredRun(EvalSuite):
             observations = (count_failed_tools,)
 
             async def run(self, source: AgentTurn) -> None: ...
@@ -560,11 +565,11 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
             monkeypatch.setattr(WorkflowHandle, "start_update", fail_child_poll)
             result = await client.execute_workflow(
                 ScriptedAgentEvals.run,
-                AgentTurn(
+                EvalSuiteInput(source=AgentTurn(
                     workflow_id=handle.id,
                     run_id=handle.result_run_id,
                     turn_number=accepted.turn_number,
-                ),
+                )),
                 id="eval-missing-child",
                 task_queue="evals",
                 execution_timeout=timedelta(seconds=15),
@@ -659,11 +664,11 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
                 workflow_id=handle.id, run_id=handle.result_run_id, turn_number=failed.turn_number
             )
             failed_eval = await client.start_workflow(
-                ScriptedAgentEvals.run, first_turn, id="eval-first", task_queue="evals"
+                ScriptedAgentEvals.run, EvalSuiteInput(source=first_turn), id="eval-first", task_queue="evals"
             )
             clean_eval = await client.start_workflow(
                 ScriptedAgentEvals.run,
-                first_turn.model_copy(update={"turn_number": clean.turn_number}),
+                EvalSuiteInput(source=first_turn.model_copy(update={"turn_number": clean.turn_number})),
                 id="eval-second",
                 task_queue="evals",
             )
@@ -675,7 +680,7 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
         ).replay_workflow(history)
 
     assert isinstance(failed_result, EvalSuiteResult)
-    assert failed_result.schema_version == 1
+    assert failed_result.schema_version == 2
     assert failed_result.source == first_turn
     assert clean_result.source.turn_number == clean.turn_number
     assert failed_result.verdict == "fail"
@@ -718,7 +723,7 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     long_reply = failed_result.checks["reply_word_count"]
     assert long_reply.outcome is CheckOutcome.FAIL
     assert long_reply.result.value == len(source_text.split())
-    assert long_reply.threshold == AtMost(40)
+    assert long_reply.criterion == AtMost(40)
     assert clean_result.checks["reply_word_count"].outcome is CheckOutcome.SKIPPED
     assert failed_result.observations["total_input_tokens"].value == 19
     assert clean_result.observations["total_input_tokens"].value == 19

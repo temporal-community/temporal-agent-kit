@@ -266,6 +266,7 @@ py_library(
         ":registry",
         ":sessions",
         "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:wire",
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],

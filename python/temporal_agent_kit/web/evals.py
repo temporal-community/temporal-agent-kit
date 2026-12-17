@@ -26,6 +26,7 @@ from temporal_agent_kit.evals import (
     EVAL_SOURCE_MEMO,
     EVAL_VERDICT_MEMO,
     AgentTurn,
+    EvalSuiteInput,
     EvalSuiteResult,
 )
 from temporal_agent_kit.web.registry import AgentRegistry, EvalSuiteDescriptor
@@ -143,7 +144,7 @@ async def start_eval_run(
     source = AgentTurn(workflow_id=session_id, run_id=session.run_id, turn_number=turn_number)
     handle = await temporal.start_workflow(
         suite.workflow_type,
-        source,
+        EvalSuiteInput(source=source),
         id=f"eval-{uuid.uuid4()}",
         task_queue=suite.task_queue,
     )

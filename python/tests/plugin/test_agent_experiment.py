@@ -8,7 +8,7 @@ from datetime import timedelta
 from itertools import product
 
 import pytest
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, StrictInt, ValidationError
 from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
@@ -27,13 +27,17 @@ with workflow.unsafe.imports_passed_through():
         ToolApprovalPolicy,
     )
     from temporal_agent_kit.evals import (
+        EvalSuite,
+        Custom,
+        EvalSuiteInput,
+        EvalSuiteParams,
+        ExperimentBuilder,
         EVAL_SOURCE_MEMO,
         EXPERIMENT_EVENTS_TOPIC,
         EXPERIMENT_MEMO,
         EXPERIMENT_STOP_MEMO,
         STOP_EXPERIMENT_UPDATE,
         AgentExperiment,
-        AgentExperimentInput,
         AgentExperimentResult,
         AgentTurn,
         AgentVariant,
@@ -46,7 +50,6 @@ with workflow.unsafe.imports_passed_through():
         ExperimentEvent,
         ExperimentStop,
         ExperimentSummary,
-        ExperimentTask,
         StopExperimentAck,
         StopExperimentRequest,
         TrialAgentFailed,
@@ -57,6 +60,7 @@ with workflow.unsafe.imports_passed_through():
         TrialUsage,
     )
     from temporal_agent_kit import plugin as plugin_module
+    from temporal_agent_kit.evals.wire import AgentExperimentInput, ExperimentTask
     from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -127,8 +131,8 @@ async def reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
 
 
 @agent.eval_suite_defn
-class ExperimentTestEvals:
-    checks = (Check(count_replies, passes=lambda count: count > 0),)
+class ExperimentTestEvals(EvalSuite):
+    checks = (Check(count_replies, criterion=Custom(lambda count: count > 0)),)
     observations = (reply_text,)
 
 
@@ -136,11 +140,13 @@ class ExperimentTestEvals:
 async def slow_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
     """Hold the suite for a minute, long enough to stop the experiment while it scores."""
     await workflow.sleep(60)
-    return EvaluatorResult(status="completed", value=evaluation.turn_events.source_events.reply_text)
+    return EvaluatorResult(
+        status="completed", value=evaluation.turn_events.source_events.reply_text
+    )
 
 
 @agent.eval_suite_defn
-class SlowExperimentEvals:
+class SlowExperimentEvals(EvalSuite):
     observations = (slow_reply_text,)
 
 
@@ -150,12 +156,35 @@ async def reply_json(evaluation: EvaluatorInput) -> EvaluatorResult[JsonValue]:
     return EvaluatorResult(status="completed", value={"text": text})
 
 
+class ReplyLimit(EvalSuiteParams):
+    max_replies: StrictInt = 0
+    suffix: str = "!"
+
+
+class ReplyParams(ReplyLimit):
+    expected_json: JsonValue = {"text": "default!"}
+
+
+def has_suffix(text: str, params: ReplyParams) -> bool:
+    return text.endswith(params.suffix)
+
+
 @agent.eval_suite_defn
-class ExpectationEvals:
+class ParameterizedEvals(EvalSuite[ReplyParams]):
     checks = (
-        Check(count_replies, passes=AtMost(0)),
-        Check(reply_json, passes=Equals({"text": "default!"})),
+        Check(count_replies, criterion=AtMost(ReplyParams.max_replies)),
+        Check(reply_json, criterion=Equals(ReplyParams.expected_json)),
+        Check(reply_text, criterion=Custom(has_suffix, description="Checks the reply suffix")),
     )
+
+
+class RequiredParams(EvalSuiteParams):
+    expected_json: JsonValue
+
+
+@agent.eval_suite_defn
+class RequiredEvals(EvalSuite[RequiredParams]):
+    checks = (Check(reply_json, criterion=Equals(RequiredParams.expected_json)),)
 
 
 def _input(**overrides) -> AgentExperimentInput:
@@ -164,9 +193,7 @@ def _input(**overrides) -> AgentExperimentInput:
             "agent": "ExperimentTestAgent",
             "agent_task_queue": "experiment-agents",
             "default_eval_suite": "ExperimentTestEvals",
-            "tasks": [
-                {"id": "alpha", "handler": "reply", "payload": {"text": "alpha"}}
-            ],
+            "tasks": [{"id": "alpha", "handler": "reply", "payload": {"text": "alpha"}}],
             "variants": [{"id": "default"}],
             **overrides,
         }
@@ -181,27 +208,33 @@ async def experiment_env():
                 evaluators=[
                     *ExperimentTestEvals.evaluators,
                     *SlowExperimentEvals.evaluators,
-                    *ExpectationEvals.evaluators,
+                    *ParameterizedEvals.evaluators,
                 ]
             )
         ]
     ) as env:
         client = env.client
         async with (
-            Worker(
-                client, task_queue="experiment-agents", workflows=[ExperimentTestAgent]
-            ),
+            Worker(client, task_queue="experiment-agents", workflows=[ExperimentTestAgent]),
             Worker(
                 client,
                 task_queue="experiments",
-                workflows=[AgentExperiment, ExperimentTestEvals, SlowExperimentEvals, ExpectationEvals],
+                workflows=[
+                    AgentExperiment,
+                    ExperimentTestEvals,
+                    SlowExperimentEvals,
+                    ParameterizedEvals,
+                ],
             ),
         ):
             yield client
 
 
 def _types(events: list[ExperimentEvent]) -> list[tuple[str, int | None]]:
-    return [(event.event.type, getattr(getattr(event.event, "trial", None), "index", None)) for event in events]
+    return [
+        (event.event.type, getattr(getattr(event.event, "trial", None), "index", None))
+        for event in events
+    ]
 
 
 async def _read_events(
@@ -228,93 +261,94 @@ def _waiting_tasks(count: int) -> list[ExperimentTask]:
     ]
 
 
-async def test_experiment_applies_task_expectations_in_the_suite(experiment_env):
-    request = _input(
-        default_eval_suite="ExpectationEvals",
-        tasks=[
-            ExperimentTask(
-                id="alpha",
-                handler="reply",
-                payload={"text": "alpha"},
-                expectations={
-                    "count_replies": AtMost(1),
-                    "reply_json": Equals({"text": "alpha!"}),
-                },
-            ),
-            {
-                "id": "beta",
-                "handler": "reply",
-                "payload": {"text": "beta"},
-                "expectations": {
-                    "reply_json": {"operator": "eq", "value": {"text": "beta!"}}
-                },
-            },
-        ],
+async def test_experiment_applies_typed_task_params_and_records_resolved_criteria(experiment_env):
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=ParameterizedEvals,
+        )
+        .variant(AgentVariant(id="default"))
+        .task(
+            "alpha",
+            handler="reply",
+            payload={"text": "alpha"},
+            eval_params=ReplyParams(max_replies=1, expected_json={"text": "alpha!"}),
+        )
+        .task(
+            "beta",
+            handler="reply",
+            payload={"text": "beta"},
+            eval_params=ReplyParams(expected_json={"text": "beta!"}),
+        )
+        .build()
     )
 
     result = await experiment_env.execute_workflow(
-        AgentExperiment.run, request, id="task-expectations", task_queue="experiments"
+        AgentExperiment.run, request, id="task-params", task_queue="experiments"
     )
 
     alpha, beta = result.trials
     assert isinstance(alpha.outcome, TrialScored)
     assert isinstance(beta.outcome, TrialScored)
-    assert alpha.outcome.result.verdict == "pass"
-    assert alpha.outcome.result.checks["count_replies"].result.value == 1
-    assert alpha.outcome.result.checks["count_replies"].threshold == AtMost(1)
-    assert alpha.outcome.result.checks["reply_json"].result.value == {"text": "alpha!"}
-    assert alpha.outcome.result.checks["reply_json"].expected_value == {"text": "alpha!"}
-
-    assert beta.outcome.result.verdict == "fail"
-    assert beta.outcome.result.checks["count_replies"].threshold == AtMost(0)
-    assert beta.outcome.result.checks["count_replies"].outcome is CheckOutcome.FAIL
-    assert beta.outcome.result.checks["reply_json"].outcome is CheckOutcome.PASS
-    assert beta.outcome.result.checks["reply_json"].result.value == {"text": "beta!"}
-    assert beta.outcome.result.checks["reply_json"].expected_value == {"text": "beta!"}
+    first = alpha.outcome.result
+    assert first.verdict == "pass"
+    assert first.params == {"max_replies": 1, "suffix": "!", "expected_json": {"text": "alpha!"}}
+    assert first.checks["count_replies"].criterion == AtMost(1)
+    assert first.checks["reply_json"].criterion == Equals({"text": "alpha!"})
+    assert first.checks["reply_json"].result.value == {"text": "alpha!"}
+    assert first.checks["reply_text"].criterion.description == "Checks the reply suffix"
+    second = beta.outcome.result
+    assert second.verdict == "fail"
+    assert second.checks["count_replies"].criterion == AtMost(0)
+    assert second.checks["reply_json"].outcome is CheckOutcome.PASS
 
     standalone = await experiment_env.execute_workflow(
-        ExpectationEvals.run,
-        alpha.outcome.result.source,
-        id="standalone-expectations",
+        ParameterizedEvals.run,
+        EvalSuiteInput(source=first.source),
+        id="standalone-defaults",
         task_queue="experiments",
     )
-    assert standalone.verdict == "fail"
-    assert standalone.checks["count_replies"].threshold == AtMost(0)
-    reply_json_check = standalone.checks["reply_json"]
-    assert reply_json_check.outcome is CheckOutcome.FAIL
-    assert reply_json_check.result.value == {"text": "alpha!"}
-    assert reply_json_check.expected_value == {"text": "default!"}
+    assert standalone.params == {
+        "max_replies": 0,
+        "suffix": "!",
+        "expected_json": {"text": "default!"},
+    }
+    assert standalone.checks["reply_json"].outcome is CheckOutcome.FAIL
 
 
 @pytest.mark.parametrize(
-    "default_eval_suite",
-    ["ExperimentTestEvals", None],
+    ("default_suite", "first_task_suite"),
+    [
+        (ExperimentTestEvals, {}),
+        (None, {"eval_suite": ExperimentTestEvals}),
+    ],
     ids=["default-with-override", "per-task-only"],
 )
-async def test_experiment_runs_the_suite_selected_by_each_task(experiment_env, default_eval_suite):
-    request = _input(
-        default_eval_suite=default_eval_suite,
-        tasks=[
-            ExperimentTask(
-                id="alpha",
-                handler="reply",
-                payload={"text": "alpha"},
-                eval_suite=None if default_eval_suite else "ExperimentTestEvals",
-            ),
-            ExperimentTask(
-                id="beta",
-                handler="reply",
-                payload={"text": "beta"},
-                eval_suite="ExpectationEvals",
-                expectations={"reply_json": Equals({"text": "beta!"})},
-            ),
-        ],
+async def test_experiment_runs_the_suite_selected_by_each_task(
+    experiment_env, default_suite, first_task_suite
+):
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=default_suite,
+        )
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={"text": "alpha"}, **first_task_suite)
+        .task(
+            "beta",
+            handler="reply",
+            payload={"text": "beta"},
+            eval_suite=ParameterizedEvals,
+            eval_params=ReplyParams(expected_json={"text": "beta!"}),
+        )
+        .build()
     )
 
     handle = await experiment_env.start_workflow(
         AgentExperiment.run, request, id="task-suites", task_queue="experiments"
     )
-
     alpha, beta = (await handle.result()).trials
     summary = await (await handle.describe()).memo_value(
         EXPERIMENT_MEMO, type_hint=ExperimentSummary
@@ -322,39 +356,31 @@ async def test_experiment_runs_the_suite_selected_by_each_task(experiment_env, d
     assert summary.eval_suite is None
     assert isinstance(alpha.outcome, TrialScored)
     assert isinstance(beta.outcome, TrialScored)
-    assert alpha.outcome.result.verdict == "pass"
     assert set(alpha.outcome.result.checks) == {"count_replies"}
     assert alpha.outcome.result.observations["reply_text"].value == "alpha!"
-
-    assert beta.outcome.result.verdict == "fail"
-    assert beta.outcome.result.checks["count_replies"].threshold == AtMost(0)
-    reply_json_check = beta.outcome.result.checks["reply_json"]
-    assert reply_json_check.outcome is CheckOutcome.PASS
-    assert reply_json_check.expected_value == {"text": "beta!"}
+    assert beta.outcome.result.checks["reply_json"].criterion == Equals({"text": "beta!"})
 
 
-async def test_experiment_rejects_an_expectation_for_an_observation(experiment_env):
+async def test_suite_rejects_invalid_wire_params_and_records_source(experiment_env):
     request = _input(
+        default_eval_suite="ParameterizedEvals",
         tasks=[
             ExperimentTask(
                 id="alpha",
                 handler="reply",
                 payload={"text": "alpha"},
-                expectations={"reply_text": Equals("alpha!")},
+                eval_params={"max_replise": 2},
             )
-        ]
+        ],
     )
-
     result = await experiment_env.execute_workflow(
-        AgentExperiment.run, request, id="unknown-expectation", task_queue="experiments"
+        AgentExperiment.run, request, id="bad-eval-params", task_queue="experiments"
     )
 
     [trial] = result.trials
     assert isinstance(trial.outcome, TrialEvalFailed)
-    assert trial.outcome.error == (
-        "UnknownCheckExpectation: Task expectations reference unknown suite checks: reply_text."
-    )
-
+    assert trial.outcome.error.startswith("InvalidEvalParams:")
+    assert "max_replise" in trial.outcome.error
     assert trial.outcome.eval is not None
     handle = experiment_env.get_workflow_handle(
         trial.outcome.eval.workflow_id, run_id=trial.outcome.eval.run_id
@@ -364,6 +390,10 @@ async def test_experiment_rejects_an_expectation_for_an_observation(experiment_e
         workflow_id=trial.outcome.agent.workflow_id,
         run_id=trial.outcome.agent.run_id,
         turn_number=1,
+    )
+    assert not any(
+        event.HasField("activity_task_scheduled_event_attributes")
+        for event in (await handle.fetch_history()).events
     )
 
 
@@ -405,10 +435,21 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
         attrs.workflow_id
         for event in history.events
         if event.HasField("start_child_workflow_execution_initiated_event_attributes")
-        and (attrs := event.start_child_workflow_execution_initiated_event_attributes).workflow_type.name
+        and (
+            attrs := event.start_child_workflow_execution_initiated_event_attributes
+        ).workflow_type.name
         == "ExperimentTestAgent"
     ]
-    assert [int(workflow_id.split("/")[-2]) for workflow_id in agent_starts] == [1, 3, 5, 7, 2, 4, 6, 8]
+    assert [int(workflow_id.split("/")[-2]) for workflow_id in agent_starts] == [
+        1,
+        3,
+        5,
+        7,
+        2,
+        4,
+        6,
+        8,
+    ]
     child_completed = {
         event.child_workflow_execution_completed_event_attributes.workflow_execution.workflow_id: event.event_id
         for event in history.events
@@ -440,9 +481,7 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
             suffix = "?" if row.trial.variant_id == "variant" else "!"
             assert reply_check.result.value == 1
             assert reply_check.outcome is CheckOutcome.PASS
-            assert (
-                outcome.result.observations["reply_text"].value == row.trial.task_id + suffix
-            )
+            assert outcome.result.observations["reply_text"].value == row.trial.task_id + suffix
             assert outcome.result.verdict == "pass"
         assert (
             child_completed[outcome.agent.workflow_id]
@@ -531,7 +570,9 @@ async def test_trial_agents_stream_model_deltas_only_when_the_experiment_asks(
         json.loads(attrs.input.payloads[0].data)
         for event in history.events
         if event.HasField("start_child_workflow_execution_initiated_event_attributes")
-        and (attrs := event.start_child_workflow_execution_initiated_event_attributes).workflow_type.name
+        and (
+            attrs := event.start_child_workflow_execution_initiated_event_attributes
+        ).workflow_type.name
         == "ExperimentTestAgent"
     ]
     assert agent_config["stream_model_deltas"] is expected
@@ -542,9 +583,7 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     request = _input(
         tasks=[
             ExperimentTask(id="bad-handler", handler="missing", payload={}),
-            ExperimentTask(
-                id="stalled", handler="reply", payload={"text": "test", "wait": True}
-            ),
+            ExperimentTask(id="stalled", handler="reply", payload={"text": "test", "wait": True}),
         ],
         trial_timeout_seconds=2,
     )
@@ -558,9 +597,7 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     )
     assert isinstance(rejected, TrialAgentFailed)
     assert rejected.error.startswith("UnknownFunction: Unknown function 'missing'.")
-    agent = client.get_workflow_handle(
-        rejected.agent.workflow_id, run_id=rejected.agent.run_id
-    )
+    agent = client.get_workflow_handle(rejected.agent.workflow_id, run_id=rejected.agent.run_id)
     assert (await agent.describe()).status == WorkflowExecutionStatus.FAILED
     assert isinstance(stalled, TrialAgentFailed)
     assert stalled.agent is not None
@@ -589,9 +626,7 @@ async def test_a_suite_past_the_trial_timeout_fails_the_eval_but_not_the_agent(e
 async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     client = experiment_env
     request = _input(
-        tasks=[
-            ExperimentTask(id="check-init", handler="reply", payload={"text": "hello"})
-        ],
+        tasks=[ExperimentTask(id="check-init", handler="reply", payload={"text": "hello"})],
         variants=[
             AgentVariant(id="default"),
             AgentVariant(id="invalid", start_data={}),
@@ -621,26 +656,38 @@ def test_input_rejects_zero_repetitions_or_concurrency(field_name):
         _input(**{field_name: 0})
 
 
-def test_experiment_input_accepts_the_legacy_suite_field():
-    payload = _input().model_dump(mode="json")
-    payload["eval_suite"] = payload.pop("default_eval_suite")
+@pytest.mark.parametrize(
+    ("params", "error", "message"),
+    [
+        pytest.param(None, ValueError, "expected_json", id="required-field"),
+        pytest.param(ReplyParams(), TypeError, "requires RequiredParams", id="wrong-model"),
+    ],
+)
+def test_builder_rejects_invalid_suite_params_before_start(params, error, message):
+    builder = ExperimentBuilder(
+        agent="ExperimentTestAgent",
+        agent_task_queue="experiment-agents",
+        default_eval_suite=RequiredEvals,
+    )
+    builder.variant(AgentVariant(id="default"))
+    builder.task("alpha", handler="reply", payload={}, eval_params=params)
+    with pytest.raises(error, match=message):
+        builder.build()
 
-    request = AgentExperimentInput.model_validate_json(json.dumps(payload))
 
-    assert request.default_eval_suite == "ExperimentTestEvals"
-    assert "eval_suite" not in request.model_dump(mode="json")
-
-
-def test_task_rejects_boolean_threshold_from_json():
-    with pytest.raises(ValidationError, match="Input should be a valid integer"):
-        ExperimentTask.model_validate(
-            {
-                "id": "alpha",
-                "handler": "reply",
-                "payload": {"text": "alpha"},
-                "expectations": {"count_replies": {"operator": "lte", "value": True}},
-            }
+def test_builder_summary_names_effective_shared_suite():
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=ExperimentTestEvals,
         )
+        .variant(AgentVariant(id="default"))
+        .task("inherited", handler="reply", payload={})
+        .task("explicit", handler="reply", payload={}, eval_suite=ExperimentTestEvals)
+        .build()
+    )
+    assert ExperimentSummary.of(request).eval_suite == "ExperimentTestEvals"
 
 
 @pytest.mark.parametrize(
@@ -686,9 +733,7 @@ def test_task_rejects_boolean_threshold_from_json():
         "tasks-missing-suite",
     ],
 )
-async def test_invalid_wire_input_fails_experiment(
-    experiment_env, invalid_fields, message
-):
+async def test_invalid_wire_input_fails_experiment(experiment_env, invalid_fields, message):
     client = experiment_env
     handle = await client.start_workflow(
         "AgentExperiment",
@@ -761,7 +806,8 @@ async def test_stop_cancels_running_agents_and_lists_trials_that_never_ran(exper
     await _read_events(client, "stop-agents", until=2, of_type="trial_agent_started")
 
     ack = await handle.execute_update(
-        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="every trial is stuck"),
+        STOP_EXPERIMENT_UPDATE,
+        StopExperimentRequest(reason="every trial is stuck"),
         result_type=StopExperimentAck,
     )
     assert ack == StopExperimentAck(already_stopping=False, in_flight=2, not_started=1)
@@ -773,15 +819,15 @@ async def test_stop_cancels_running_agents_and_lists_trials_that_never_ran(exper
     for stopped in (first, second):
         assert isinstance(stopped, TrialStopped)
         assert stopped.eval is None
-        agent = client.get_workflow_handle(
-            stopped.agent.workflow_id, run_id=stopped.agent.run_id
-        )
+        agent = client.get_workflow_handle(stopped.agent.workflow_id, run_id=stopped.agent.run_id)
         async with asyncio.timeout(20):
             while (await agent.describe()).status == WorkflowExecutionStatus.RUNNING:
                 await asyncio.sleep(0.1)
         assert (await agent.describe()).status == WorkflowExecutionStatus.CANCELED
     assert third == TrialNotRun()
-    stop = await (await handle.describe()).memo_value(EXPERIMENT_STOP_MEMO, type_hint=ExperimentStop)
+    stop = await (await handle.describe()).memo_value(
+        EXPERIMENT_STOP_MEMO, type_hint=ExperimentStop
+    )
     assert stop == result.stop
 
     events = await _read_events(client, "stop-agents")
@@ -842,7 +888,9 @@ async def test_a_second_stop_keeps_the_first_reason(experiment_env):
         STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="first"), result_type=StopExperimentAck
     )
     second = await handle.execute_update(
-        STOP_EXPERIMENT_UPDATE, StopExperimentRequest(reason="second"), result_type=StopExperimentAck
+        STOP_EXPERIMENT_UPDATE,
+        StopExperimentRequest(reason="second"),
+        result_type=StopExperimentAck,
     )
     async with asyncio.timeout(20):
         result = await handle.result()

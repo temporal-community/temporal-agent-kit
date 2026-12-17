@@ -30,7 +30,6 @@ from temporal_agent_kit.evals import (
     EXPERIMENT_MEMO,
     EXPERIMENT_STOP_MEMO,
     STOP_EXPERIMENT_UPDATE,
-    AgentExperimentInput,
     AgentExperimentResult,
     ExperimentEnded,
     ExperimentEvent,
@@ -41,6 +40,7 @@ from temporal_agent_kit.evals import (
     StopExperimentAck,
     StopExperimentRequest,
 )
+from temporal_agent_kit.evals.wire import AgentExperimentInput
 from temporal_agent_kit.web import create_agent_kit_app
 from temporal_agent_kit.web.experiments import AGENT_EXPERIMENT_WORKFLOW
 from temporal_agent_kit.web.memory_registry_store import (
@@ -351,13 +351,10 @@ async def test_retired_agents_and_suites_start_no_experiments(
         {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
         {"repetitions": 0},
         {"unexpected": True},
-        {
-            "tasks": [
-                {"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "OtherWorkflow"}
-            ],
-        },
+        {"tasks": [{"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "OtherSuite"}]},
+        {"tasks": [{"id": "alpha", "handler": "reply", "payload": {}, "eval_params": {"limit": 3}}]},
     ],
-    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "task-suite-override"],
+    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "task-suite", "task-params"],
 )
 async def test_an_invalid_matrix_is_a_422(env, task_queue, fields) -> None:
     async with _http(env, task_queue) as http:

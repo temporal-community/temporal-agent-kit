@@ -59,7 +59,8 @@
   function reading(sc: Score): string | undefined {
     const v = sc.result.value;
     if (sc.result.status !== "completed" || v === null) return undefined;
-    if (typeof v === "number") return sc.check?.threshold ? `${num(v)} (max ${num(sc.check.threshold.value)})` : num(v);
+    const criterion = sc.check?.criterion;
+    if (typeof v === "number") return criterion?.operator === "lte" ? `${num(v)} (max ${num(criterion.value)})` : num(v);
     if (typeof v === "string") return v;
     return JSON.stringify(v);
   }

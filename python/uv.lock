@@ -3521,6 +3521,8 @@ dependencies = [
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "pyyaml" },
     { name = "temporalio" },
+    { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
+    { name = "typing-extensions", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
 
 [package.optional-dependencies]
@@ -3647,6 +3649,7 @@ requires-dist = [
     { name = "temporalio-mcp", marker = "extra == 'strands-agents'", specifier = ">=0.2.0,<0.3" },
     { name = "temporalio-nexus-mcp", marker = "extra == 'nexus-mcp'", specifier = ">=0.1.0,<0.2" },
     { name = "temporalio-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.0.1,<0.1" },
+    { name = "typing-extensions", specifier = ">=4.12" },
 ]
 provides-extras = ["claude-agent-sdk", "genai", "s3", "openai-agents", "pydantic-ai", "strands-agents", "ui", "experiments", "code-mode", "nexus-mcp", "typesafe"]
 

@@ -28,6 +28,7 @@ classifiers = [
 dependencies = [
     "temporalio>=1.35.0",  # temporalio.contrib.workflow_streams (experimental), readable after the run closes
     "pydantic>=2.12",
+    "typing-extensions>=4.12",
     "pyyaml>=6.0",  # reading and writing OKF bundles (code_mode.okf)
 ]
 

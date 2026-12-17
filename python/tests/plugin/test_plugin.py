@@ -23,7 +23,7 @@ from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
-from temporal_agent_kit.evals import AgentExperiment, EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals import AgentExperiment, EvaluatorInput, EvaluatorResult, EvalSuite
 from temporal_agent_kit.evals.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY
 from temporal_agent_kit.plugin import AgentKitPlugin
@@ -211,7 +211,7 @@ async def _reply_count(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
 
 
 @agent.eval_suite_defn(name="PluginTestEvals")
-class _PluginTestEvals:
+class _PluginTestEvals(EvalSuite):
     observations = (_reply_count,)
 
 

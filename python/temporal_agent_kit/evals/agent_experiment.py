@@ -8,9 +8,9 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import product
-from typing import Any, Self, cast
+from typing import Any, cast
 
-from pydantic import AliasChoices, BaseModel, Field, JsonValue, ValidationError, model_validator
+from pydantic import BaseModel, ValidationError
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowTopicHandle
@@ -39,24 +39,21 @@ from temporal_agent_kit.evals.agent_experiment_events import (
     WorkflowExecution,
 )
 from temporal_agent_kit.evals.eval_workflow import (
+    EvalSuiteInput,
     EvalSuiteResult,
     _error_message,
-    _EvalSuiteInput,
-    _Expectation,
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
+from temporal_agent_kit.evals.wire import AgentExperimentInput, ExperimentTask, AgentVariant
 
 __all__ = [
     "EXPERIMENT_MEMO",
     "EXPERIMENT_STOP_MEMO",
     "STOP_EXPERIMENT_UPDATE",
     "AgentExperiment",
-    "AgentExperimentInput",
     "AgentExperimentResult",
-    "AgentVariant",
     "ExperimentSummary",
-    "ExperimentTask",
     "StopExperimentAck",
     "StopExperimentRequest",
 ]
@@ -77,58 +74,6 @@ _CLOSE_GRACE_SECONDS = 5
 _USAGE_RETRY = RetryPolicy(maximum_attempts=3)
 
 
-class AgentVariant(BaseModel):
-    """An agent's complete initialization data for one variant."""
-
-    id: str = Field(min_length=1)
-    start_data: dict[str, JsonValue] | None = None
-
-
-class ExperimentTask(BaseModel):
-    """One input to a named agent handler."""
-
-    id: str = Field(min_length=1)
-    handler: str = Field(min_length=1)
-    payload: dict[str, JsonValue]
-    eval_suite: str | None = Field(default=None, min_length=1)
-    expectations: dict[str, _Expectation] = Field(default_factory=dict)
-
-
-class AgentExperimentInput(BaseModel):
-    """Run every task, variant, and repetition using one agent and a suite per trial."""
-
-    agent: str = Field(min_length=1)
-    agent_task_queue: str = Field(min_length=1)
-    default_eval_suite: str | None = Field(
-        default=None,
-        min_length=1,
-        validation_alias=AliasChoices("default_eval_suite", "eval_suite"),
-    )
-    tasks: list[ExperimentTask] = Field(min_length=1)
-    variants: list[AgentVariant] = Field(min_length=1)
-    repetitions: int = Field(default=1, ge=1)
-    max_concurrency: int = Field(default=4, ge=1)
-    trial_timeout_seconds: int = Field(default=300, ge=1)
-    stream_model_deltas: bool = Field(
-        default=False,
-        description="Whether trial agents stream model text deltas. Off by default: nobody "
-        "watches a trial live, and the built-in evaluator helpers read the reply from "
-        "message_handler_end. Turn it on for an evaluator that reads ReplyDelta events.",
-    )
-
-    @model_validator(mode="after")
-    def validate_matrix(self) -> Self:
-        if len({task.id for task in self.tasks}) != len(self.tasks):
-            raise ValueError("experiment task IDs must be unique")
-        if len({variant.id for variant in self.variants}) != len(self.variants):
-            raise ValueError("experiment variant IDs must be unique")
-        if self.default_eval_suite is None:
-            missing = [task.id for task in self.tasks if task.eval_suite is None]
-            if missing:
-                raise ValueError(f"tasks missing an eval suite: {', '.join(missing)}")
-        return self
-
-
 class ExperimentSummary(BaseModel):
     """An experiment's agent, shared eval suite if set, and matrix dimensions."""
 
@@ -140,13 +85,10 @@ class ExperimentSummary(BaseModel):
 
     @classmethod
     def of(cls, request: AgentExperimentInput) -> ExperimentSummary:
+        suites = {task.eval_suite or request.default_eval_suite for task in request.tasks}
         return cls(
             agent=request.agent,
-            eval_suite=(
-                request.default_eval_suite
-                if all(task.eval_suite is None for task in request.tasks)
-                else None
-            ),
+            eval_suite=next(iter(suites)) if len(suites) == 1 else None,
             tasks=len(request.tasks),
             variants=len(request.variants),
             repetitions=request.repetitions,
@@ -351,14 +293,9 @@ class AgentExperiment:
                 completed_agent = agent
                 self._publish(TrialAgentEnded(trial=trial.ref, error=None))
                 source = AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1)
-                eval_input = (
-                    source
-                    if not trial.task.expectations
-                    else _EvalSuiteInput(source=source, expectations=trial.task.expectations)
-                )
                 suite = await workflow.start_child_workflow(
                     cast(str, trial.task.eval_suite or request.default_eval_suite),
-                    eval_input,
+                    EvalSuiteInput(source=source, params=trial.task.eval_params),
                     id=f"{trial_id}/eval",
                     result_type=EvalSuiteResult,
                     id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

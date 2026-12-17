@@ -425,7 +425,7 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
     let errors = 0;
     let skips = 0;
     let ran = 0;
-    let limit: number | null = null;
+    const limits = new Set<number>();
     const values: number[] = [];
     const rates = matrix.variants.map(() => ({ pass: 0, done: 0 }));
     for (const trial of result.trials) {
@@ -445,11 +445,14 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
         rate.done++;
         if (outcome.outcome === "pass") rate.pass++;
       }
-      if (outcome.threshold) limit = outcome.threshold.value;
-      if (typeof outcome.result.value === "number") values.push(outcome.result.value);
+      if (outcome.criterion.operator === "lte" && typeof outcome.result.value === "number") {
+        limits.add(outcome.criterion.value);
+        values.push(outcome.result.value);
+      }
     }
     const done = rates.reduce((s, r) => s + r.done, 0);
     const perVariant = rates.filter((r) => r.done > 0).map((r) => r.pass / r.done);
+    const limit = limits.size === 1 ? [...limits][0] : null;
     const band = limit === null ? null : nearBandOf(limit);
     return {
       check,
@@ -468,7 +471,8 @@ export function checkHealth(result: AgentExperimentResult, matrix: Matrix, check
 /** One agent variant's numeric values for a check with a limit, for its distribution. */
 export function checkValues(result: AgentExperimentResult, variant: string, check: string): number[] {
   return result.trials.flatMap((t) => {
-    const value = t.trial.variant_id === variant ? scoredOf(t)?.result.checks[check]?.result.value : undefined;
+    const outcome = t.trial.variant_id === variant ? scoredOf(t)?.result.checks[check] : undefined;
+    const value = outcome?.criterion.operator === "lte" ? outcome.result.value : undefined;
     return typeof value === "number" ? [value] : [];
   });
 }

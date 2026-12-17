@@ -17,7 +17,7 @@ with workflow.unsafe.imports_passed_through():
     from pydantic import BaseModel
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import MessageHandlerEnd, ToolErrorEvent
-    from temporal_agent_kit.evals import AtMost, Check, EvaluatorInput, EvaluatorResult
+    from temporal_agent_kit.evals import AtMost, Check, EvaluatorInput, EvaluatorResult, EvalSuite, Custom
 
 
 class ReplyFacts(BaseModel):
@@ -108,42 +108,42 @@ def _broken_rule(facts: ReplyFacts) -> bool:
 
 
 @agent.eval_suite_defn
-class BrevityAndErrorEvals:
+class BrevityAndErrorEvals(EvalSuite):
     checks = (
-        Check(reported_activity_error, passes=AtMost(0)),
-        Check(reply_word_count, passes=AtMost(40)),
+        Check(reported_activity_error, criterion=AtMost(0)),
+        Check(reply_word_count, criterion=AtMost(40)),
     )
     observations = (collect_reply_facts,)
 
 
 @agent.eval_suite_defn
-class LongReplyEvals:
+class LongReplyEvals(EvalSuite):
     checks = (
-        Check(reply_word_count, passes=AtMost(200)),
-        Check(collect_reply_facts, passes=lambda facts: facts.characters > 0),
+        Check(reply_word_count, criterion=AtMost(200)),
+        Check(collect_reply_facts, criterion=Custom(lambda facts: facts.characters > 0)),
     )
 
 
 @agent.eval_suite_defn
-class BrokenRuleEvals:
-    checks = (Check(collect_reply_facts, passes=_broken_rule),)
+class BrokenRuleEvals(EvalSuite):
+    checks = (Check(collect_reply_facts, criterion=Custom(_broken_rule)),)
     observations = (reply_word_count,)
 
 
 @agent.eval_suite_defn
-class ObservationOnlyEvals:
+class ObservationOnlyEvals(EvalSuite):
     observations = (reply_word_count,)
 
 
 @agent.eval_suite_defn(name="ScriptedAgentEvals")
-class ScriptedAgentEvals:
+class ScriptedAgentEvals(EvalSuite):
     checks = (
-        Check(inline_reply_length, passes=lambda length: length > 0),
+        Check(inline_reply_length, criterion=Custom(lambda length: length > 0)),
         Check(
             full_context_understanding,
-            passes=lambda value: value is ContextJudgment.PASS,
+            criterion=Custom(lambda value: value is ContextJudgment.PASS),
         ),
-        Check(reply_word_count, passes=AtMost(40)),
+        Check(reply_word_count, criterion=AtMost(40)),
     )
     observations = (
         clear_reply_text,

@@ -178,17 +178,17 @@ export interface EvaluatorResult {
   error_kind: "reported" | "execution" | null;
 }
 
-/** A check's limit, when its rule is one the SDK can describe (`AtMost`). */
-export interface CheckThreshold {
-  value: number;
-  operator: "lte";
-}
+/** The resolved criterion applied to a check. */
+export type CheckCriterion =
+  | { operator: "lte"; value: number }
+  | { operator: "eq"; value: JsonValue }
+  | { operator: "custom"; name: string; description: string | null };
 
 /** A check's outcome: the suite's rule applied to its evaluator's result. */
 export interface CheckResult {
   outcome: "pass" | "fail" | "skipped" | "error";
   result: EvaluatorResult;
-  threshold: CheckThreshold | null;
+  criterion: CheckCriterion;
   /** Why the rule itself failed, when it raised. */
   error: string | null;
 }
@@ -205,6 +205,7 @@ export interface EvalSuiteResult {
   schema_version: number;
   source: AgentTurn;
   checks: Record<string, CheckResult>;
+  params: JsonRecord;
   observations: Record<string, EvaluatorResult>;
   verdict: "pass" | "fail" | "incomplete" | "unscored";
   /** The agent's model usage on the evaluated turn, subagents included, from the events the
@@ -272,6 +273,7 @@ export interface ExperimentTask {
   handler: string;
   payload: JsonRecord;
   eval_suite?: string | null;
+  eval_params?: JsonRecord | null;
 }
 
 /** An agent's complete init data for one variant; none starts it as a session starts. */
@@ -446,7 +448,7 @@ export interface ExperimentDetail {
 export interface StartExperimentRequest {
   agent: string;
   eval_suite: string;
-  tasks: Omit<ExperimentTask, "eval_suite">[];
+  tasks: Omit<ExperimentTask, "eval_suite" | "eval_params">[];
   variants: AgentVariant[];
   repetitions: number;
   max_concurrency: number;

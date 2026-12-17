@@ -26,7 +26,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import AgentEvent, MessageHandlerEnd, TurnEnded, TurnStarted
-from temporal_agent_kit.evals import AgentTurn, AtMost, Check, EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals import AgentTurn, AtMost, Check, EvaluatorInput, EvaluatorResult, EvalSuite, EvalSuiteInput
 from temporal_agent_kit.evals.eval_workflow import eval_suite_schema
 from temporal_agent_kit.evals.trajectory_activities import (
     CAPTURE_TRAJECTORY_ACTIVITY,
@@ -80,8 +80,8 @@ class OlderRouteEvals:
 
 
 @agent.eval_suite_defn(name="RouteEvals")
-class RouteEvals:
-    checks = (Check(reply_length, passes=AtMost(10)),)
+class RouteEvals(EvalSuite):
+    checks = (Check(reply_length, criterion=AtMost(10)),)
     observations = (turn_count,)
 
 
@@ -376,7 +376,7 @@ async def test_a_started_run_reports_its_source_and_its_result(env, task_queue) 
         result = detail["result"]
         assert result["verdict"] == "pass"
         assert result["checks"]["reply_length"]["outcome"] == "pass"
-        assert result["checks"]["reply_length"]["threshold"] == {"value": 10, "operator": "lte"}
+        assert result["checks"]["reply_length"]["criterion"] == {"value": 10, "operator": "lte"}
         assert result["observations"]["turn_count"]["value"] == 1
 
         [listed] = await _listed(http, 1)
@@ -392,7 +392,7 @@ async def test_a_run_the_server_did_not_start_is_listed_with_its_source(env, tas
     session_id, session_run = await _source(env)
     source = AgentTurn(workflow_id=session_id, run_id=session_run, turn_number=2)
     handle = await env.client.start_workflow(
-        RouteEvals.run, source, id=f"agent-experiment/{uuid.uuid4()}/0/eval", task_queue=task_queue
+        RouteEvals.run, EvalSuiteInput(source=source), id=f"agent-experiment/{uuid.uuid4()}/0/eval", task_queue=task_queue
     )
     async with _http(env, task_queue) as http:
         [listed] = await _listed(http, 1)
@@ -409,7 +409,7 @@ async def test_runs_under_one_reused_workflow_id_are_listed_and_read_apart(env, 
     for turn in (1, 2):
         handle = await env.client.start_workflow(
             RouteEvals.run,
-            AgentTurn(workflow_id=session_id, run_id=session_run, turn_number=turn),
+            EvalSuiteInput(source=AgentTurn(workflow_id=session_id, run_id=session_run, turn_number=turn)),
             id=reused,
             task_queue=task_queue,
         )

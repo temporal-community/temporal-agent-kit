@@ -11,10 +11,18 @@ from temporalio import workflow
 with workflow.unsafe.imports_passed_through():
     from examples.openai_hello.workflow import DEFAULT_MODEL
     from openai import AsyncOpenAI
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, StrictInt
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import ToolErrorEvent, ToolStartEvent
-    from temporal_agent_kit.evals import AtMost, Check, EvaluatorInput, EvaluatorResult
+    from temporal_agent_kit.evals import (
+        AtMost,
+        Check,
+        EvaluatorInput,
+        EvaluatorResult,
+        EvalSuite,
+        EvalSuiteParams,
+        Custom,
+    )
 
 _CONTEXT_INSTRUCTIONS = """
 Evaluate whether the assistant used relevant earlier context to handle the selected turn.
@@ -182,13 +190,17 @@ async def request_type(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
     )
 
 
+class OpenAIHelloEvalParams(EvalSuiteParams):
+    max_words: StrictInt = 40
+
+
 @agent.eval_suite_defn
-class OpenAIHelloEvals:
+class OpenAIHelloEvals(EvalSuite[OpenAIHelloEvalParams]):
     checks = (
         Check(
             full_context_understanding,
-            passes=lambda value: value is ContextJudgment.PASS,
+            criterion=Custom(lambda value: value is ContextJudgment.PASS),
         ),
-        Check(reply_word_count, passes=AtMost(40)),
+        Check(reply_word_count, criterion=AtMost(OpenAIHelloEvalParams.max_words)),
     )
     observations = (count_failed_tools, total_input_tokens, request_type)

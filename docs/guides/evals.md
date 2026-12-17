@@ -34,7 +34,7 @@ The suite supplies `EvaluatorInput` for the selected turn. This evaluator uses
 
 ```python
 from temporal_agent_kit import agent
-from temporal_agent_kit.evals import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals import EvalSuite, EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.plugin import AgentKitPlugin
 
 
@@ -45,7 +45,7 @@ async def count_model_calls(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
 
 
 @agent.eval_suite_defn
-class ModelCallEvals:
+class ModelCallEvals(EvalSuite):
     observations = (count_model_calls,)
 
 
@@ -66,11 +66,11 @@ Try an ordinary greeting, then a request that uses a tool, and compare the count
 ```python
 from uuid import uuid4
 
-from temporal_agent_kit.evals import AgentTurn
+from temporal_agent_kit.evals import AgentTurn, EvalSuiteInput
 
 result = await client.execute_workflow(
     ModelCallEvals.run,
-    AgentTurn(workflow_id=workflow_id, run_id=run_id, turn_number=turn_number),
+    EvalSuiteInput(source=AgentTurn(workflow_id=workflow_id, run_id=run_id, turn_number=turn_number)),
     id=f"model-calls-{uuid4()}",
     task_queue=task_queue,
 )
@@ -94,7 +94,7 @@ limits. Define both suites after the evaluator, add both to the worker's `workfl
 list, and configure its client with the plugin below.
 
 ```python
-from temporal_agent_kit.evals import AtMost, Check
+from temporal_agent_kit.evals import AgentTurn, AtMost, Check, EvalSuite, EvalSuiteInput
 
 
 @agent.evaluator_defn
@@ -112,13 +112,13 @@ async def reply_word_count(evaluation: EvaluatorInput) -> EvaluatorResult[int]:
 
 
 @agent.eval_suite_defn
-class ShortAnswerEvals:
-    checks = (Check(reply_word_count, passes=AtMost(40)),)
+class ShortAnswerEvals(EvalSuite):
+    checks = (Check(reply_word_count, criterion=AtMost(40)),)
 
 
 @agent.eval_suite_defn
-class SupportAnswerEvals:
-    checks = (Check(reply_word_count, passes=AtMost(200)),)
+class SupportAnswerEvals(EvalSuite):
+    checks = (Check(reply_word_count, criterion=AtMost(200)),)
 
 
 plugin = AgentKitPlugin(
@@ -134,26 +134,22 @@ source = AgentTurn(workflow_id=workflow_id, run_id=run_id, turn_number=turn_numb
 for suite in (ShortAnswerEvals, SupportAnswerEvals):
     result = await client.execute_workflow(
         suite.run,
-        source,
+        EvalSuiteInput(source=source),
         id=f"{suite.__name__}-{uuid4()}",
         task_queue=task_queue,
     )
     check = result.checks["reply_word_count"]
-    assert check.threshold is not None
-    print(check.result.value, check.threshold.value, check.outcome.value)
+    assert isinstance(check.criterion, AtMost)
+    print(check.result.value, check.criterion.value, check.outcome.value)
 ```
 
-Use either built-in rule as a check's `passes` rule.
+Use a criterion to decide whether a measured value passes.
 
-- `AtMost(limit)` passes when the evaluator's numeric value is at or below the
-  limit. The check result includes the operator and threshold.
-- `Equals(expected)` passes when the evaluator's value matches the expected
-  value. It supports primitives, lists, and objects with string keys. Top-level
-  `None` is invalid. The check result includes the rule's `expected_value`.
+- `AtMost(limit)` passes when the measured number is at or below the limit.
+- `Equals(expected)` compares JSON values. Numerically equal integers and floats match, and booleans are distinct from numbers.
+- `Custom(fn, description=...)` calls a synchronous, deterministic function with the measured value. For a parameterized suite, the function can take the suite params as its second argument.
 
-A custom `passes` callable receives the typed evaluator value and returns a boolean. Treat
-that value as read-only. The callable runs as Workflow code and must be synchronous
-and deterministic.
+The result records the resolved criterion alongside the measured value and outcome.
 
 ### Check reply relevance in context
 
@@ -234,9 +230,11 @@ Define this suite after `reply_relevance` and `count_model_calls`. Register
 `ReplyQualityEvals` in the worker's `workflows` list and restart it with this plugin.
 
 ```python
+from temporal_agent_kit.evals import Check, Custom, EvalSuite
+
 @agent.eval_suite_defn
-class ReplyQualityEvals:
-    checks = (Check(reply_relevance, passes=lambda judgment: judgment.verdict == "pass"),)
+class ReplyQualityEvals(EvalSuite):
+    checks = (Check(reply_relevance, criterion=Custom(lambda judgment: judgment.verdict == "pass")),)
     observations = (count_model_calls,)
 
 
@@ -332,7 +330,7 @@ Use `AgentExperiment` to compare agent configurations on the same inputs. A **tr
 one task with one variant. After the agent closes, the suite evaluates the trial's final
 turn, including completed turns whose handler reported an error.
 
-Import `AgentExperiment` and `AgentExperimentInput` from `temporal_agent_kit.evals`.
+Use `ExperimentBuilder` to create the request for `AgentExperiment`.
 [Set up the eval suites](#run-an-eval-suite). `AgentKitPlugin` registers `AgentExperiment` on
 every worker that registers an eval suite. Register all suites used by an experiment on its
 task queue. You can also register `AgentExperiment` yourself.
@@ -342,13 +340,9 @@ task queue. You can also register `AgentExperiment` yourself.
 - `agent` is the agent's Workflow Type.
 - `agent_task_queue` is the queue the agent's worker polls. It can be the same queue as the
   experiment and eval suite or a different queue.
-- `default_eval_suite` is the Workflow Type used by tasks that omit `eval_suite`.
-  Existing experiment inputs can use the old top-level name `eval_suite`.
-- `tasks` lists the work to give the agent. Each `ExperimentTask` has a unique ID, a handler
-  name, and the payload to send as the agent's initial message. Set a task's `eval_suite`
-  to choose its suite. Optional `expectations` replace the selected suite's `passes` rule
-  for named checks for every variant and repetition of that task. Checks without an
-  override keep their suite rules.
+- `default_eval_suite` is the suite class used by tasks that omit `eval_suite`.
+- Add each task with its ID, handler, and payload. Supply `eval_suite` to choose a different
+  suite and `eval_params` to supply typed values for the selected suite's criteria.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.
@@ -364,32 +358,60 @@ task queue. You can also register `AgentExperiment` yourself.
   `message_handler_end`, which `reply_text` reads. Set it to `True` for an evaluator that reads
   `ReplyDelta` events.
 
-Every task needs its own suite or an experiment default. If tasks have neither, a
-`ValidationError` names their IDs before any trials start. If you configure a workflow
-retry policy, include `"ValidationError"` in `non_retryable_error_types` to skip retrying
-invalid input.
+Every task needs its own suite or an experiment default. The builder validates each task
+against the selected suite before the experiment starts. The builder writes Workflow Type
+names and JSON params to the request, and the suite validates and records the resolved params.
 
-For example, a task can select `OrderJsonEvals` and supply a word limit and an exact
-JSON expectation for that suite's checks.
+For example, declare a numeric limit that varies across tasks while keeping the same evaluator
+and criterion in the suite.
 
 ```python
-from temporal_agent_kit.evals import AtMost, Equals, ExperimentTask
+from temporal_agent_kit.evals import (
+    AgentExperiment,
+    AgentVariant,
+    AtMost,
+    Check,
+    EvalSuite,
+    EvalSuiteParams,
+    ExperimentBuilder,
+)
 
-task = ExperimentTask(
-    id="order_summary",
-    handler="ask",
-    payload={"text": "Summarize order 123 as JSON."},
-    eval_suite="OrderJsonEvals",
-    expectations={
-        "reply_word_count": AtMost(40),
-        "reply_json": Equals({"order_id": 123, "status": "shipped"}),
-    },
+class ShortAnswerParams(EvalSuiteParams):
+    max_words: int = 60
+
+
+@agent.eval_suite_defn
+class ShortAnswerEvals(EvalSuite[ShortAnswerParams]):
+    checks = (Check(reply_word_count, criterion=AtMost(ShortAnswerParams.max_words)),)
+
+
+request = (
+    ExperimentBuilder(
+        agent="SupportAgent", agent_task_queue="support", default_eval_suite=ShortAnswerEvals
+    )
+    .variant(AgentVariant(id="baseline"))
+    .task("brief", handler="ask", payload={"text": "Explain Workflows."},
+          eval_params=ShortAnswerParams(max_words=20))
+    .task("standard", handler="ask", payload={"text": "Explain Activities."})
+    .build()
+)
+result = await client.execute_workflow(
+    AgentExperiment.run, request, id=f"support-eval-{uuid4()}", task_queue=task_queue
 )
 ```
 
-An expectation must name a check declared by the selected suite. The suite applies
-expectations to the measured values and records the verdict. Standalone suites take an
-`AgentTurn` and use their own rules.
+The brief task uses a 20-word limit and the standard task uses the suite's default of 60.
+A stand-alone suite also takes `EvalSuiteInput`. Supply its params there or let the suite use its defaults.
+
+### Upgrade existing eval callers
+
+Declare existing suites as `EvalSuite` subclasses and pass `criterion=` to `Check`. Wrap custom
+functions with `Custom` and start suites with `EvalSuiteInput(source=turn)`. Use
+`ExperimentBuilder` in Python and `default_eval_suite` for serialized workflow input.
+Result schema version 2 records each resolved `criterion` and the suite's `params`.
+
+Finish old suite runs before upgrading. Deploy experiment and suite workers together so they
+agree on the child workflow input and result shape.
 
 ### Experiment results
 

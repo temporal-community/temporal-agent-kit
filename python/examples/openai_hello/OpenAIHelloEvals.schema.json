@@ -9,5 +9,17 @@
     "count_failed_tools",
     "total_input_tokens",
     "request_type"
-  ]
+  ],
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "max_words": {
+        "default": 40,
+        "title": "Max Words",
+        "type": "integer"
+      }
+    },
+    "title": "OpenAIHelloEvalParams",
+    "type": "object"
+  }
 }

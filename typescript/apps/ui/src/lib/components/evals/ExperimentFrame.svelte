@@ -66,8 +66,7 @@
     const input = experiments.currentOpened?.detail?.input ?? null;
     if (run?.summary) return run.summary;
     if (!input) return null;
-    const suite = input.tasks.some((task) => task.eval_suite) ? null : input.default_eval_suite;
-    return { agent: input.agent, eval_suite: suite, tasks: input.tasks.length, variants: input.variants.length, repetitions: input.repetitions };
+    return { agent: input.agent, eval_suite: input.default_eval_suite, tasks: input.tasks.length, variants: input.variants.length, repetitions: input.repetitions };
   });
 
   const view = $derived.by((): ExperimentView | null => {
@@ -93,7 +92,7 @@
         <p class="sub">
           {#if shape}
             <span>Agent <b class="mono">{shape.agent}</b></span>
-            <span>Eval suite <b class="mono">{shape.eval_suite ?? "Per task"}</b></span>
+            <span>Eval suite <b class="mono">{shape.eval_suite}</b></span>
             <span>{count(shape.tasks, "task")} × {count(shape.variants, "agent variant")} × {count(shape.repetitions, "repetition")}</span>
           {/if}
           <span title={age.long}>{age.short === "now" ? "Started just now" : `Started ${age.short} ago`}</span>

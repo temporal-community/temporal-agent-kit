@@ -11,8 +11,10 @@ py_library(
         ":agent_experiment_events",
         ":eval_workflow",
         ":evaluators",
+        ":experiment_builder",
         ":trajectory_activities",
         ":trial_usage",
+        ":wire",
     ],
 )
 
@@ -41,6 +43,7 @@ py_library(
         "@pypi//pydantic",
         "@pypi//pydantic_core",
         "@pypi//temporalio",
+        "@pypi//typing_extensions",
     ],
 )
 
@@ -82,6 +85,7 @@ py_library(
         ":eval_workflow",
         ":trajectory_activities",
         ":trial_usage",
+        ":wire",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
         "@pypi//temporalio",
@@ -111,4 +115,25 @@ py_library(
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],
+)
+
+py_library(
+    name = "experiment_builder",
+    srcs = ["experiment_builder.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":eval_workflow",
+        ":wire",
+        "@pypi//pydantic",
+        "@pypi//typing_extensions",
+    ],
+)
+
+py_library(
+    name = "wire",
+    srcs = ["wire.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = ["@pypi//pydantic"],
 )

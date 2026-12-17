@@ -5,7 +5,7 @@ load("@aspect_rules_py//py:defs.bzl", "py_library")
 py_library(
     name = "run",
     srcs = ["run.py"],
-    data = ["prebuilt-images.json"] + glob([
+    data = glob([
         "tasks/*/instruction.md",
         "tasks/*/task.toml",
     ]),

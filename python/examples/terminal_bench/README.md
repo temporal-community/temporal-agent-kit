@@ -24,11 +24,10 @@ See the [upstream license](TERMINAL-BENCH-LICENSE).
 
 - `instruction.md` supplies the prompt for each experiment task.
 - `task.toml` supplies the container resource limits, artifact paths, and verifier timeout.
-- `environment/`, `tests/`, and `solution/` are included for reference. The runner
-  uses the published environment and verifier images pinned in
-  [prebuilt-images.json](prebuilt-images.json), which contains the release manifest entry
-for this task. The runner starts the agent with access
-  to the environment image and runs the verifier separately after the agent closes.
+- `environment/`, `tests/`, and `solution/` are included for reference. [run.py](run.py)
+  pins the published environment and verifier images by digest. The runner uses
+  the environment image for Claude Code and starts the verifier separately
+  after the agent closes.
 
 ## Run from Python
 
@@ -47,18 +46,18 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from examples.terminal_bench.run import (
+    CARGO_FLIGHT_DISPATCH_IMAGES,
     DATASET_DIR,
     MODELS,
     build_experiment,
-    load_task_images,
     load_tasks,
     run_experiment,
 )
 
 dataset = DATASET_DIR
-task_ids = ["cargo-flight-dispatch"]
-tasks = load_tasks(dataset, task_ids)
-images = load_task_images(dataset / "prebuilt-images.json", task_ids)
+task_id = "cargo-flight-dispatch"
+tasks = load_tasks(dataset, [task_id])
+images = {task_id: CARGO_FLIGHT_DISPATCH_IMAGES}
 experiment = build_experiment(tasks, list(MODELS))
 
 logs = Path(mkdtemp(prefix="terminal-bench-results-"))

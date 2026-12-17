@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 from datetime import timedelta
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -45,8 +43,17 @@ MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 TASK_QUEUE = "terminal-bench"
 # Reserve a minute for the child workflows to start and close.
 TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
-IMAGE_MANIFEST_SHA256 = (
-    "8da4fd754635d2971e77f5966ef965459e8ad7af7308aa3db4841342b7da78af"
+CARGO_FLIGHT_DISPATCH_IMAGES = TaskImages(
+    environment=(
+        "harborframework/terminal-bench:"
+        "cargo-flight-dispatch-environment-d56b93286a34dcf7"
+        "@sha256:1f78d169d5540528f327d437df1c595e478ad658760f9540d0aad3e83a136532"
+    ),
+    verifier=(
+        "harborframework/terminal-bench:"
+        "cargo-flight-dispatch-verifier-acb392c4f5a72ea3"
+        "@sha256:a9fbfd45edb180294b8a2f17b9c2bb04017e150df6999f9a92a5152c4cc4cfdf"
+    ),
 )
 
 
@@ -71,20 +78,6 @@ def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
         )
         for task_id in task_ids
     ]
-
-
-def load_task_images(manifest: Path, tasks: list[str]) -> dict[str, TaskImages]:
-    data = manifest.read_bytes()
-    if sha256(data).hexdigest() != IMAGE_MANIFEST_SHA256:
-        raise ValueError("Use the bundled Terminal-Bench v4.1.0 image manifest.")
-    entries = {entry["task"]: entry["images"] for entry in json.loads(data)["tasks"]}
-    images = {}
-    for task in tasks:
-        refs = {image["role"]: image["pinned_ref"] for image in entries[task]}
-        images[task] = TaskImages(
-            environment=refs["environment"], verifier=refs["verifier"]
-        )
-    return images
 
 
 def to_coding_message(task: ExperimentTask) -> AgentMessage:

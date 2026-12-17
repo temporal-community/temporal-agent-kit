@@ -124,11 +124,7 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
         )
         request = run.build_experiment([experiment_task], ["claude-test-model"])
         images = docker.TaskImages(
-            environment=(
-                "harborframework/terminal-bench:"
-                "cargo-flight-dispatch-environment-d56b93286a34dcf7"
-                "@sha256:1f78d169d5540528f327d437df1c595e478ad658760f9540d0aad3e83a136532"
-            ),
+            environment=run.CARGO_FLIGHT_DISPATCH_IMAGES.environment,
             verifier=TASK_IMAGES.verifier,
         )
         result = await asyncio.wait_for(
@@ -166,15 +162,11 @@ async def test_docker_timeout_names_operation_and_deadline(monkeypatch):
 def test_bundled_task_can_be_loaded_into_an_experiment():
     task_ids = ["cargo-flight-dispatch"]
     tasks = run.load_tasks(run.DATASET_DIR, task_ids)
-    images = run.load_task_images(run.DATASET_DIR / "prebuilt-images.json", task_ids)
     request = run.build_experiment(tasks, list(run.MODELS))
 
-    assert [task.id for task in request.dataset.tasks] == task_ids
-    assert list(images) == task_ids
-    assert all(
-        "@sha256:" in image.environment and "@sha256:" in image.verifier
-        for image in images.values()
-    )
+    [task] = request.dataset.tasks
+    assert task.id == "cargo-flight-dispatch"
+    assert "A cargo airline's flight dispatch planner" in task.input["instructions"]
 
 
 def test_experiment_reserves_time_for_verification():

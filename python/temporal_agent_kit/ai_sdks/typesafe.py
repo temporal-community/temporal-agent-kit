@@ -31,7 +31,7 @@ from temporal_agent_kit.agent_protocol import (
     TokenUsage,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.stream_context import ModelInteractionScope, with_scope
+from temporal_agent_kit.scopes import ModelInteractionScope, model_interaction
 
 __all__ = ["KitTypeSafe"]
 
@@ -60,7 +60,7 @@ class KitTypeSafe:
             response_model=response_model,
         )
 
-    @with_scope()
+    @model_interaction(new_scope=True)
     async def system_one(
         self,
         state: Mapping[str, Any] | Sequence[Any] | str,
@@ -77,11 +77,10 @@ class KitTypeSafe:
         requested model; the served model remains in the native response. Unreported token
         counts stay absent.
         Call inside an active harness handler, as required by runner.publish.
-        The call runs in its own scope (:func:`with_scope`), so it
-        never becomes the caller's call in progress.
+        ``@model_interaction(new_scope=True)`` gives this call its own scope
+        so it never replaces the caller's call in progress.
         """
         requested = model or self._model
-        self._runner.prepare_model_interaction()
         scope = ModelInteractionScope.get()
         assert scope.current is not None
 

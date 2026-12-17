@@ -152,9 +152,10 @@ test("an approval resolved with no message id lands on the older message's tool"
   const a = { message_id: "a" };
   const b = { message_id: "b" };
   const call = { tool_id: "t1", tool_name: "delete_file" };
+  const parent = { model_interaction_id: "mi-a" };
   const p = project([
     f.make("message_accepted", { handler: "ask", payload: {}, disposition: "opened" }, a),
-    f.make("tool_requested", { ...call, tool_input: { path: "/x" } }, a),
+    f.make("tool_requested", { ...call, parent, tool_input: { path: "/x" } }, a),
     f.make("tool_approval_requested", { ...call, tool_input: { path: "/x" } }, a),
     f.make("message_accepted", { handler: "ask", payload: {}, disposition: "joined" }, b),
     f.make("reply_delta", { text: "meanwhile" }, b)
@@ -163,7 +164,7 @@ test("an approval resolved with no message id lands on the older message's tool"
 
   // A policy cascade resolves it from an update handler, bound to no message.
   p.apply(f.make("tool_approval_resolved", { ...call, approved: true, reason: "allowed", remember: true }));
-  p.apply(f.make("tool_start", { ...call, tool_input: { path: "/x" } }, a));
+  p.apply(f.make("tool_start", { ...call, parent, tool_input: { path: "/x" } }, a));
 
   const part = tool(p.root!.messages[0]);
   assert.equal(part.state, "running");

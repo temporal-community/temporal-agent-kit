@@ -16,11 +16,11 @@ with workflow.unsafe.imports_passed_through():
         function_param,
         google_genai_client,
     )
-    from temporal_agent_kit.stream_context import with_scope
+    from temporal_agent_kit.scopes import react_loop
 
 
 class _GeminiDiceMatch(DiceMatch):
-    @with_scope()
+    @react_loop()
     async def take_turn(self, player: str, prompt: str) -> str:
         gemini = google_genai_client(
             activity_config=ActivityConfig(start_to_close_timeout=timedelta(minutes=1)),

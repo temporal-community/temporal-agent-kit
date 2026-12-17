@@ -578,7 +578,7 @@ class ModelInteractionStarted(
     parent: Tool | None = Field(
         default=None,
         description="The tool that started this model call, or None for a model call made "
-        "outside any tool. Set by the runner's ``prepare_model_interaction``.",
+        "outside any tool.",
     )
 
 
@@ -837,7 +837,7 @@ class ToolStartEvent(ToolEvent[Literal[AgentEventType.TOOL_START]]):
     parent: ModelInteraction | Tool | None = Field(
         default=None,
         description="The model interaction that requested this tool call, or the tool that "
-        "invoked it. None for a standalone call. Set by ``run_tool``.",
+        "invoked it. None for a standalone call.",
     )
 
 

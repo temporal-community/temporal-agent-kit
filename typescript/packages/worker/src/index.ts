@@ -7,10 +7,16 @@ export {
   heartbeatEvery5s,
   heartbeating,
   nonRetryable,
+  modelInteractionPublisher,
   publisherFromActivity,
   toolActivity,
+  toolPublisher,
+  type ModelInteractionPublisher,
+  type OpenTurnPublisher,
+  type ModelInteractionPublisherOptions,
   type ToolActivity,
   type ToolActivityContext,
+  type ToolPublisher,
   type TurnEventPublisher,
 } from "./agent-workflow.ts";
 export { runSubagentTurn } from "./subagent-activities.ts";

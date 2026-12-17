@@ -459,6 +459,12 @@ export interface MessageHandlerError {
 export interface MessageHandlerStart {
   type: "message_handler_start";
 }
+export interface ModelInteraction {
+  /**
+   * Identifier for this model interaction.
+   */
+  model_interaction_id: string;
+}
 /**
  * A request to cancel a model interaction, with its reason.
  */
@@ -517,6 +523,10 @@ export interface ModelInteractionStarted {
    * The model the call was issued against (the requested id), when the producer knows it — None otherwise.
    */
   model: string | null;
+  /**
+   * The tool that started this model call, or None for a model call made outside any tool. Set by the runner's `prepare_model_interaction`.
+   */
+  parent: Tool | null;
 }
 /**
  * An incremental text chunk of the agent's reply.
@@ -787,6 +797,12 @@ export interface TokenUsage {
    */
   total_tokens: number | null;
 }
+export interface Tool {
+  /**
+   * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
+   */
+  tool_id: string;
+}
 /**
  * A pending tool approval was cancelled before anyone resolved it.
  */
@@ -958,10 +974,6 @@ export interface ToolProgressDelta {
 export interface ToolRequested {
   type: "tool_requested";
   /**
-   * Identifier for this model interaction.
-   */
-  model_interaction_id: string;
-  /**
    * Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).
    */
   tool_id: string;
@@ -975,6 +987,10 @@ export interface ToolRequested {
   tool_input: {
     [k: string]: unknown | undefined;
   };
+  /**
+   * The model interaction that requested the call. Set by `ModelInteractionPublisher.request_tool`.
+   */
+  parent: ModelInteraction;
 }
 /**
  * A tool invocation has begun executing.
@@ -995,6 +1011,10 @@ export interface ToolStartEvent {
   tool_input: {
     [k: string]: unknown | undefined;
   };
+  /**
+   * The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call. Set by `run_tool`.
+   */
+  parent: ModelInteraction | Tool | null;
 }
 /**
  * A turn has fully completed and the agent is idle, awaiting the next message.

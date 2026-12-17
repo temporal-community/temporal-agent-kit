@@ -29,6 +29,7 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._models import (
     _GeminiApiStreamedResponse,
     _SerializableHttpOptions,
 )
+from temporal_agent_kit.scopes import model_interaction
 from temporalio.workflow import ActivityConfig
 
 # Fields on HttpOptions that cannot be serialized or should not be forwarded.
@@ -222,6 +223,7 @@ class TemporalApiClient(BaseApiClient):
             "Use the AsyncClient returned by google_genai_client() instead."
         )
 
+    @model_interaction()
     async def async_request_streamed(
         self,
         http_method: str,
@@ -242,7 +244,7 @@ class TemporalApiClient(BaseApiClient):
                 path=path,
                 request_dict=request_dict,
                 http_options_overrides=overrides,
-                stream_context=self._runner.prepare_model_interaction() if self._runner else None,
+                stream_context=self._runner.current_stream_context if self._runner else None,
             ),
             result_type=_GeminiApiStreamedResponse,
             **config,

@@ -185,7 +185,8 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel(self, message: CancelMessage) -> TextReply:
         """Cancel a tool while the tool it runs is still in progress, saying why unless told not to."""
-        task = asyncio.create_task(self._runner.run_tool("outer", run_inner_tool, message.text))
+        task = self._runner.run_tool("outer", run_inner_tool, message.text)
+
         await workflow.sleep(1)
         if message.requested:
             self._runner.publish(
@@ -204,9 +205,8 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel_activity_tool(self, message: CancelMessage) -> TextReply:
         """Cancel an activity tool while its activity is running, saying why unless told not to."""
-        task = asyncio.create_task(
-            self._runner.run_tool("call", activity_until_cancelled, message.text)
-        )
+        task = self._runner.run_tool("call", activity_until_cancelled, message.text)
+
         await workflow.sleep(1)
         if message.requested:
             self._runner.publish(

@@ -28,19 +28,14 @@ from temporal_agent_kit.agent_protocol import (
     ToolStartEvent,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, ToolApprovalDenied
-from temporal_agent_kit.stream_context import (
-    ModelInteractionScope,
-    ToolScope,
-)
+from temporal_agent_kit.scopes import ModelInteractionScope, ToolScope, _prepare_model_interaction
 
 CALL_ID = "call_abc123"
 
 class _FakeRunner:
     """The bits of AgentWorkflowRunner the wrapper touches."""
 
-    prepare_model_interaction = AgentWorkflowRunner.prepare_model_interaction
-    prepare_tool = AgentWorkflowRunner.prepare_tool
-    current_stream_context = None
+    run_tool = AgentWorkflowRunner.run_tool
 
     def __init__(self) -> None:
         self.published: list[Any] = []
@@ -123,9 +118,11 @@ def _govern(server: MCPServer, runner: _FakeRunner, **kwargs: Any) -> MCPServer:
 
 
 @pytest.fixture
-def runner() -> _FakeRunner:
+def runner(monkeypatch: pytest.MonkeyPatch) -> _FakeRunner:
     """The runner handed to as_kit_mcp_server, standing in for the agent's own."""
-    return _FakeRunner()
+    active = _FakeRunner()
+    monkeypatch.setattr(AgentWorkflowRunner, "get", lambda: active)
+    return active
 
 
 @pytest.fixture
@@ -153,7 +150,7 @@ def gate_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             }
         )
 
-    monkeypatch.setattr(h, "_apply_approval_policy", _gate)
+    monkeypatch.setattr("temporal_agent_kit.agent_workflow._apply_approval_policy", _gate)
     return recorded
 
 
@@ -176,17 +173,21 @@ async def _call_through(
 async def test_successful_call_brackets_with_start_and_end(
     gate_calls: list[dict[str, Any]], runner: _FakeRunner
 ) -> None:
-    server = _govern(_FakeMCPServer(_text_result("sunny")), runner)
+    success = _text_result("sunny")
+    server = _govern(_FakeMCPServer(success), runner)
 
-    result = await _call_through(server, runner)
+    arguments = {"city": "Oslo", "parent": "north", "injections": {}, "zone-id": 3}
+    result = await _call_through(server, runner, arguments=arguments)
 
-    assert _first_text(result) == "sunny"
+    assert result is success
+    assert gate_calls[0]["tool_input"] == arguments
+    assert server.calls[0][1] == arguments
     start, end = runner.published
     assert isinstance(start, ToolStartEvent)
     assert start.type is AgentEventType.TOOL_START
     assert start.tool_id == CALL_ID
     assert start.tool_name == "get_forecast"
-    assert start.tool_input == {"city": "Oslo"}
+    assert start.tool_input == arguments
     assert isinstance(end, ToolEndEvent)
     assert end.tool_id == CALL_ID
     assert end.tool_output == "sunny"
@@ -200,7 +201,7 @@ async def test_call_id_correlates_and_never_reaches_the_server(
     inner = _FakeMCPServer(_text_result("sunny"))
     server = _govern(inner, runner)
 
-    runner.prepare_model_interaction("requester")
+    _prepare_model_interaction("requester")
     await _call_through(server, runner)
 
     assert runner.published[0].parent == ModelInteraction(model_interaction_id="requester")
@@ -241,9 +242,10 @@ async def test_missing_call_id_still_publishes_a_bracket(
 
 
 async def test_error_result_publishes_tool_error(gate_calls: list[dict[str, Any]], runner: _FakeRunner) -> None:
-    server = _govern(_FakeMCPServer(_text_result("upstream 500", is_error=True)), runner)
+    failure = _text_result("upstream 500", is_error=True)
+    server = _govern(_FakeMCPServer(failure), runner)
 
-    await _call_through(server, runner)
+    assert await _call_through(server, runner) is failure
 
     start, error = runner.published
     assert isinstance(start, ToolStartEvent)
@@ -293,7 +295,7 @@ async def test_denied_call_never_runs_and_returns_an_error_result(
     ) -> None:
         raise ToolApprovalDenied(tool_name, "nope")
 
-    monkeypatch.setattr(h, "_apply_approval_policy", _deny)
+    monkeypatch.setattr("temporal_agent_kit.agent_workflow._apply_approval_policy", _deny)
     inner = _FakeMCPServer(_text_result("sunny"))
     server = _govern(inner, runner)
 

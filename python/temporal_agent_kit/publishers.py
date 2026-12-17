@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
@@ -25,15 +25,12 @@ from temporal_agent_kit.agent_protocol import (
     ThoughtSummaryDelta,
     TokenUsage,
     ToolEndEvent,
+    ToolErrorEvent,
     ToolRequested,
     ToolStartEvent,
 )
-from temporal_agent_kit.stream_context import (
-    ModelInteractionScope,
-    Scope,
-    ToolScope,
-    TurnStreamContext,
-)
+from temporal_agent_kit.scopes import ModelInteractionScope, Scope, ToolScope
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 # The model text deltas an agent drops when ``stream_model_deltas`` resolves to ``False``. ``ToolProgressDelta`` is
 # a tool event, not model output, so it streams either way.
@@ -149,54 +146,33 @@ async def publisher_from_activity(
         )
 
 
-class ToolPublisher:
-    def __init__(
-        self,
-        publish: Callable[[AgentStreamItem], None],
-        scope: Scope,
-        tool_name: str,
-        tool_input: dict[str, Any],
-    ) -> None:
+class ToolExecution:
+    def __init__(self, scope: Scope, tool_name: str, tool_input: dict[str, Any]) -> None:
         if not isinstance(scope, ToolScope) or scope.current is None:
-            raise RuntimeError("no current tool — call prepare_tool() before ToolPublisher()")
+            raise RuntimeError("no current tool — ToolExecution requires a prepared tool scope")
 
-        self._publish = publish
         self._tool_id = scope.current.tool_id
         self._parent = scope.parent
         self._tool_name = tool_name
         self._tool_input = tool_input
-        self._output: JsonValue = None
 
-    def __enter__(self) -> Self:
-        self._publish(
-            ToolStartEvent(
-                tool_id=self._tool_id,
-                tool_name=self._tool_name,
-                tool_input=self._tool_input,
-                parent=self._parent,
-            )
-        )
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        if exc_type is not None:
-            return
-
-        self._publish(
-            ToolEndEvent(
-                tool_id=self._tool_id,
-                tool_name=self._tool_name,
-                tool_output=self._output,
-            )
+    def start(self) -> ToolStartEvent:
+        return ToolStartEvent(
+            tool_id=self._tool_id,
+            tool_name=self._tool_name,
+            tool_input=self._tool_input,
+            parent=self._parent,
         )
 
-    def set_output(self, result: Any) -> None:
-        self._output = _tool_output_json(self._tool_name, result)
+    def error(self, message: str) -> ToolErrorEvent:
+        return ToolErrorEvent(tool_id=self._tool_id, tool_name=self._tool_name, message=message)
+
+    def end(self, output: object) -> ToolEndEvent:
+        return ToolEndEvent(
+            tool_id=self._tool_id,
+            tool_name=self._tool_name,
+            tool_output=_tool_output_json(self._tool_name, output),
+        )
 
 
 class ModelInteractionPublisher:
@@ -210,8 +186,8 @@ class ModelInteractionPublisher:
         scope = context.scope
         if not isinstance(scope, ModelInteractionScope) or scope.current is None:
             raise RuntimeError(
-                "no current model interaction — call prepare_model_interaction() "
-                "before ModelInteractionPublisher()"
+                "no current model interaction — ModelInteractionPublisher() requires "
+                "a prepared model interaction scope"
             )
 
         self.model_interaction_id = scope.current.model_interaction_id

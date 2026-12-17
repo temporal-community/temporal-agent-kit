@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from pydantic import BaseModel
-from temporalio import workflow
+from temporalio import activity, workflow
 from temporalio.contrib.workflow_streams import WorkflowStream
 from temporalio.workflow import ActivityConfig
 
@@ -22,20 +22,13 @@ from temporal_agent_kit.agent_protocol import (
     AutoApprovalCriteriaSet,
     AutoApprovalDecision,
     MidTurn,
-    ModelInteraction,
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
     ToolApprovalPolicy,
-    ToolRequested,
 )
 from temporal_agent_kit.agent_workflow import Injected
+from temporal_agent_kit.publishers import ModelInteractionPublisher
+from temporal_agent_kit.scopes import _prepare_model_interaction
 from temporal_agent_kit.state import AgentState
-from temporal_agent_kit.stream_context import (
-    ModelInteractionScope,
-    ModelInteractionScopeOptions,
-    run_with_scope,
-)
+from temporal_agent_kit.stream_context import TurnStreamContext
 from tests.conformance.script import (
     ModelCall,
     ModelStep,
@@ -67,33 +60,32 @@ async def _run_tool(runner: AgentWorkflowRunner, call: ToolCall) -> None:
         pass
 
 
+@activity.defn
+async def publish_model_call(context: TurnStreamContext, call: ModelStep | ModelCall) -> None:
+    async with ModelInteractionPublisher(context, model=call.model) as publisher:
+        for chunk in call.reply:
+            publisher.reply_delta(chunk)
+
+        for tc in call.tool_calls:
+            publisher.request_tool(tc.id, tc.name, tc.args)
+
+        if call.usage is not None:
+            publisher.set_usage(call.usage)
+
+
+@agent.react_loop()
 async def _simulate_model_call(runner: AgentWorkflowRunner, call: ModelCall) -> list[str]:
-    runner.prepare_model_interaction(model_interaction_id=call.id)
-    runner.publish(
-        ModelInteractionStarted(
-            model_interaction_id=call.id,
-            model=call.model,
-            parent=ModelInteractionScope.get().parent,
-        )
-    )
-    for chunk in call.reply:
-        runner.publish(ReplyDelta(model_interaction_id=call.id, text=chunk))
-    for tc in call.tool_calls:
-        runner.publish(
-            ToolRequested(
-                tool_id=tc.id,
-                tool_name=tc.name,
-                tool_input=tc.args,
-                parent=ModelInteraction(model_interaction_id=call.id),
-            )
-        )
-    runner.publish(
-        ModelInteractionEnded(model_interaction_id=call.id, model=call.model, usage=call.usage)
+    _prepare_model_interaction(model_interaction_id=call.id)
+    await workflow.execute_activity(
+        publish_model_call,
+        args=[runner.current_stream_context, call],
+        start_to_close_timeout=timedelta(seconds=30),
     )
 
     for tc in call.tool_calls:
         await _run_tool(runner, tc)
         runner.claim_steering(tool_id=tc.id)
+
     return list(call.reply)
 
 
@@ -150,11 +142,7 @@ async def call_model(model_calls: Injected[list[ModelCall]]) -> str:
     runner = AgentWorkflowRunner.get()
     reply: list[str] = []
     for call in model_calls:
-        reply.extend(
-            await run_with_scope(
-                _simulate_model_call(runner, call), options=ModelInteractionScopeOptions()
-            )
-        )
+        reply.extend(await _simulate_model_call(runner, call))
     return "".join(reply)
 
 
@@ -240,12 +228,7 @@ class ScriptedAgent:
         for step in script.steps:
             match step:
                 case ModelStep():
-                    reply.extend(
-                        await run_with_scope(
-                            _simulate_model_call(self._runner, step),
-                            options=ModelInteractionScopeOptions(),
-                        )
-                    )
+                    reply.extend(await _simulate_model_call(self._runner, step))
                 case StandaloneToolCallStep():
                     await _run_tool(self._runner, step)
                 case SteerStep():

@@ -64,6 +64,7 @@ agent_kit_pytest_test(
     imports = ["../../.."],
     deps = [
         "//python/temporal_agent_kit:publishers",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_gemini_activity",
@@ -84,7 +85,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         "//python/temporal_agent_kit:agent",
-        "//python/temporal_agent_kit:stream_context",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
         "//python/tests/dice:workflow",
         "@pypi//google_genai",

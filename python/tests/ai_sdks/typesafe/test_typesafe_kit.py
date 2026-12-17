@@ -5,7 +5,6 @@ import asyncio
 import json
 import uuid
 from datetime import timedelta
-from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -17,7 +16,6 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.typesafe import TypeSafePlugin
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
-from temporal_agent_kit import AgentWorkflowRunner
 from temporal_agent_kit.ai_sdks.typesafe import KitTypeSafe
 from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -45,12 +43,6 @@ class Probe:
                     "request_id": result.request_id, "events": self.events}
         except BaseException as exc:
             return {"error": type(exc).__name__, "events": self.events}
-
-    prepare_model_interaction = AgentWorkflowRunner.prepare_model_interaction
-    current_stream_context = AgentWorkflowRunner.current_stream_context
-    _status = SimpleNamespace(current_turn_id="turn-1", current_turn=1)
-    _agent_id = "probe"
-    _stream_model_deltas = True
 
     def publish(self, event):
         self.events.append(event.model_dump(mode="json"))
@@ -109,6 +101,7 @@ async def test_native_round_trip_events_and_replay(mode):
     if mode in {"success", "retry"}:
         assert [event["type"] for event in result["events"]] == [
             "model_interaction_started", "model_interaction_ended"]
+        assert result["events"][0]["model_interaction_id"] == result["events"][1]["model_interaction_id"]
         assert result["response"] == response()
         assert result["request_id"] == "req-123"
         assert result["events"][1]["usage"]["input_tokens"] == 10

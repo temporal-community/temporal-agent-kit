@@ -15,6 +15,7 @@ py_library(
     deps = [
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit:publishers",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
@@ -30,7 +31,7 @@ py_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//python/temporal_agent_kit:agent_workflow",
-        "//python/temporal_agent_kit:stream_context",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//temporalio",
         "@pypi//temporalio_typesafe",

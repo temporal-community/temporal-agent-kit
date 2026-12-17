@@ -41,7 +41,8 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._temporal_interactions impor
     _deserialize_event,
 )
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
-from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
+from temporal_agent_kit.scopes import ModelInteractionScope
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 
 _MODEL = ModelInteractionRef(model_interaction_id="mi-1")

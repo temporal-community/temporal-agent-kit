@@ -31,6 +31,7 @@ from temporal_agent_kit.ai_sdks.google_genai_plugin._interactions_models import 
 from temporal_agent_kit.ai_sdks.google_genai_plugin._temporal_api_client import (
     TemporalApiClient,
 )
+from temporal_agent_kit.scopes import model_interaction
 
 
 _INTERACTIONS_ACTIVITY_NAME = "gemini_interactions_create_streamed"
@@ -105,6 +106,7 @@ class TemporalAsyncInteractions(AsyncInteractionsResource):
             else activity_config
         )
 
+    @model_interaction()
     async def create(  # pyright: ignore[reportIncompatibleMethodOverride]
         self,
         *,
@@ -130,15 +132,12 @@ class TemporalAsyncInteractions(AsyncInteractionsResource):
         if "summary" not in act_config:
             act_config["summary"] = "interactions.create"
 
-        stream_context = (
-            self._api_client._runner.prepare_model_interaction()
-            if self._api_client._runner
-            else None
-        )
-
         result: _InteractionResult = await temporal_workflow.execute_activity(
             _INTERACTIONS_ACTIVITY_NAME,
-            args=[kwargs, stream_context],
+            args=[
+                kwargs,
+                self._api_client._runner.current_stream_context if self._api_client._runner else None,
+            ],
             result_type=_InteractionResult,
             **act_config,
         )

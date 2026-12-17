@@ -105,7 +105,7 @@ export interface KitTool<I = Record<string, unknown>, O = unknown> {
   /** The model-facing JSON schema of the arguments (injected parameters are not in it). */
   readonly parameters: Record<string, unknown>;
   /** Run the call. Only valid inside `runner.runTool(...)`. */
-  invoke(input: I): Promise<O>;
+  invoke(input: I, toolId: string): Promise<O>;
 }
 
 export type AnyKitTool = KitTool<never, unknown>;

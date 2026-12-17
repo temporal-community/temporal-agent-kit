@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from claude_agent_sdk import McpSdkServerConfig
@@ -18,7 +18,6 @@ from temporal_agent_kit.agent_protocol import (
     ToolCancellationRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.stream_context import ToolScopeOptions, run_with_scope
 
 _HARNESS_TOOL_ATTRS = ("__agent_tool__", "__agent_activity_tool__")
 
@@ -29,12 +28,12 @@ _CLAUDE_CODE_TOOL_PREFIX = f"mcp__{AGENT_KIT_MCP_SERVER_NAME}__"
 
 
 class AgentKitMcpServer(Server):
-    """An MCP server that runs Agent Kit tools through a runner. The tools publish their own Agent Kit events."""
+    """An MCP server that runs Agent Kit tools under their parent model interactions."""
 
     def __init__(
         self,
         runner: AgentWorkflowRunner,
-        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
+        tools: Sequence[Callable[..., asyncio.Task[Any]]],
         *,
         injections: Mapping[str, Any] | None = None,
         in_flight_tools: dict[str, str],
@@ -76,14 +75,13 @@ class AgentKitMcpServer(Server):
 
             self._in_flight_tools[tool_use_id] = params.name
             try:
-                run = run_with_scope(
-                    tool(tool_use_id, **(params.arguments or {})),
-                    options=ToolScopeOptions(
-                        injections=self._injections or {},
-                        parent=self._tool_parents[tool_use_id],
-                    ),
+                run = self._runner.run_tool(
+                    tool_use_id,
+                    tool,
+                    injections=self._injections,
+                    parent=self._tool_parents[tool_use_id],
+                    **(params.arguments or {}),
                 )
-
                 result = await asyncio.shield(run)
             except asyncio.CancelledError:
                 if tool_use_id in self._in_flight_tools:
@@ -106,7 +104,7 @@ class AgentKitMcpServer(Server):
 
 def agent_kit_mcp_server(
     runner: AgentWorkflowRunner,
-    tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
+    tools: Sequence[Callable[..., asyncio.Task[Any]]],
     *,
     injections: Mapping[str, Any] | None = None,
     in_flight_tools: dict[str, str],

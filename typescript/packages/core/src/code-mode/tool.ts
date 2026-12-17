@@ -8,7 +8,7 @@
 import { proxyActivities } from "@temporalio/workflow";
 import { z } from "zod";
 import { tool as harnessTool, type AnyKitTool, type KitTool } from "../agent.ts";
-import { currentToolCall } from "../agent-workflow.ts";
+import { AgentWorkflowRunner } from "../agent-workflow.ts";
 import {
   CodeModeDriver,
   DEFAULT_STEP_TIMEOUT,
@@ -103,7 +103,7 @@ export function codeModeTool(
     inherentlySafe: options.inherentlySafe ?? true,
     ...(options.autoApprovalCriteria ? { autoApprovalCriteria: options.autoApprovalCriteria } : {}),
     execute: async ({ script }) => {
-      const { runner } = currentToolCall(`codeModeTool '${options.name}'`);
+      const runner = AgentWorkflowRunner.get();
       const driver = new CodeModeDriver(runner, toolsByName, {
         injections,
         stubs,

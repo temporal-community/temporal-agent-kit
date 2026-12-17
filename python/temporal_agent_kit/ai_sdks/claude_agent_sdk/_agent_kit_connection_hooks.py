@@ -31,6 +31,18 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import (
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
+def _model_interaction_parent(parent_tool_use_id: str | None, query_context: Any) -> Tool | None:
+    if parent_tool_use_id is not None:
+        return Tool(tool_id=parent_tool_use_id)
+
+    if query_context is None:
+        return None
+
+    current = TurnStreamContext.model_validate(query_context).scope.current
+    assert current is None or isinstance(current, Tool)
+    return current
+
+
 @dataclass
 class _ModelCall:
     """The model call in progress."""
@@ -132,12 +144,12 @@ class AgentKitConnectionHooks(ConnectionHooks):
             case "message_start":
                 self._model_call = _ModelCall(id=event["message"]["id"], model=event["message"].get("model"))
                 self._model_call.add_usage(event["message"].get("usage"))
-                parent_id = stream_event.parent_tool_use_id
+
                 await self._publish(
                     ModelInteractionStarted(
                         model_interaction_id=self._model_call.id,
                         model=self._model_call.model,
-                        parent=Tool(tool_id=parent_id) if parent_id is not None else None,
+                        parent=_model_interaction_parent(stream_event.parent_tool_use_id, query_context),
                     ),
                     query_context,
                 )

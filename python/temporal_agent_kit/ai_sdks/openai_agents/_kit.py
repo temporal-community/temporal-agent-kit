@@ -59,28 +59,17 @@ from openai.types.responses import (
 )
 
 from temporalio import workflow
-from temporalio.exceptions import ApplicationError, is_cancelled_exception
+from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
-from temporal_agent_kit.agent_protocol import (
-    TokenUsage,
-    ToolCancelled,
-    ToolEndEvent,
-    ToolErrorEvent,
-    ToolStartEvent,
-)
+from temporal_agent_kit.agent_protocol import TokenUsage, ToolEndEvent, ToolErrorEvent
 from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.agent_workflow import (
     AgentWorkflowRunner,
     ToolApprovalDenied,
-    _apply_approval_policy,
+    tool_defn,
 )
-from temporal_agent_kit.stream_context import (
-    ToolScope,
-    ToolScopeOptions,
-    TurnStreamContext,
-    run_with_scope,
-)
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 if TYPE_CHECKING:
     from agents import Tool
@@ -300,14 +289,14 @@ def stream_to_provider(model: str | None, run_context: Any) -> _KitStreamToken |
 
     Called once per streamed request, in workflow context, with the requested model id
     and the object the agent passed as ``Runner.run_streamed(..., context=self._runner)``.
-    Prepares the model interaction and captures its stream context. Returns ``None`` when
+    Reads the current model interaction's stream context. Returns ``None`` when
     the run context is not a harness runner or there is no active turn, so the vendored stub
     falls back to ``streaming_topic``.
     """
     if not isinstance(run_context, AgentWorkflowRunner):
         return None
 
-    context = run_context.prepare_model_interaction()
+    context = run_context.current_stream_context
     if context is None:
         return None
 
@@ -517,13 +506,6 @@ def _stringify_tool_result(result: Any) -> str:
 # ---------------------------------------------------------------------------
 # MCP adapter: harness gating + tool lifecycle events for an SDK MCP server
 # ---------------------------------------------------------------------------
-#
-# ``as_kit_mcp_server`` wraps the server's ``call_tool`` so the call funnels
-# through ``run_tool`` exactly like a harness tool: policy gate first, then
-# ``tool_start`` -> ``tool_end`` / ``tool_error``.
-#
-# This allows us to provide tool approval and event emission for MCP tool calls
-# without the user of our harness to manually wire these up.
 
 _MCP_TOOL_CALL_ID_META_KEY = "temporal.agent-kit/tool_call_id"
 _MCP_WRAPPED_ATTR = "__harness_mcp_governed__"
@@ -547,6 +529,18 @@ def mark_durable_mcp_server(server: "MCPServer") -> "MCPServer":
 def is_durable_mcp_server(server: "MCPServer") -> bool:
     """Whether ``server`` was marked by :func:`mark_durable_mcp_server`."""
     return bool(getattr(server, _MCP_DURABLE_ATTR, False))
+
+
+def _classify_mcp_result(
+    result: "CallToolResult",
+    error: Callable[[str], ToolErrorEvent],
+    end: Callable[[object], ToolEndEvent],
+) -> ToolEndEvent | ToolErrorEvent:
+    text = _mcp_result_text(result)
+    if _mcp_result_is_error(result):
+        return error(text)
+
+    return end(text)
 
 
 def as_kit_mcp_server(
@@ -584,7 +578,8 @@ def as_kit_mcp_server(
     """
     if getattr(server, _MCP_WRAPPED_ATTR, False):
         return server
-    inner_call_tool = server.call_tool
+
+    dispatch = server.call_tool
     inner_meta_resolver = getattr(server, "tool_meta_resolver", None)
 
     async def tool_meta_resolver(context: Any) -> dict[str, Any] | None:
@@ -608,68 +603,26 @@ def as_kit_mcp_server(
     ) -> "CallToolResult":
         forwarded_meta, tool_id = _take_mcp_tool_call_id(meta, tool_name)
 
-        async def forward() -> "CallToolResult":
+        def call(**_arguments: Any) -> Awaitable["CallToolResult"]:
             if forwarded_meta is None:
-                return await inner_call_tool(tool_name, arguments)
-            return await inner_call_tool(tool_name, arguments, meta=forwarded_meta)
+                return dispatch(tool_name, arguments)
 
-        tool_input = dict(arguments or {})
+            return dispatch(tool_name, arguments, meta=forwarded_meta)
 
-        async def invoke() -> "CallToolResult":
-            try:
-                await _apply_approval_policy(
-                    tool_id,
-                    tool_name,
-                    tool_input,
-                    inherently_safe=inherently_safe,
-                    auto_approval_criteria=auto_approval_criteria,
-                )
-            except ToolApprovalDenied as denied:
-                # The gate already published tool_approval_resolved(approved=False); the
-                # call never starts, so it gets no tool_start/tool_error bracket.
-                return _mcp_error_result(str(denied))
+        call.__name__ = call.__qualname__ = tool_name
+        harness_tool = tool_defn(
+            inherently_safe=inherently_safe,
+            auto_approval_criteria=auto_approval_criteria,
+            classify_result=_classify_mcp_result,
+        )(call)
 
-            runner.prepare_tool(tool_id)
-            runner.publish(
-                ToolStartEvent(
-                    tool_id=tool_id,
-                    tool_name=tool_name,
-                    tool_input=tool_input,
-                    parent=ToolScope.get().parent,
-                )
-            )
-            try:
-                result = await forward()
-            except BaseException as exc:
-                # Close the bracket, then let the error travel on. Same shape as the
-                # tool_defn / activity_tool_defn wrappers.
-                if is_cancelled_exception(exc):
-                    runner.publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
-                elif isinstance(exc, Exception):
-                    runner.publish(
-                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(exc))
-                    )
-                raise
-            # An MCP server reports a failed call in the result, not by raising.
-            if _mcp_result_is_error(result):
-                runner.publish(
-                    ToolErrorEvent(
-                        tool_id=tool_id,
-                        tool_name=tool_name,
-                        message=_mcp_result_text(result),
-                    )
-                )
-            else:
-                runner.publish(
-                    ToolEndEvent(
-                        tool_id=tool_id,
-                        tool_name=tool_name,
-                        tool_output=_mcp_result_text(result),
-                    )
-                )
-            return result
+        try:
+            result = await runner.run_tool(tool_id, harness_tool, arguments or {})
+        except ToolApprovalDenied as denied:
+            # The gate already published tool_approval_resolved(approved=False); the
+            # call never starts, so it gets no tool_start/tool_error bracket.
+            result = _mcp_error_result(str(denied))
 
-        result = await run_with_scope(invoke(), options=ToolScopeOptions())
         steering = runner.claim_steering(tool_id=tool_id)
         if steering is None:
             return result

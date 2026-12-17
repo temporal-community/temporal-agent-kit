@@ -39,7 +39,8 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
-from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
+from temporal_agent_kit.scopes import ModelInteractionScope
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 
 class _FakePublisher:

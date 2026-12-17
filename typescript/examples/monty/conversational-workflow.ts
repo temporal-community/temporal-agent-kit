@@ -28,6 +28,7 @@ import {
   handler,
   state,
   type AgentWorkflowRunner,
+  type AnyKitTool,
   type CodeModeTool,
 } from "@temporalio/agent-kit";
 import {
@@ -111,7 +112,7 @@ about your own notes — so there is never a reason to batch them up or skip the
 export async function runFunctionCall(
   runner: AgentWorkflowRunner,
   call: FunctionCallStep,
-  toolsByName: ReadonlyMap<string, { invoke(input: never): Promise<unknown> }>,
+  toolsByName: ReadonlyMap<string, AnyKitTool>,
 ): Promise<FunctionResultStepParam> {
   const base: FunctionResultStepParam = {
     type: "function_result",

@@ -21,7 +21,7 @@ and build the agent in workflow code with :func:`kit_strands_agent`, passing the
 runner, harness tools, ``TemporalMCPClient`` handles, and optionally a ``TemporalSandbox``. Its model
 calls then stream ``reply_delta`` / ``thought_summary`` / ``tool_requested`` and
 ``model_interaction_started`` / ``…_ended`` onto the turn stream live, and every tool call runs
-through ``runner.run_tool`` with the agent's approval policy, ``tool_start`` / ``tool_end`` /
+with the agent's approval policy, ``tool_start`` / ``tool_end`` /
 ``tool_error`` and steering.
 
 .. warning::
@@ -30,9 +30,7 @@ through ``runner.run_tool`` with the agent's approval policy, ``tool_start`` / `
 
 from __future__ import annotations
 
-import inspect
 import json
-import keyword
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -62,10 +60,11 @@ from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_agent import TemporalAgent
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_mcp_client import TemporalMCPClient
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_sandbox import TemporalSandbox
-from temporal_agent_kit.agent_protocol import TokenUsage
+from temporal_agent_kit.agent_protocol import TokenUsage, ToolEndEvent, ToolErrorEvent
 from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, tool_defn
-from temporal_agent_kit.stream_context import TurnStreamContext, with_scope
+from temporal_agent_kit.scopes import model_interaction, react_loop
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 __all__ = [
     "StrandsStreamObserver",
@@ -115,8 +114,9 @@ def kit_stream_route(
     without live streaming.
     """
 
+    @model_interaction()
     def route(model: str | None) -> _KitStreamToken | None:
-        context = runner.prepare_model_interaction()
+        context = runner.current_stream_context
         if context is None:
             return None
 
@@ -152,7 +152,7 @@ class StrandsStreamObserver:
     A tool call streams as ``contentBlockStart`` (with ``toolUseId`` and name), input
     fragments in ``contentBlockDelta.delta.toolUse.input``, and ``contentBlockStop``; it is
     published as one ``tool_requested`` keyed by ``toolUseId``, the id the tool wrappers
-    hand to ``run_tool``, so ``tool_requested`` and ``tool_start`` share a ``tool_id``.
+    use so ``tool_requested`` and ``tool_start`` share a ``tool_id``.
     """
 
     def __init__(
@@ -351,10 +351,9 @@ def _require_harness_tool(tool_callable: Callable[..., Any]) -> None:
 
 
 class _GovernedStrandsTool(AgentTool):
-    """An MCP or sandbox Strands tool whose every call runs as an ``@agent.tool_defn`` tool.
+    """An MCP or sandbox Strands tool whose every call runs through ``runner.run_tool``.
 
-    Each call wraps the inner tool in a ``tool_defn`` named and described as it is, and runs
-    that through ``runner.run_tool`` under the call's ``toolUseId``. ``tool_defn`` applies the
+    Under the call's ``toolUseId``, the harness applies the
     approval policy and publishes ``tool_start`` and ``tool_end`` or ``tool_error``, exactly
     as for a harness tool. The model gets the inner tool's own result, images included, with
     any steering appended; a denied or failed call reaches it as an error result.
@@ -387,12 +386,9 @@ class _GovernedStrandsTool(AgentTool):
         tool_id = tool_use["toolUseId"]
         raw_input = tool_use.get("input")
         tool_input = dict(raw_input) if isinstance(raw_input, Mapping) else {}
-        outcome: list[ToolResult] = []
         interrupts: list[ToolInterruptEvent] = []
 
-        async def call(**_arguments: Any) -> str:
-            # The inner tool reads its arguments from tool_use; the keyword arguments only
-            # give tool_defn the call's input for the approval gate and tool_start.
+        async def call(**_arguments: Any) -> ToolResult:
             result: ToolResult | None = None
             async for event in self._tool.stream(tool_use, invocation_state, **kwargs):
                 if isinstance(event, ToolInterruptEvent):
@@ -400,29 +396,26 @@ class _GovernedStrandsTool(AgentTool):
                     raise RuntimeError(_INTERRUPT_REFUSAL)
                 if isinstance(event, ToolResultEvent):
                     result = event.tool_result
+
             if result is None:
                 raise RuntimeError("The tool returned no result.")
-            outcome.append(result)
-            text = _result_text(result)
-            if result["status"] == "error":
-                raise RuntimeError(text)
-            return text
+
+            return result
 
         call.__name__ = call.__qualname__ = self.tool_name
         call.__doc__ = self.tool_spec.get("description")
-        call.__signature__ = _input_signature(tool_input)  # type: ignore[attr-defined]
-        harness_tool = tool_defn()(call)
+        harness_tool = tool_defn(classify_result=_classify_result)(call)
 
         try:
-            await self._runner.run_tool(tool_id, harness_tool, **tool_input)
+            result = await self._runner.run_tool(tool_id, harness_tool, tool_input)
         except Exception as exc:  # noqa: BLE001 - a model-visible tool failure
             if interrupts:
                 # Passed on, the interrupt ends the run, where _KitStrandsAgent refuses it.
                 yield interrupts[0]
                 return
-            result = _failure_result(tool_id, self.tool_name, exc, outcome)
-        else:
-            result = outcome[0]
+
+            result = _failure_result(tool_id, self.tool_name, exc)
+
         steering = self._runner.claim_steering(tool_id=tool_id)
         if steering is not None:
             result = ToolResult(
@@ -433,23 +426,19 @@ class _GovernedStrandsTool(AgentTool):
         yield ToolResultEvent(result)
 
 
-def _input_signature(tool_input: Mapping[str, Any]) -> inspect.Signature:
-    """A signature whose parameters are the call's argument names, so ``tool_defn`` reports
-    the input as the model sent it. Names that are not Python identifiers fall back to one
-    ``arguments`` parameter holding them all."""
-    if all(name.isidentifier() and not keyword.iskeyword(name) for name in tool_input):
-        return inspect.Signature(
-            [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY) for name in tool_input]
-        )
-    return inspect.Signature([inspect.Parameter("arguments", inspect.Parameter.VAR_KEYWORD)])
+def _classify_result(
+    result: ToolResult,
+    error: Callable[[str], ToolErrorEvent],
+    end: Callable[[object], ToolEndEvent],
+) -> ToolEndEvent | ToolErrorEvent:
+    text = _result_text(result)
+    if result["status"] == "error":
+        return error(text)
+
+    return end(text)
 
 
-def _failure_result(
-    tool_id: str, name: str, exc: Exception, outcome: list[ToolResult]
-) -> ToolResult:
-    """The inner tool's own error result, or one describing why the call did not run."""
-    if outcome:
-        return outcome[0]
+def _failure_result(tool_id: str, name: str, exc: Exception) -> ToolResult:
     return _tool_result(tool_id, "error", f"Tool {name!r} failed: {exc}")
 
 
@@ -469,15 +458,15 @@ class _KitStrandsAgent(TemporalAgent):
     ``invoke_async`` drains ``stream_async``, so this covers both.
 
     ``invoke_async`` and ``structured_output_async`` each run in their own scope
-    (:func:`with_scope`), so the model calls they make never become the
+    (:func:`react_loop`), so the model calls they make never become the
     caller's call in progress.
     """
 
-    @with_scope()
+    @react_loop()
     async def invoke_async(self, prompt: AgentInput = None, **kwargs: Any) -> AgentResult:
         return await super().invoke_async(prompt, **kwargs)
 
-    @with_scope()
+    @react_loop()
     async def structured_output_async(
         self, output_model: type[_T], prompt: AgentInput = None
     ) -> _T:

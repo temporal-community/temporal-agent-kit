@@ -5,4 +5,16 @@ export * from "./events.ts";
 export * from "./agent-interface.ts";
 export * from "./subagent-interface.ts";
 export * from "./schema.ts";
-export { TurnStreamContextSchema, type TurnStreamContext } from "../stream-context.ts";
+export {
+  isToolScope,
+  ModelInteractionScopeSchema,
+  ScopeSchema,
+  ToolScopeSchema,
+  TurnStreamContextSchema,
+  type ModelInteractionRef,
+  type ModelInteractionScope,
+  type Scope,
+  type ToolRef,
+  type ToolScope,
+  type TurnStreamContext,
+} from "../stream-context.ts";

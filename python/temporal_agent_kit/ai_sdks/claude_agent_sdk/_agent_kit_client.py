@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +65,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
         options: ClaudeAgentOptions | None = None,
         *,
         runner: AgentWorkflowRunner,
-        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]] = (),
+        tools: Sequence[Callable[..., asyncio.Task[Any]]] = (),
         injections: Mapping[str, Any] | None = None,
         **transport_kwargs: Any,
     ) -> None:
@@ -168,7 +168,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     def _options(
         self,
         base: ClaudeAgentOptions,
-        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
+        tools: Sequence[Callable[..., asyncio.Task[Any]]],
         injections: Mapping[str, Any] | None,
     ) -> ClaudeAgentOptions:
         post_tool_hooks = HookMatcher(hooks=[self._steering_claude_hook(self._runner), self._builtin_tools_end_claude_hook])
@@ -193,7 +193,7 @@ class AgentKitClaudeSDKClient(TemporalClaudeSDKClient):
     def _mcp_servers(
         self,
         base: dict[str, McpServerConfig] | str | Path,
-        tools: Sequence[Callable[..., Coroutine[Any, Any, Any]]],
+        tools: Sequence[Callable[..., asyncio.Task[Any]]],
         injections: Mapping[str, Any] | None,
     ) -> dict[str, McpServerConfig] | str | Path:
         """``base`` with the Agent Kit server added, if there are tools. ``__init__`` checked that it can be."""

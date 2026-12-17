@@ -31,7 +31,8 @@ from temporal_agent_kit.subagent_activities import (
     SubagentActivities,
     _TurnProgress,
 )
-from temporal_agent_kit.stream_context import ModelInteractionScope, TurnStreamContext
+from temporal_agent_kit.scopes import ModelInteractionScope
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 
 # A minimal child agent for exercising the toolset generator. No @workflow.defn is needed —

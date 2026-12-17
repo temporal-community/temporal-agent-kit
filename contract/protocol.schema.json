@@ -1099,7 +1099,7 @@
             }
           ],
           "default": null,
-          "description": "The tool that started this model call, or None for a model call made outside any tool. Set by the runner's ``prepare_model_interaction``."
+          "description": "The tool that started this model call, or None for a model call made outside any tool."
         }
       },
       "required": [
@@ -1969,7 +1969,7 @@
             }
           ],
           "default": null,
-          "description": "The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call. Set by ``run_tool``.",
+          "description": "The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call.",
           "title": "Parent"
         }
       },

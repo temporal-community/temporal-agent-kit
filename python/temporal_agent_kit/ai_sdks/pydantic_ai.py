@@ -106,7 +106,8 @@ except ImportError as exc:  # pragma: no cover - exercised only without the extr
 from temporal_agent_kit.agent_protocol import TokenUsage
 from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
-from temporal_agent_kit.stream_context import TurnStreamContext, with_scope
+from temporal_agent_kit.scopes import model_interaction, react_loop
+from temporal_agent_kit.stream_context import TurnStreamContext
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import AgentStreamEvent
@@ -457,18 +458,19 @@ class TemporalAgentKitDurability(TemporalDurability[AgentDepsT]):
         super().__init__(event_stream_handler=kit_event_stream_handler, **kwargs)
         self._model_resolver = model_resolver
 
-    @with_scope()
+    @react_loop()
     async def wrap_run(
         self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler
     ) -> AgentRunResult[Any]:
         return await super().wrap_run(ctx, handler=handler)
 
+    @model_interaction()
     async def before_model_request(
         self, ctx: RunContext[AgentDepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         deps = ctx.deps
         if request_context.streaming and isinstance(deps, KitDeps) and deps.runner is not None:
-            deps.kit_stream_context = deps.runner.prepare_model_interaction()
+            deps.kit_stream_context = deps.runner.current_stream_context
 
         return await super().before_model_request(ctx, request_context)
 

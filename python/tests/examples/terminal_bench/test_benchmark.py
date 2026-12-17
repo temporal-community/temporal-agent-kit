@@ -31,7 +31,7 @@ async def test_claude_connector_routes_stdio_to_task_container(monkeypatch):
         args=["--output-format", "stream-json"],
         env={
             "TAK_CLAUDE_CONTAINER": container,
-            "ANTHROPIC_AUTH_TOKEN": "worker-only-token",
+            "ANTHROPIC_API_KEY": "workflow-api-key",
         },
         cli_path=None,
         cwd="/worker",
@@ -50,13 +50,18 @@ async def test_claude_connector_routes_stdio_to_task_container(monkeypatch):
     assert routed.env == {}
     assert routed.max_buffer_size == request.max_buffer_size
     assert routed.args[:2] == ["exec", "--interactive"]
-    assert "ANTHROPIC_BASE_URL=http://model-proxy:8080" in routed.args
+    env_flags = [
+        value
+        for option, value in zip(routed.args, routed.args[1:])
+        if option == "--env"
+    ]
+    assert "ANTHROPIC_API_KEY" in env_flags
     assert routed.args[-4:] == [
         container,
         "/usr/local/bin/agent-kit-claude",
         *request.args,
     ]
-    assert all("worker-only-token" not in arg for arg in routed.args)
+    assert all("workflow-api-key" not in arg for arg in routed.args)
 
 
 @pytest.mark.skipif(
@@ -75,8 +80,8 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
     executions = {}
     start_workspace = workspaces.start_workspace
 
-    async def record_workspace(workspace, network):
-        await start_workspace(workspace, network)
+    async def record_workspace(workspace):
+        await start_workspace(workspace)
         info = activity.info()
         executions[workspace.name] = (info.workflow_id, info.workflow_run_id)
 
@@ -105,7 +110,7 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
         monkeypatch.setenv(
             "ANTHROPIC_BASE_URL", api.url.replace("127.0.0.1", "host.docker.internal")
         )
-        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "dummy-auth-token")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-api-key")
         request = run.build_experiment(
             workspaces.load_tasks(tmp_path, [task_id]),
             ["claude-test-model"],

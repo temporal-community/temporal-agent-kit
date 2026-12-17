@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from examples.terminal_bench.evaluators import TerminalBenchEvals
-from examples.terminal_bench.sandbox import DockerClaudeConnector, model_proxy
+from examples.terminal_bench.sandbox import DockerClaudeConnector
 from examples.terminal_bench.workflow import CodingAgent, CodingTask
 from examples.terminal_bench.workspaces import (
     MODELS,
@@ -105,47 +105,46 @@ async def run_experiment(
     logs: Path,
     images: dict[str, TaskImages],
 ) -> AgentExperimentResult:
-    async with model_proxy() as network:
-        benchmark = LocalBenchmark(dataset, logs, network, images)
-        token = current_benchmark.set(benchmark)
-        try:
-            async with (
-                await WorkflowEnvironment.start_local(
-                    dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
-                    or shutil.which("temporal"),
-                    plugins=[
-                        AgentKitPlugin(
-                            evaluators=TerminalBenchEvals.evaluators,
-                        )
-                    ],
-                ) as env,
-                Worker(
-                    env.client,
-                    task_queue=TASK_QUEUE,
-                    workflows=[AgentExperiment, CodingAgent, TerminalBenchEvals],
-                    plugins=[
-                        ClaudeAgentSDKPlugin(
-                            connector=DockerClaudeConnector(),
-                            connection_hooks=AgentKitConnectionHooks,
-                        )
-                    ],
-                    activities=[benchmark.prepare_coding_workspace],
-                ),
-            ):
-                return await env.client.execute_workflow(
-                    AgentExperiment.run,
-                    request,
-                    id="terminal-bench",
-                    task_queue=TASK_QUEUE,
-                )
-        finally:
-            current_benchmark.reset(token)
-            await asyncio.gather(
-                *(
-                    remove_workspace(workspace)
-                    for workspace in benchmark.workspaces.values()
-                )
+    benchmark = LocalBenchmark(dataset, logs, images)
+    token = current_benchmark.set(benchmark)
+    try:
+        async with (
+            await WorkflowEnvironment.start_local(
+                dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
+                or shutil.which("temporal"),
+                plugins=[
+                    AgentKitPlugin(
+                        evaluators=TerminalBenchEvals.evaluators,
+                    )
+                ],
+            ) as env,
+            Worker(
+                env.client,
+                task_queue=TASK_QUEUE,
+                workflows=[AgentExperiment, CodingAgent, TerminalBenchEvals],
+                plugins=[
+                    ClaudeAgentSDKPlugin(
+                        connector=DockerClaudeConnector(),
+                        connection_hooks=AgentKitConnectionHooks,
+                    )
+                ],
+                activities=[benchmark.prepare_coding_workspace],
+            ),
+        ):
+            return await env.client.execute_workflow(
+                AgentExperiment.run,
+                request,
+                id="terminal-bench",
+                task_queue=TASK_QUEUE,
             )
+    finally:
+        current_benchmark.reset(token)
+        await asyncio.gather(
+            *(
+                remove_workspace(workspace)
+                for workspace in benchmark.workspaces.values()
+            )
+        )
 
 
 def main() -> None:
@@ -161,7 +160,7 @@ def main() -> None:
     parser.add_argument(
         "--model",
         action="append",
-        help="Claude model ID for the configured endpoint",
+        help="Claude API model ID",
     )
     parser.add_argument(
         "--output", type=Path, help="Save the experiment result JSON here"
@@ -210,9 +209,8 @@ def main() -> None:
         print(request.model_dump_json(indent=2))
         return
 
-    for variable in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"):
-        if not os.getenv(variable, "").strip():
-            parser.error(f"Set {variable} to run the benchmark.")
+    if not os.getenv("ANTHROPIC_API_KEY", "").strip():
+        parser.error("Set ANTHROPIC_API_KEY to run the benchmark.")
 
     logs = Path(mkdtemp(prefix="terminal-bench-results-"))
     print(f"Trial logs are in {logs}", file=sys.stderr)

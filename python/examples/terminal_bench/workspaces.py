@@ -68,7 +68,7 @@ class Workspace:
     images: TaskImages
 
 
-async def start_workspace(workspace: Workspace, network: str) -> None:
+async def start_workspace(workspace: Workspace) -> None:
     config = workspace.config["environment"]
     cpus, memory = str(config["cpus"]), f"{config['memory_mb']}m"
     image = await build_task_image(workspace.images.environment)
@@ -78,8 +78,6 @@ async def start_workspace(workspace: Workspace, network: str) -> None:
         "--platform=linux/amd64",
         "--name",
         workspace.name,
-        "--network",
-        network,
         "--cpus",
         cpus,
         "--memory",
@@ -103,12 +101,10 @@ class LocalBenchmark:
         self,
         dataset: Path,
         logs: Path,
-        network: str,
         images: dict[str, TaskImages],
     ) -> None:
         self.dataset = dataset
         self.logs = logs
-        self.network = network
         self.images = images
         self.workspaces: dict[str, Workspace] = {}
 
@@ -128,7 +124,7 @@ class LocalBenchmark:
             images=self.images[workspace_id],
         )
         self.workspaces[turn_id] = workspace
-        await start_workspace(workspace, self.network)
+        await start_workspace(workspace)
         return CodingWorkspace(container=workspace.name)
 
 

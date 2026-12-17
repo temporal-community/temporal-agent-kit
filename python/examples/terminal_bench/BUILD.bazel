@@ -76,10 +76,7 @@ py_library(
 py_library(
     name = "sandbox",
     srcs = ["sandbox.py"],
-    data = [
-        "sandbox/Caddyfile",
-        "sandbox/Dockerfile",
-    ],
+    data = ["sandbox/Dockerfile"],
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [

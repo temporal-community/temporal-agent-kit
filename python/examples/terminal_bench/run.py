@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import json
 import os
 import shutil
 import subprocess
-import sys
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
-from tempfile import mkdtemp
 
 from examples.terminal_bench.docker import (
     VERIFIER_ACTIVITY_TIMEOUT,
@@ -64,6 +61,33 @@ IMAGE_MANIFEST_SHA256 = (
 
 
 def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
+    git = ["git", "-C", str(dataset)]
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if revision != REVISION:
+        raise ValueError(f"Checkout must be at Terminal-Bench v4.1.0 ({REVISION}).")
+
+    paths = [dataset / "tasks" / task_id for task_id in task_ids]
+    changes = subprocess.check_output(
+        [
+            *git,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--",
+            *(str(path.relative_to(dataset)) for path in paths),
+        ],
+        text=True,
+    )
+    if changes or any(
+        not (path / filename).is_file()
+        for path in paths
+        for filename in ("task.toml", "instruction.md")
+    ):
+        raise ValueError(
+            "The selected tasks must be present and match the pinned checkout."
+        )
+
     return [
         ExperimentTask(
             id=task_id,
@@ -173,80 +197,3 @@ async def run_experiment(
                 for workspace in benchmark.workspaces.values()
             )
         )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("dataset", type=Path, help="Terminal-Bench v4.1.0 checkout")
-    parser.add_argument(
-        "--image-manifest",
-        type=Path,
-        required=True,
-        help="Official prebuilt-images.json",
-    )
-    parser.add_argument("--task", action="append", choices=TASKS)
-    parser.add_argument(
-        "--model",
-        action="append",
-        help="Claude API model ID",
-    )
-    parser.add_argument(
-        "--output", type=Path, help="Save the experiment result JSON here"
-    )
-    parser.add_argument(
-        "--plan", action="store_true", help="Print inputs without running"
-    )
-    args = parser.parse_args()
-
-    dataset = args.dataset.resolve()
-    tasks = list(dict.fromkeys(args.task or TASKS))
-    models = list(dict.fromkeys(args.model or MODELS))
-    git = ["git", "-C", str(dataset)]
-    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    if revision != REVISION:
-        parser.error(f"Checkout must be at Terminal-Bench v4.1.0 ({REVISION}).")
-    paths = [f"tasks/{task}" for task in tasks]
-    changes = subprocess.check_output(
-        [
-            *git,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored",
-            "--",
-            *paths,
-        ],
-        text=True,
-    )
-    if changes or any(
-        not (dataset / path / filename).is_file()
-        for path in paths
-        for filename in ("task.toml", "instruction.md")
-    ):
-        parser.error(
-            "The selected tasks must be present and match the pinned checkout."
-        )
-
-    try:
-        images = load_task_images(args.image_manifest, tasks)
-        cases = load_tasks(dataset, tasks)
-        request = build_experiment(cases, models)
-    except (OSError, ValueError, KeyError) as error:
-        parser.error(str(error))
-    if args.plan:
-        print(request.model_dump_json(indent=2))
-        return
-
-    if not os.getenv("ANTHROPIC_API_KEY", "").strip():
-        parser.error("Set ANTHROPIC_API_KEY to run the benchmark.")
-
-    logs = Path(mkdtemp(prefix="terminal-bench-results-"))
-    print(f"Trial logs are in {logs}", file=sys.stderr)
-    result = asyncio.run(run_experiment(request, dataset, logs, images))
-    output = args.output or logs / "experiment.json"
-    output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    print(f"Experiment result saved to {output.resolve()}", file=sys.stderr)
-
-
-if __name__ == "__main__":
-    main()

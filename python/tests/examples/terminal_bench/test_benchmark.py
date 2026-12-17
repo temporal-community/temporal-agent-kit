@@ -72,7 +72,6 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
     task = tmp_path / "tasks" / task_id
     task.mkdir(parents=True)
     (task / "task.toml").write_text("[environment]\ncpus = 1\nmemory_mb = 512\n")
-    (task / "instruction.md").write_text("Write the flight plan.")
     logs = tmp_path / "logs"
     logs.mkdir()
     executions = {}
@@ -109,10 +108,14 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
             "ANTHROPIC_BASE_URL", api.url.replace("127.0.0.1", "host.docker.internal")
         )
         monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-api-key")
-        request = run.build_experiment(
-            run.load_tasks(tmp_path, [task_id]),
-            ["claude-test-model"],
+        experiment_task = ExperimentTask(
+            id=task_id,
+            input={
+                "environment": {"id": task_id, "revision": run.REVISION},
+                "instructions": "Write the flight plan.",
+            },
         )
+        request = run.build_experiment([experiment_task], ["claude-test-model"])
         images = docker.TaskImages(
             environment=(
                 "harborframework/terminal-bench:"

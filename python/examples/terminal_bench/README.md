@@ -15,26 +15,51 @@ agent workflow closes, the [eval suite](evaluators.py) copies each task's
 declared artifacts to the same absolute paths in a fresh, offline verifier container.
 The published verifier supplies the reward that the suite uses to score the trial.
 
-Run these commands from the Agent Kit repository root.
+## Run from Python
+
+From the Agent Kit repository root, download the pinned task definitions and image manifest.
 
 ```sh
 git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench.git /tmp/terminal-bench
 curl -fL https://github.com/harbor-framework/terminal-bench/releases/download/v4.1.0/prebuilt-images.json -o /tmp/terminal-bench-images.json
-bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --image-manifest /tmp/terminal-bench-images.json --plan
 ```
 
-For a live run, start Docker and set `ANTHROPIC_API_KEY`. The runner starts its
-own local Temporal dev server and worker. The key is available to Claude Code and
-the tools it launches in the task container.
+Start Docker, make sure `temporal` is on your PATH, and set `ANTHROPIC_API_KEY`.
+The runner starts a local Temporal dev server and worker. Claude Code and its
+tools can access the key inside the task container. Docker pulls the
+digest-pinned `linux/amd64` images as needed. Use an amd64 host for verifiers
+that measure runtime.
 
 ```sh
-bazel run //python/examples/terminal_bench:run -- /tmp/terminal-bench --image-manifest /tmp/terminal-bench-images.json
+uv run --directory python --python 3.13 --locked --no-dev --extra claude-agent-sdk --extra experiments python - <<'PYTHON'
+import asyncio
+from pathlib import Path
+from tempfile import mkdtemp
+
+from examples.terminal_bench.run import (
+    MODELS,
+    TASKS,
+    build_experiment,
+    load_task_images,
+    load_tasks,
+    run_experiment,
+)
+
+dataset = Path("/tmp/terminal-bench")
+task_ids = list(TASKS)
+tasks = load_tasks(dataset, task_ids)
+images = load_task_images(Path("/tmp/terminal-bench-images.json"), task_ids)
+experiment = build_experiment(tasks, list(MODELS))
+
+logs = Path(mkdtemp(prefix="terminal-bench-results-"))
+print(f"Trial logs will be saved to {logs}", flush=True)
+result = asyncio.run(run_experiment(experiment, dataset, logs, images))
+output = logs / "experiment.json"
+output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+print(f"Experiment result saved to {output}")
+PYTHON
 ```
 
-Docker pulls the official digest-pinned `linux/amd64` images as needed. Use an
-amd64 host when comparing scores from verifiers that measure runtime.
-
-Use `--task cargo-flight-dispatch` for a two-trial smoke run. Repeat `--model`
-to specify different Claude models. The runner prints the location of the trial
-artifacts, verifier logs, and experiment result. Use `--output` to save the result
-JSON at a specific path. The `--plan` command can run without credentials or Docker.
+Set `task_ids = ["cargo-flight-dispatch"]` for a two-trial smoke run.
+Pass a different list of Claude model IDs to `build_experiment` to compare other
+models.

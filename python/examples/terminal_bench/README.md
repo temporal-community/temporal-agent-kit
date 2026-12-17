@@ -1,11 +1,11 @@
 # Terminal-Bench agent experiment
 
 Compare Claude model variants on ten published Terminal-Bench 4.1 tasks.
-The [loader](workspaces.py) reads each task's `instruction.md` into a reusable
+The [loader](run.py) reads each task's `instruction.md` into a reusable
 experiment task. The [runner](run.py) groups the tasks into a dataset and supplies
 `to_coding_message` as the experiment's `task_adapter`. The adapter sends the
 instructions and the workspace ID to the [coding agent's](workflow.py) `solve`
-handler. The [Claude SDK connector](sandbox.py) starts Claude Code and its built-in
+handler. The [Claude SDK connector](docker.py) starts Claude Code and its built-in
 tools inside the trial container. The container image layers the Claude CLI onto
 the task's published environment image, preserving the working directory and
 dependencies from the task's Dockerfile. Claude Code calls the Anthropic API from

@@ -10,10 +10,13 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 
 with workflow.unsafe.imports_passed_through():
-    from examples.terminal_bench import workspaces
-    from examples.terminal_bench.docker_tools import (
+    from examples.terminal_bench.docker import (
         CONTAINER_START_TIMEOUT_SECONDS,
+        VERIFIER_ACTIVITY_TIMEOUT,
+        Workspace,
+        current_benchmark,
         docker,
+        remove_workspace,
     )
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import MessageHandlerError
@@ -22,13 +25,13 @@ with workflow.unsafe.imports_passed_through():
 
 @agent.activity_evaluator_defn(
     activity_config=workflow.ActivityConfig(
-        start_to_close_timeout=workspaces.VERIFIER_ACTIVITY_TIMEOUT,
+        start_to_close_timeout=VERIFIER_ACTIVITY_TIMEOUT,
         retry_policy=RetryPolicy(maximum_attempts=1),
     ),
 )
 async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[float]:
     errors = evaluation.turn_events.source_events.of_type(MessageHandlerError).errors
-    local = workspaces.current_benchmark.get()
+    local = current_benchmark.get()
     workspace = local.workspaces.get(evaluation.turn_id)
     try:
         if errors:
@@ -41,7 +44,7 @@ async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[f
         return EvaluatorResult(status="completed", value=reward)
     finally:
         if workspace is not None:
-            await workspaces.remove_workspace(workspace)
+            await remove_workspace(workspace)
             del local.workspaces[evaluation.turn_id]
 
 
@@ -50,7 +53,7 @@ class TerminalBenchEvals:
     checks = (Check(terminal_bench_reward, passes=lambda reward: reward == 1),)
 
 
-async def _verify_workspace(workspace: workspaces.Workspace) -> float:
+async def _verify_workspace(workspace: Workspace) -> float:
     artifacts = workspace.logs / "artifacts"
     artifacts.mkdir()
     for source in workspace.config["artifacts"]:
@@ -69,7 +72,7 @@ async def _verify_workspace(workspace: workspaces.Workspace) -> float:
     return await _verify_artifacts(workspace, artifacts)
 
 
-async def _verify_artifacts(workspace: workspaces.Workspace, artifacts: Path) -> float:
+async def _verify_artifacts(workspace: Workspace, artifacts: Path) -> float:
     verifier = workspace.config["verifier"]
     resources = workspace.config["environment"] | verifier.get("environment", {})
     name = f"{workspace.name}-verifier"

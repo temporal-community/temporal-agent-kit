@@ -9,25 +9,21 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkdtemp
 
-from examples.terminal_bench.evaluators import TerminalBenchEvals
-from examples.terminal_bench.sandbox import DockerClaudeConnector
-from examples.terminal_bench.workflow import CodingAgent, CodingTask
-from examples.terminal_bench.workspaces import (
-    MODELS,
-    REVISION,
-    TASK_QUEUE,
-    TASKS,
-    TRIAL_TIMEOUT,
+from examples.terminal_bench.docker import (
+    VERIFIER_ACTIVITY_TIMEOUT,
+    DockerClaudeConnector,
     LocalBenchmark,
     TaskImages,
     current_benchmark,
-    load_tasks,
     remove_workspace,
 )
+from examples.terminal_bench.evaluators import TerminalBenchEvals
+from examples.terminal_bench.workflow import SOLVE_TIMEOUT, CodingAgent, CodingTask
 from temporal_agent_kit.agent_protocol import AgentMessage
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
     AgentKitConnectionHooks,
@@ -45,9 +41,41 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+REVISION = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
+TASKS = (
+    "batched-eval-parity",
+    "cargo-flight-dispatch",
+    "coq-block-bound",
+    "distributed-dedup",
+    "mp-checkpoint-consolidation",
+    "ontology-kg-querying",
+    "production-planning",
+    "telecom-entity-resolution",
+    "vf2-speedup-networkx",
+    "wal-recovery-ordering",
+)
+MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
+TASK_QUEUE = "terminal-bench"
+# Reserve a minute for the child workflows to start and close.
+TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
 IMAGE_MANIFEST_SHA256 = (
     "49a2b9ce70dbbb957f3eaf74c737ccb8c6d68b3167d4ccfb5c58762a9726b289"
 )
+
+
+def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
+    return [
+        ExperimentTask(
+            id=task_id,
+            input={
+                "environment": {"id": task_id, "revision": REVISION},
+                "instructions": (
+                    dataset / "tasks" / task_id / "instruction.md"
+                ).read_text(encoding="utf-8"),
+            },
+        )
+        for task_id in task_ids
+    ]
 
 
 def load_task_images(manifest: Path, tasks: list[str]) -> dict[str, TaskImages]:

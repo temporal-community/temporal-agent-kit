@@ -3533,6 +3533,9 @@ class AgentWorkflowRunner:
         if tool_id is None:
             tool_id = _new_scope_id("tool")
 
+        if inspect.ismethod(tool_callable) and getattr(tool_callable, "__agent_activity_tool__", False):
+            tool_callable = tool_callable.__func__
+
         return tool_callable(tool_id, *args, injections=injections or {}, **kwargs)
 
     # -- Internal -----------------------------------------------------------
@@ -3823,7 +3826,7 @@ def activity_tool_defn(
             **kwargs: Any,
         ) -> asyncio.Task[_R]:
             async def _run() -> _R:
-                bound = sig.model_sig.bind(*sig.model_args(args), **kwargs)
+                bound = sig.model_sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 model_input = dict(bound.arguments)
 
@@ -3888,11 +3891,10 @@ def activity_tool_defn(
 
             return _run_with_scope(_run(), options=ToolScopeOptions())
 
-        wrapper = sig.wrap_dispatch(dispatch)
-        _apply_model_facing_views(wrapper, user_fn, sig, tool_name)
-        wrapper.activity = the_activity  # type: ignore[attr-defined]
-        wrapper.__agent_activity_tool__ = True  # type: ignore[attr-defined]
-        return cast("Callable[_P, asyncio.Task[_R]]", wrapper)
+        _apply_model_facing_views(dispatch, user_fn, sig, tool_name)
+        dispatch.activity = the_activity  # type: ignore[attr-defined]
+        dispatch.__agent_activity_tool__ = True  # type: ignore[attr-defined]
+        return cast("Callable[_P, asyncio.Task[_R]]", dispatch)
 
     return decorator
 

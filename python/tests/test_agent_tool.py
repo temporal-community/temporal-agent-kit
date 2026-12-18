@@ -49,6 +49,7 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.agent import Injected
 from temporal_agent_kit.agent_workflow import _injected_param_names
+from temporal_agent_kit.plugin import AgentKitPlugin
 
 
 # ---------------------------------------------------------------------------
@@ -56,10 +57,13 @@ from temporal_agent_kit.agent_workflow import _injected_param_names
 # ---------------------------------------------------------------------------
 
 
-@agent.activity_tool_defn()
-async def echo_activity_tool(text: str) -> str:
-    """An activity tool: runs in the activity worker, publishes from within."""
-    return f"act:{text}"
+class LookupTools:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    @agent.activity_tool_defn()
+    async def lookup(self, input: TextMessage) -> str:
+        return f"{self.prefix}:{input.text}"
 
 
 @agent.tool_defn()
@@ -161,8 +165,8 @@ class ToolProbeAgent:
         # Activity tool: run_tool parks the per-call id, the decorator's
         # dispatcher executes the durable activity and ferries the
         # TurnStreamContext in. Two calls → two distinct ids.
-        await self._runner.run_tool(echo_activity_tool, text, tool_id="act-1")
-        await self._runner.run_tool(echo_activity_tool, text)
+        await self._runner.run_tool(LookupTools("workflow").lookup, message, tool_id="act-1")
+        await self._runner.run_tool(LookupTools.lookup, message)
 
         # Workflow tool: invoked directly; publishes inline.
         await self._runner.run_tool(echo_workflow_tool, text, tool_id="wf-1")
@@ -247,8 +251,8 @@ async def client_and_queue():
         env.client,
         task_queue=task_queue,
         workflows=[ToolProbeAgent],
+        plugins=[AgentKitPlugin(tools=[LookupTools("worker").lookup])],
         activities=[
-            agent.tool_activity(echo_activity_tool),
             agent.tool_activity(issue_receipt),
             agent.tool_activity(activity_until_cancelled),
             agent.tool_activity(activity_never_reporting_back),
@@ -308,12 +312,14 @@ async def test_activity_and_workflow_tools_publish_lifecycle(client_and_queue):
     by_id_end = {e.tool_id: e for e in ends}
     (generated_id,) = by_id_start.keys() - {"act-1", "wf-1"}
     assert uuid.UUID(generated_id).version == 4
+    assert by_id_start[generated_id].tool_name == "lookup"
+    assert by_id_end[generated_id].tool_output == "worker:ping"
     assert by_id_start.keys() == by_id_end.keys()
 
     # Activity tool: name + input captured inside the activity; output from the run.
-    assert by_id_start["act-1"].tool_name == "echo_activity_tool"
-    assert by_id_start["act-1"].tool_input == {"text": "ping"}
-    assert by_id_end["act-1"].tool_output == "act:ping"
+    assert by_id_start["act-1"].tool_name == "lookup"
+    assert by_id_start["act-1"].tool_input == {"input": {"text": "ping"}}
+    assert by_id_end["act-1"].tool_output == "worker:ping"
 
     # Workflow tool: published in-process.
     assert by_id_start["wf-1"].tool_name == "echo_workflow_tool"

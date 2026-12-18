@@ -3,15 +3,17 @@
 Compare two Claude model variants on Cargo Flight Dispatch from Terminal-Bench v4.1.0.
 The [loader](run.py) reads the task's `instruction.md` into the shared
 `TaskInput` model. When building the experiment, the runner constructs a typed
-`CodingTask` from the instructions and task ID, then gives the dataset a message
-for the [coding agent's](workflow.py) `solve` handler. The [Claude SDK connector](docker.py) starts Claude Code and its built-in
+`CodingTask` from the instructions and task ID. `ExperimentBuilder` uses its payload
+to create a message for the [coding agent's](workflow.py) `solve` handler and sets
+`TerminalBenchEvals` as the dataset's default suite. The [Claude SDK connector](docker.py)
+starts Claude Code and its built-in
 tools inside the published task container. The runner downloads a pinned Linux
 Claude Code executable once per experiment and bind-mounts it read-only into
 each trial container. Claude Code calls the Anthropic API from the container.
 Agent Kit records model interactions and tool calls on the turn. After the
 agent workflow closes, the [eval suite](evaluators.py) copies the task's
 declared artifacts to the same absolute paths in a fresh, offline verifier container.
-The published verifier supplies the reward that the suite uses to score the trial.
+The published verifier supplies the reward. The suite's check passes when the reward equals 1.
 
 ## Task files and images
 

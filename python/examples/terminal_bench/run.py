@@ -20,20 +20,19 @@ from examples.terminal_bench.docker import (
 )
 from examples.terminal_bench.evaluators import TerminalBenchEvals
 from examples.terminal_bench.workflow import SOLVE_TIMEOUT, CodingAgent, CodingTask
-from temporal_agent_kit.agent_protocol import AgentMessage
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
     AgentKitConnectionHooks,
     ClaudeAgentSDKPlugin,
 )
 from temporal_agent_kit.evals import (
     AgentExperiment,
-    AgentExperimentInput,
     AgentExperimentResult,
     AgentVariant,
-    ExperimentDataset,
+    ExperimentBuilder,
     ExperimentTask,
     TaskInput,
 )
+from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -84,29 +83,22 @@ def build_experiment(
     tasks: list[ExperimentTask],
     models: list[str],
 ) -> AgentExperimentInput:
-    prepared_tasks = []
+    builder = ExperimentBuilder(
+        agent="CodingAgent",
+        agent_task_queue=TASK_QUEUE,
+        default_eval_suite=TerminalBenchEvals,
+        dataset_id=f"terminal-bench@{REVISION}",
+        max_concurrency=1,
+        trial_timeout_seconds=int(TRIAL_TIMEOUT.total_seconds()),
+    )
+    for model in models:
+        builder.variant(AgentVariant(id=model, start_data={"model": model}))
     for task in tasks:
         if task.input is None:
             raise ValueError(f"Missing Terminal-Bench input: {task.id}")
         payload = CodingTask(instructions=task.input.instructions, workspace_id=task.id)
-        message = AgentMessage(type="solve", payload=payload.model_dump(mode="json"))
-        prepared_tasks.append(
-            task.model_copy(update={"input": None, "message": message})
-        )
-
-    return AgentExperimentInput(
-        agent="CodingAgent",
-        agent_task_queue=TASK_QUEUE,
-        default_eval_suite="TerminalBenchEvals",
-        dataset=ExperimentDataset(
-            id=f"terminal-bench@{REVISION}", tasks=prepared_tasks
-        ),
-        variants=[
-            AgentVariant(id=model, start_data={"model": model}) for model in models
-        ],
-        max_concurrency=1,
-        trial_timeout_seconds=int(TRIAL_TIMEOUT.total_seconds()),
-    )
+        builder.task(task.id, handler="solve", payload=payload.model_dump(mode="json"))
+    return builder.build()
 
 
 async def run_experiment(

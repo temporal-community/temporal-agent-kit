@@ -16,9 +16,9 @@ py_library(
         ":evaluators",
         ":workflow",
         "//python/temporal_agent_kit:plugin",
-        "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/claude_agent_sdk:__init__",
         "//python/temporal_agent_kit/evals:__init__",
+        "//python/temporal_agent_kit/evals:agent_experiment",
         "@pypi//temporalio",
     ],
 )

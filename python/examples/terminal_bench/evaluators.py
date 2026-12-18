@@ -20,7 +20,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit import agent
     from temporal_agent_kit.agent_protocol import MessageHandlerError
-    from temporal_agent_kit.evals import Check, EvaluatorInput, EvaluatorResult
+    from temporal_agent_kit.evals import Check, Equals, EvalSuite, EvaluatorInput, EvaluatorResult
 
 
 @agent.activity_evaluator_defn(
@@ -49,8 +49,8 @@ async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[f
 
 
 @agent.eval_suite_defn
-class TerminalBenchEvals:
-    checks = (Check(terminal_bench_reward, passes=lambda reward: reward == 1),)
+class TerminalBenchEvals(EvalSuite):
+    checks = (Check(terminal_bench_reward, criterion=Equals(1)),)
 
 
 async def _verify_workspace(workspace: Workspace) -> float:

@@ -118,14 +118,19 @@ def _run_with_scope(
     return asyncio.create_task(work, context=context)
 
 
-def _new_model_interaction_id() -> str:
+def _new_scope_id(name: str) -> str:
     instance = workflow.instance()
-    stream = getattr(instance, "__agent_kit_model_interaction_random", None)
+    attribute = f"__agent_kit_{name.replace('-', '_')}_random"
+    stream = getattr(instance, attribute, None)
     if stream is None:
-        stream = workflow.new_random("agent-kit.model-interaction")
-        instance.__agent_kit_model_interaction_random = stream
+        stream = workflow.new_random(f"agent-kit.{name}")
+        setattr(instance, attribute, stream)
 
     return str(UUID(int=stream.getrandbits(128), version=4))
+
+
+def _new_model_interaction_id() -> str:
+    return _new_scope_id("model-interaction")
 
 
 def _prepare_tool(tool_id: str) -> None:

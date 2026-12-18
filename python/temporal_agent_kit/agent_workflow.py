@@ -133,6 +133,7 @@ from temporal_agent_kit.scopes import (
     ModelInteractionScope,
     ToolScope,
     ToolScopeOptions,
+    _new_scope_id,
     _prepare_tool,
     _run_with_scope,
 )
@@ -3530,7 +3531,7 @@ class AgentWorkflowRunner:
         object so ``tool_start`` means "now executing."
         """
         if tool_id is None:
-            tool_id = str(workflow.uuid4())
+            tool_id = _new_scope_id("tool")
 
         return tool_callable(tool_id, *args, injections=injections or {}, **kwargs)
 

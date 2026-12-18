@@ -1,11 +1,12 @@
 // ABOUTME: Asserts how an experiment's event stream folds into its progress: each trial through its
 // agent, eval suite and end, frames a reconnect replays read once, and the figures the console
-// draws while it runs: outcomes, time left, cost so far and projected, all failing, and stopping.
+// draws while it runs: outcomes, time left, cost so far and projected, all failing, and stopping;
+// and the same figures from a stopped experiment's result.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { ALL_FAILING_AFTER, ProgressFold, partialResult, pendingStep, progressFigures } from "./experimentProgress.ts";
+import { ALL_FAILING_AFTER, ProgressFold, endedFigures, partialResult, pendingStep, progressFigures } from "./experimentProgress.ts";
 
 const RUN = { workflow_id: "agent-experiment-1", run_id: "run-1", created_at: 0, closed_at: null, execution_status: "RUNNING", closed: false, summary: null, stop: null };
 const MATRIX = { tasks: ["refund", "status"], variants: ["baseline", "concise"], repetitions: 2 };
@@ -121,5 +122,21 @@ describe("experiment progress", () => {
     assert.equal(figures.agentRunning, 1);
     assert.equal(figures.notStarted, 4);
     assert.equal(figures.projectedUsd?.toFixed(2), "0.07");
+  });
+
+  it("reads_how_far_a_stopped_experiment_got_from_its_result", () => {
+    const outcomes = [scored("pass", 0.04), scored("fail", 0.02), { status: "stopped", agent: exec("agent"), eval: null }, { status: "not_run" }];
+    const trials = [1, 2].flatMap((r) => MATRIX.tasks.flatMap((t) => MATRIX.variants.map((v) => ref(t, v, r))));
+    const result = { experiment_id: RUN.workflow_id, experiment_run_id: RUN.run_id, trials: trials.map((trial, i) => ({ trial, outcome: outcomes[Math.min(i, 3)] })), stop: null };
+    const closed = { ...RUN, execution_status: "COMPLETED", closed: true, created_at: T0 / 1000, closed_at: T0 / 1000 + 90 };
+    const figures = endedFigures(closed, result, MATRIX, VERDICT, "exclude");
+    assert.equal(figures.total, 8);
+    assert.equal(figures.ended, 3, "a pass, a fail and one cut short ran; five never started");
+    assert.equal(figures.notStarted, 5);
+    assert.equal(figures.outcomes.stopped, 1);
+    assert.deepEqual([figures.passed, figures.counted], [1, 2]);
+    assert.equal(figures.elapsedMs, 90_000);
+    assert.equal(figures.leftMs, null);
+    assert.equal(figures.projectedUsd, figures.costUsd, "nothing more will run");
   });
 });

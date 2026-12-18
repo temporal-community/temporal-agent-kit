@@ -2,7 +2,8 @@
   /* A running experiment's progress, from its event stream: how many trials have ended and how,
      how many run and are still to start, how it is passing so far, the time and cost left, and
      the same for each agent variant. When every counted trial so far has failed, it says so and
-     offers the stop. */
+     offers the stop. Once it has closed, the same from its result: how far it got before it
+     stopped or completed, how long it ran, and what it cost. */
   import type { ExperimentRun } from "$lib/api/types";
   import Chip from "$lib/components/primitives/Chip.svelte";
   import MetricStrip from "$lib/components/primitives/MetricStrip.svelte";
@@ -15,74 +16,119 @@
   interface Props {
     run: ExperimentRun;
     figures: ProgressFigures;
-    /** Whether the experiment has been asked to stop: nothing more will start. */
-    stopping: boolean;
+    /** Stopping: asked to stop, nothing more starts. Stopped and completed: it has closed. */
+    phase: "running" | "stopping" | "stopped" | "completed";
     /** The first section's number in the pane. */
     index: number;
     onStop?: (trigger: HTMLElement) => void;
   }
 
-  let { run, figures, stopping, index, onStop }: Props = $props();
+  let { run, figures, phase, index, onStop }: Props = $props();
+
+  const live = $derived(phase === "running" || phase === "stopping");
+  const stopping = $derived(phase === "stopping");
 
   const running = $derived(figures.agentRunning + figures.evalRunning);
   const left = $derived(figures.total - figures.ended);
 
-  /* The bar's parts, in the order they fill from the start: ended, then running, then not
-     started, which is the bar's own track. */
-  const segments = $derived([
-    { key: "pass", label: "Passed", n: figures.outcomes.pass },
-    { key: "fail", label: "Failed", n: figures.outcomes.fail },
-    { key: "agentError", label: "Agent error", n: figures.outcomes.agentError },
-    { key: "evalError", label: "Eval error", n: figures.outcomes.evalError },
-    { key: "stopped", label: "Stopped", n: figures.outcomes.stopped },
-    { key: "agent", label: "Agent running", n: figures.agentRunning },
-    { key: "eval", label: "Eval suite running", n: figures.evalRunning }
-  ]);
-  const legend = $derived([
-    ...segments.filter((s) => s.n > 0 || s.key === "pass" || s.key === "fail"),
-    { key: "waiting", label: stopping ? "Won't run" : "Not started", n: figures.notStarted }
-  ]);
-  const barLabel = $derived(legend.map((s) => `${s.n} ${s.label.toLowerCase()}`).join(", "));
+  type Part = { key: string; label: string; n: number };
+  type Counts = Pick<ProgressFigures, "outcomes" | "agentRunning" | "evalRunning" | "notStarted">;
+
+  /* A bar's parts, in the order they fill from the start: ended, then running, then not started,
+     which is the bar's own track. The overall bar and each agent variant's draw the same parts,
+     keyed once by the overall bar's legend. */
+  const waitingLabel = $derived(live ? (stopping ? "Won't run" : "Not started") : "Not run");
+  const partsOf = (c: Counts): Part[] => [
+    { key: "pass", label: "Passed", n: c.outcomes.pass },
+    { key: "fail", label: "Failed", n: c.outcomes.fail },
+    { key: "agentError", label: "Agent error", n: c.outcomes.agentError },
+    { key: "evalError", label: "Eval error", n: c.outcomes.evalError },
+    { key: "stopped", label: "Stopped", n: c.outcomes.stopped },
+    { key: "agent", label: "Agent running", n: c.agentRunning },
+    { key: "eval", label: "Eval suite running", n: c.evalRunning },
+    { key: "waiting", label: waitingLabel, n: c.notStarted }
+  ];
+  const labelOf = (parts: Part[]) =>
+    parts
+      .filter((p) => p.n > 0)
+      .map((p) => `${p.n} ${p.label.toLowerCase()}`)
+      .join(", ");
+
+  const parts = $derived(partsOf(figures));
+  const legend = $derived(parts.filter((p) => p.n > 0 || p.key === "pass" || p.key === "fail" || p.key === "waiting"));
 
   const title = $derived(
-    stopping
+    phase === "stopping"
       ? `Stopping: ${count(running, "trial")} still settling, ${count(figures.notStarted, "trial")} won't start`
-      : `${figures.ended.toLocaleString()} of ${count(figures.total, "trial")} ended, ${running.toLocaleString()} running, ${figures.notStarted.toLocaleString()} not started`
+      : phase === "stopped"
+        ? `${figures.ended.toLocaleString()} of ${count(figures.total, "trial")} ran before it stopped, ${figures.outcomes.stopped.toLocaleString()} of them cut short; ${figures.notStarted.toLocaleString()} never started`
+        : phase === "completed"
+          ? `All ${count(figures.total, "trial")} ran`
+          : `${figures.ended.toLocaleString()} of ${count(figures.total, "trial")} ended, ${running.toLocaleString()} running, ${figures.notStarted.toLocaleString()} not started`
   );
 
-  const metrics = $derived<Metric[]>([
-    {
-      label: "Passing so far",
-      value: figures.counted ? pct(figures.passed / figures.counted) : "—",
-      tone: figures.counted ? "strong" : "pending",
-      note: figures.counted ? `${figures.passed} of ${count(figures.counted, "counted trial")}, by what Pass counts on the reports` : "No trial has ended yet"
-    },
-    {
-      label: "Time left",
-      value: stopping ? "Stopping" : figures.leftMs === null ? "—" : `≈ ${formatDuration(figures.leftMs / 1000)}`,
-      tone: figures.leftMs === null ? "pending" : "neutral",
-      note: stopping
-        ? "No further trial starts"
-        : figures.leftMs === null || figures.perMinute === null || figures.elapsedMs === null
-          ? `Estimated once ${ESTIMATE_AFTER} trials have ended`
-          : `${count(left, "trial")} left at ${figures.perMinute.toFixed(1)} a minute, the rate in its ${formatDuration(figures.elapsedMs / 1000)} so far`
-    },
-    {
-      label: "Cost so far",
-      value: usd(figures.costUsd),
-      tone: figures.costUsd === null ? "pending" : "cost",
-      note: `The agent's model calls in ${count(figures.ended, "ended trial")}`
-    },
-    {
-      label: stopping ? "Final cost" : "Projected cost",
-      value: usd(figures.projectedUsd),
-      tone: figures.projectedUsd === null ? "pending" : "cost",
-      note: figures.projectedUsd === null ? "Projected once each agent variant has a priced trial" : stopping ? "Trials that won't run cost nothing" : "If each trial left costs its agent variant's mean so far"
-    }
-  ]);
+  const ranFor = $derived(figures.elapsedMs === null ? "—" : formatDuration(figures.elapsedMs / 1000));
+
+  const metrics = $derived<Metric[]>(live ? liveMetrics() : endedMetrics());
+
+  function endedMetrics(): Metric[] {
+    return [
+      {
+        label: "Passed",
+        value: figures.counted ? pct(figures.passed / figures.counted) : "—",
+        tone: figures.counted ? "strong" : "pending",
+        note: figures.counted ? `${figures.passed} of ${count(figures.counted, "counted trial")}, by what Pass counts on the reports` : "No trial was counted"
+      },
+      {
+        label: "Ran for",
+        value: ranFor,
+        tone: figures.elapsedMs === null ? "pending" : "neutral",
+        note: figures.perMinute === null ? "From its start to its close" : `From its start to its close, ${figures.perMinute.toFixed(1)} trials a minute`
+      },
+      {
+        label: "Cost",
+        value: usd(figures.costUsd),
+        tone: figures.costUsd === null ? "pending" : "cost",
+        note: phase === "stopped" ? "The agent's model calls in the trials that ran; trials that never started cost nothing" : "The agent's model calls in every trial"
+      }
+    ];
+  }
+
+  function liveMetrics(): Metric[] {
+    return [
+      {
+        label: "Passing so far",
+        value: figures.counted ? pct(figures.passed / figures.counted) : "—",
+        tone: figures.counted ? "strong" : "pending",
+        note: figures.counted ? `${figures.passed} of ${count(figures.counted, "counted trial")}, by what Pass counts on the reports` : "No trial has ended yet"
+      },
+      {
+        label: "Time left",
+        value: stopping ? "Stopping" : figures.leftMs === null ? "—" : `≈ ${formatDuration(figures.leftMs / 1000)}`,
+        tone: figures.leftMs === null ? "pending" : "neutral",
+        note: stopping
+          ? "No further trial starts"
+          : figures.leftMs === null || figures.perMinute === null || figures.elapsedMs === null
+            ? `Estimated once ${ESTIMATE_AFTER} trials have ended`
+            : `${count(left, "trial")} left at ${figures.perMinute.toFixed(1)} a minute, the rate in its ${formatDuration(figures.elapsedMs / 1000)} so far`
+      },
+      {
+        label: "Cost so far",
+        value: usd(figures.costUsd),
+        tone: figures.costUsd === null ? "pending" : "cost",
+        note: `The agent's model calls in ${count(figures.ended, "ended trial")}`
+      },
+      {
+        label: stopping ? "Final cost" : "Projected cost",
+        value: usd(figures.projectedUsd),
+        tone: figures.projectedUsd === null ? "pending" : "cost",
+        note: figures.projectedUsd === null ? "Projected once each agent variant has a priced trial" : stopping ? "Trials that won't run cost nothing" : "If each trial left costs its agent variant's mean so far"
+      }
+    ];
+  }
 </script>
 
-{#if figures.allFailing && !stopping}
+{#if figures.allFailing && phase === "running"}
   <div class="pad">
     <div class="callout-warning failing" role="alert">
       <div class="failing-text">
@@ -99,14 +145,7 @@
 {/if}
 
 <ExperimentSection {index} label="Progress" {title}>
-  <div class="bar" role="img" aria-label={barLabel}>
-    {#each segments as segment (segment.key)}
-      {#if segment.n > 0}
-        <span class={["segment", segment.key]} style:flex-grow={segment.n}></span>
-      {/if}
-    {/each}
-    {#if figures.notStarted > 0}<span class="segment waiting" style:flex-grow={figures.notStarted}></span>{/if}
-  </div>
+  {@render bar(parts, "bar")}
   <div class="legend" aria-hidden="true">
     {#each legend as item (item.key)}
       <span class="key"><span class={["swatch", item.key]}></span>{item.label} <span class="n">{item.n.toLocaleString()}</span></span>
@@ -114,21 +153,27 @@
   </div>
   <MetricStrip grid metrics={metrics} />
   {#snippet footer()}
-    Time left is the trials still to run at the rate trials have ended so far. Costs are the agent's model calls only, a trial whose usage
-    couldn't be priced counted at its agent variant's mean; evaluator calls are not priced. The reports beside this fill in as trials end.
+    {#if live}Time left is the trials still to run at the rate trials have ended so far.{/if}
+    Costs are the agent's model calls only, a trial whose usage couldn't be priced counted at its agent variant's mean; evaluator calls are not
+    priced.{#if live} The reports beside this fill in as trials end.{/if}
   {/snippet}
 </ExperimentSection>
 
-<ExperimentSection index={index + 1} label="By agent variant" title="How far along each agent variant is, how it is passing, and where its cost is heading" flush>
+<ExperimentSection
+  index={index + 1}
+  label="By agent variant"
+  title={live ? "How far along each agent variant is, how it is passing, and where its cost is heading" : "How far each agent variant got, how it passed, and what it cost"}
+  flush
+>
   <div class="table-wrap">
     <table class="cells" aria-label={`Progress by agent variant in ${run.workflow_id}`}>
       <thead>
         <tr>
           <th scope="col">Agent variant</th>
           <th scope="col">Trials</th>
-          <th scope="col" class="end">Passing so far</th>
-          <th scope="col" class="end">Cost so far</th>
-          <th scope="col" class="end">Projected</th>
+          <th scope="col" class="end">{live ? "Passing so far" : "Passed"}</th>
+          <th scope="col" class="end">{live ? "Cost so far" : "Cost"}</th>
+          {#if live}<th scope="col" class="end">Projected</th>{/if}
         </tr>
       </thead>
       <tbody>
@@ -137,11 +182,7 @@
             <th scope="row"><span class="variant"><span class="swatch" style:background={variantHue(i)}></span><span class="mono name">{p.variant}</span></span></th>
             <td>
               <span class="trials">
-                <span class="mini" aria-hidden="true">
-                  <span class="segment ended" style:flex-grow={p.ended}></span>
-                  <span class="segment agent" style:flex-grow={p.running}></span>
-                  <span class="segment waiting" style:flex-grow={Math.max(0, p.trials - p.ended - p.running)}></span>
-                </span>
+                {@render bar(partsOf(p), "mini")}
                 <span class="figure">{p.ended}/{p.trials}</span>
               </span>
             </td>
@@ -149,13 +190,21 @@
               <span class="figure" title={p.counted ? `${p.passed} of ${count(p.counted, "counted trial")}` : "None counted yet"}>{p.counted ? pct(p.passed / p.counted) : "—"}</span>
             </td>
             <td class="end"><span class="figure muted">{usd(p.costUsd)}</span></td>
-            <td class="end"><span class="figure muted">{usd(p.projectedUsd)}</span></td>
+            {#if live}<td class="end"><span class="figure muted">{usd(p.projectedUsd)}</span></td>{/if}
           </tr>
         {/each}
       </tbody>
     </table>
   </div>
 </ExperimentSection>
+
+{#snippet bar(parts: Part[], size: "bar" | "mini")}
+  <span class={size} role="img" aria-label={labelOf(parts)}>
+    {#each parts as part (part.key)}
+      {#if part.n > 0}<span class={["segment", part.key]} style:flex-grow={part.n}></span>{/if}
+    {/each}
+  </span>
+{/snippet}
 
 <style>
   .pad {
@@ -208,8 +257,7 @@
     min-width: 0;
   }
 
-  .pass,
-  .ended {
+  .pass {
     background: var(--success);
   }
 
@@ -241,9 +289,8 @@
     background: var(--surface-3);
   }
 
-  .bar .agent,
-  .bar .eval,
-  .mini .agent {
+  .segment.agent,
+  .segment.eval {
     animation: running-breathe var(--duration-shimmer) var(--ease-in-out) infinite;
   }
 
@@ -254,9 +301,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .bar .agent,
-    .bar .eval,
-    .mini .agent {
+    .segment.agent,
+    .segment.eval {
       animation: none;
     }
   }

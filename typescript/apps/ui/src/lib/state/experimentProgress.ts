@@ -1,6 +1,7 @@
 // A running experiment's progress, folded from its event stream: which trials have ended and how,
 // which are running and in which step, whether it is stopping, and the figures the console shows
-// while it runs: time left, cost so far and projected. Pure, so it can be tested without a DOM.
+// while it runs: time left, cost so far and projected. The same figures, from a closed
+// experiment's result, say how far it got. Pure, so it can be tested without a DOM.
 
 import type {
   AgentExperimentResult,
@@ -142,6 +143,12 @@ export interface VariantProgress {
   /** Ended, however. */
   ended: number;
   running: number;
+  /** Its ended trials by outcome, its running ones by step, and the rest: the overall bar's
+      parts, for this variant alone. */
+  outcomes: Record<Outcome, number>;
+  agentRunning: number;
+  evalRunning: number;
+  notStarted: number;
   /** Counted under the pass criterion and eval error policy, and passing. */
   counted: number;
   passed: number;
@@ -159,13 +166,13 @@ export interface ProgressFigures {
   ended: number;
   agentRunning: number;
   evalRunning: number;
-  /** Neither ended nor running. */
+  /** Neither ended nor running: not started yet, or, once the experiment has closed, never run. */
   notStarted: number;
   counted: number;
   passed: number;
   /** None of at least `ALL_FAILING_AFTER` counted trials passed. */
   allFailing: boolean;
-  /** From the experiment's start to its latest event. */
+  /** From the experiment's start to its latest event, or to its close once it has closed. */
   elapsedMs: number | null;
   /** Ended trials a minute, so far. */
   perMinute: number | null;
@@ -183,6 +190,7 @@ const sum = (xs: (number | null)[]): number | null => {
   return known.length ? known.reduce((s, x) => s + x, 0) : null;
 };
 
+/** A running experiment's figures, from what its stream has said. */
 export function progressFigures(
   run: ExperimentRun,
   progress: ExperimentProgress,
@@ -190,30 +198,69 @@ export function progressFigures(
   criterion: PassCriterion,
   policy: EvalErrorPolicy
 ): ProgressFigures {
-  const result = partialResult(run, progress);
   const perVariant = matrix.tasks.length * matrix.repetitions;
-  const total = progress.total ?? perVariant * matrix.variants.length;
-  const outcomes: Record<Outcome, number> = { pass: 0, fail: 0, agentError: 0, evalError: 0, stopped: 0, notRun: 0 };
+  return figuresOf(partialResult(run, progress), matrix, criterion, policy, {
+    total: progress.total ?? perVariant * matrix.variants.length,
+    running: [...progress.running.values()],
+    closing: progress.stopping !== null || progress.end !== null,
+    elapsedMs: progress.startedAt !== null && progress.latestAt !== null ? Math.max(0, progress.latestAt - progress.startedAt) : null
+  });
+}
+
+/** A closed experiment's figures, from its result: every trial ran, or the stop kept it from it. */
+export function endedFigures(run: ExperimentRun, result: AgentExperimentResult, matrix: Matrix, criterion: PassCriterion, policy: EvalErrorPolicy): ProgressFigures {
+  return figuresOf(result, matrix, criterion, policy, {
+    total: result.trials.length,
+    running: [],
+    closing: true,
+    elapsedMs: run.closed_at === null ? null : Math.max(0, (run.closed_at - run.created_at) * 1000)
+  });
+}
+
+interface FigureState {
+  total: number;
+  running: RunningTrial[];
+  /** Stopping or ended: nothing more starts, so nothing is estimated or projected. */
+  closing: boolean;
+  elapsedMs: number | null;
+}
+
+function figuresOf(result: AgentExperimentResult, matrix: Matrix, criterion: PassCriterion, policy: EvalErrorPolicy, state: FigureState): ProgressFigures {
+  const perVariant = matrix.tasks.length * matrix.repetitions;
+  const none = (): Record<Outcome, number> => ({ pass: 0, fail: 0, agentError: 0, evalError: 0, stopped: 0, notRun: 0 });
+  const outcomes = none();
+  const byVariant = matrix.variants.map(none);
   const cells = cellsOf(result, matrix, { criterion, policy });
-  for (const row of cells) for (const cell of row) for (const o of cell.outcomes) outcomes[o] += 1;
+  for (const row of cells) {
+    row.forEach((cell, v) => {
+      for (const o of cell.outcomes) {
+        outcomes[o] += 1;
+        byVariant[v][o] += 1;
+      }
+    });
+  }
   const scores = variantScores(cells, matrix, 1);
   const costs = variantCosts(result, matrix, criterion);
-  const running = [...progress.running.values()];
-  const stopping = progress.stopping !== null || progress.end !== null;
+  /* A trial the stop kept from starting is in a closed experiment's result, but never ended. */
+  const ran = result.trials.filter((t) => t.outcome.status !== "not_run");
   /* An agent variant with trials to run and none priced yet: no projection holds without it. */
   let unpriced = false;
 
   const variants = matrix.variants.map((variant, v): VariantProgress => {
-    const ended = result.trials.filter((t) => t.trial.variant_id === variant).length;
-    const runningHere = running.filter((t) => t.trial.variant_id === variant).length;
+    const ended = ran.filter((t) => t.trial.variant_id === variant).length;
+    const runningHere = state.running.filter((t) => t.trial.variant_id === variant);
     const cost = costs[v];
-    const left = stopping ? 0 : Math.max(0, perVariant - ended);
+    const left = state.closing ? 0 : Math.max(0, perVariant - ended);
     if (left > 0 && cost.meanUsd === null) unpriced = true;
     return {
       variant,
       trials: perVariant,
       ended,
-      running: runningHere,
+      running: runningHere.length,
+      outcomes: byVariant[v],
+      agentRunning: runningHere.filter((t) => t.step === "agent").length,
+      evalRunning: runningHere.filter((t) => t.step === "eval").length,
+      notStarted: Math.max(0, perVariant - ended - runningHere.length),
       counted: scores[v].counted,
       passed: scores[v].passed,
       costUsd: cost.totalUsd,
@@ -221,25 +268,24 @@ export function progressFigures(
     };
   });
 
-  const ended = result.trials.length;
+  const ended = ran.length;
   const counted = scores.reduce((s, x) => s + x.counted, 0);
   const passed = scores.reduce((s, x) => s + x.passed, 0);
-  const elapsedMs = progress.startedAt !== null && progress.latestAt !== null ? Math.max(0, progress.latestAt - progress.startedAt) : null;
-  const perMinute = elapsedMs ? (ended / elapsedMs) * 60_000 : null;
-  const left = Math.max(0, total - ended);
-  const leftMs = !stopping && ended >= ESTIMATE_AFTER && perMinute ? (left / perMinute) * 60_000 : null;
+  const perMinute = state.elapsedMs ? (ended / state.elapsedMs) * 60_000 : null;
+  const left = Math.max(0, state.total - ended);
+  const leftMs = !state.closing && ended >= ESTIMATE_AFTER && perMinute ? (left / perMinute) * 60_000 : null;
 
   return {
-    total,
+    total: state.total,
     outcomes,
     ended,
-    agentRunning: running.filter((t) => t.step === "agent").length,
-    evalRunning: running.filter((t) => t.step === "eval").length,
-    notStarted: Math.max(0, total - ended - running.length),
+    agentRunning: state.running.filter((t) => t.step === "agent").length,
+    evalRunning: state.running.filter((t) => t.step === "eval").length,
+    notStarted: Math.max(0, state.total - ended - state.running.length),
     counted,
     passed,
     allFailing: counted >= ALL_FAILING_AFTER && passed === 0,
-    elapsedMs,
+    elapsedMs: state.elapsedMs,
     perMinute,
     leftMs,
     costUsd: sum(variants.map((v) => v.costUsd)),

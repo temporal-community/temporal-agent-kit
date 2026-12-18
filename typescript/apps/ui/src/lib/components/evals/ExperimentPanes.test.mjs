@@ -286,6 +286,31 @@ describe("experiment panes", () => {
     experiments.progress = {};
   });
 
+  it("the_experiment_pane_shows_how_far_a_stopped_experiment_got_and_what_it_cost", () => {
+    const stopped = { ...RUN, stop: { reason: "budget", requested_at: new Date().toISOString() } };
+    const cut = trials.map((t) =>
+      t.trial.repetition === 2 && t.trial.task_id === "order-status" ? { ...t, outcome: { status: "stopped", agent: t.outcome.agent, eval: null } } : t.trial.repetition === 3 ? { ...t, outcome: { status: "not_run" } } : t
+    );
+    open(stopped, { ...DETAIL, experiment: stopped, input: LIVE_INPUT, result: { ...DETAIL.result, trials: cut } });
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /8 of 12 trials ran before it stopped, 2 of them cut short; 4 never started/);
+    assert.match(body, /Passed[\s\S]*?Ran for[\s\S]*?Cost/);
+    assert.match(body, /Not run <span class="n[^"]*">4<\/span>/);
+    const minis = [...body.matchAll(/<span class="mini[^"]*" role="img" aria-label="([^"]*)"/g)].map((m) => m[1]);
+    assert.equal(minis.length, 2, "a bar for each agent variant");
+    for (const label of minis) assert.match(label, /1 stopped, 2 not run$/, "each with the overall bar's parts, for that variant alone");
+    assert.doesNotMatch(body, /Projected|Time left|None of the/, "nothing is left to estimate or stop");
+    assert.match(body, /03<\/span>Run/);
+  });
+
+  it("the_experiment_pane_sums_up_a_completed_experiment", () => {
+    open(RUN, { ...DETAIL, input: LIVE_INPUT });
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /All 12 trials ran/);
+    assert.match(body, /Ran for[\s\S]*?1m 00s/);
+    assert.doesNotMatch(body, /Stop experiment/);
+  });
+
   it("a_stopped_experiment_is_listed_and_named_as_stopped_with_its_reason", () => {
     const stopped = { ...RUN, stop: { reason: "budget", requested_at: new Date().toISOString() } };
     open(stopped, { ...DETAIL, experiment: stopped, input: LIVE_INPUT });

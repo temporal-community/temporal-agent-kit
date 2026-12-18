@@ -26,7 +26,7 @@
   import type { AgentExperimentInput, ExperimentRun } from "$lib/api/types";
   import JsonReply from "$lib/components/chat/JsonReply.svelte";
   import Chip from "$lib/components/primitives/Chip.svelte";
-  import { progressFigures } from "$lib/state/experimentProgress";
+  import { endedFigures, progressFigures } from "$lib/state/experimentProgress";
   import { inputMatrix, variantDifferences } from "$lib/state/experimentStats";
   import { experiments, statusOf } from "$lib/state/experiments.svelte";
   import ExperimentFrame from "./ExperimentFrame.svelte";
@@ -52,6 +52,16 @@
   });
   const canStop = $derived(live !== null && live.progress.stopping === null && live.progress.end === null);
 
+  /* How far it got, once it has closed with a result: the same view, read from every trial's
+     outcome. */
+  const ended = $derived.by(() => {
+    const run = experiments.current;
+    const detail = experiments.currentOpened?.detail;
+    const status = run ? statusOf(run) : null;
+    if (!run || !detail?.result || !detail.input || (status !== "completed" && status !== "stopped")) return null;
+    return { run, phase: status, figures: endedFigures(run, detail.result, inputMatrix(detail.input), experiments.criterion, experiments.policy) };
+  });
+
   /* The stop being confirmed: its counts follow the stream while the dialog is open. */
   let stopTrigger = $state<{ runId: string; element: HTMLElement | null } | null>(null);
   const stopTarget = $derived.by((): StopTarget | null => {
@@ -73,7 +83,7 @@
     if (live) await experiments.stop(live.run, reason);
   }
 
-  const firstSection = $derived(live ? 3 : 1);
+  const firstSection = $derived(live || ended ? 3 : 1);
 </script>
 
 <ExperimentFrame {api} head {onNewExperiment} actions={canStop ? actions : undefined}>
@@ -92,7 +102,9 @@
       </nav>
     {/if}
     {#if live}
-      <ExperimentProgress run={live.run} figures={live.figures} stopping={live.progress.stopping !== null} index={1} onStop={canStop ? askStop : undefined} />
+      <ExperimentProgress run={live.run} figures={live.figures} phase={live.progress.stopping !== null ? "stopping" : "running"} index={1} onStop={canStop ? askStop : undefined} />
+    {:else if ended}
+      <ExperimentProgress run={ended.run} figures={ended.figures} phase={ended.phase} index={1} />
     {/if}
     <ExperimentSection index={firstSection} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite}`}>
       <dl class="facts">

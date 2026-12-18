@@ -500,7 +500,9 @@ When every trial counted so far has failed, it says so. **Stop experiment** asks
 many running trials it cancels and how many won't start, and takes an optional reason. The
 reports fill in with the trials that have ended, and Experiment results marks the trials still
 running, each linked to its live session. A stopped experiment is listed as Stopped, with its
-reason.
+reason. Once an experiment has closed, stopped or completed, the pane keeps the same bar and
+per-variant table as a summary: how many trials ran, were cut short or never started, how they
+passed, how long it ran, and what it cost.
 
 The console reads `GET /api/experiments` and starts experiments with `POST /api/experiments`, by
 the agent's and suite's registry keys, on the suite's task queue. It follows a running

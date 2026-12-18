@@ -22,6 +22,7 @@ with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import AgentWorkflowRunner, agent
     from temporal_agent_kit.agent_protocol import (
         AgentConfig,
+        AgentMessage,
         ModelInteractionEnded,
         ModelInteractionStarted,
         TokenUsage,
@@ -49,11 +50,13 @@ with workflow.unsafe.imports_passed_through():
         Equals,
         EvaluatorInput,
         EvaluatorResult,
+        ExperimentDataset,
         ExperimentEvent,
         ExperimentStop,
         ExperimentSummary,
         StopExperimentAck,
         StopExperimentRequest,
+        TaskInput,
         TrialAgentFailed,
         TrialEvalFailed,
         TrialNotRun,
@@ -506,6 +509,39 @@ def test_trial_uuid_fills_only_whole_string_values():
     }
 
 
+@pytest.mark.parametrize("use_dataset", [False, True], ids=["inline", "dataset"])
+async def test_experiment_runs_a_prepared_task_for_two_variants(
+    experiment_env, use_dataset
+):
+    task = ExperimentTask(id="alpha", input=TaskInput(instructions="alpha"))
+    assert task.input is not None
+    payload = Request(text=task.input.instructions)
+    prepared_task = ExperimentTask(
+        id=task.id,
+        message=AgentMessage(type="reply", payload=payload.model_dump(mode="json")),
+    )
+
+    request = _input(
+        tasks=None if use_dataset else [prepared_task],
+        dataset=ExperimentDataset(id="support", tasks=[prepared_task]) if use_dataset else None,
+        variants=[{"id": "baseline"}, {"id": "concise", "start_data": {"suffix": "?"}}],
+    )
+    result = await experiment_env.execute_workflow(
+        AgentExperiment.run,
+        request,
+        id="prepared-task",
+        task_queue="experiments",
+    )
+
+    assert result.dataset_id == ("support" if use_dataset else None)
+    assert [trial.trial.variant_id for trial in result.trials] == ["baseline", "concise"]
+    replies = []
+    for trial in result.trials:
+        assert isinstance(trial.outcome, TrialScored)
+        replies.append(trial.outcome.result.observations["reply_text"].value)
+    assert replies == ["alpha!", "alpha?"]
+
+
 @pytest.mark.parametrize(
     ("default_suite", "first_task_suite"),
     [
@@ -515,14 +551,16 @@ def test_trial_uuid_fills_only_whole_string_values():
     ids=["default-with-override", "per-task-only"],
 )
 @pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("use_dataset", [False, True], ids=["inline", "dataset"])
 async def test_experiment_runs_the_suite_selected_by_each_task(
-    experiment_env, default_suite, first_task_suite
+    experiment_env, default_suite, first_task_suite, use_dataset
 ):
     request = (
         ExperimentBuilder(
             agent="ExperimentTestAgent",
             agent_task_queue="experiment-agents",
             default_eval_suite=default_suite,
+            dataset_id="support" if use_dataset else None,
         )
         .variant(AgentVariant(id="default"))
         .task("alpha", handler="reply", payload={"text": "alpha"}, **first_task_suite)
@@ -539,11 +577,17 @@ async def test_experiment_runs_the_suite_selected_by_each_task(
     handle = await experiment_env.start_workflow(
         AgentExperiment.run, request, id="task-suites", task_queue="experiments"
     )
-    alpha, beta = (await handle.result()).trials
+    result = await handle.result()
+    assert result.dataset_id == ("support" if use_dataset else None)
+    if not use_dataset:
+        assert "dataset_id" not in result.model_dump()
+    alpha, beta = result.trials
+    assert [alpha.trial.task_id, beta.trial.task_id] == ["alpha", "beta"]
     summary = await (await handle.describe()).memo_value(
         EXPERIMENT_MEMO, type_hint=ExperimentSummary
     )
     assert summary.eval_suite is None
+    assert summary.tasks == 2
     assert isinstance(alpha.outcome, TrialScored)
     assert isinstance(beta.outcome, TrialScored)
     assert set(alpha.outcome.result.checks) == {"count_replies"}
@@ -557,12 +601,14 @@ class RemoteQueueEvals(EvalSuite):
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_a_suite_runs_on_the_task_queue_its_worker_polls(experiment_env):
+@pytest.mark.parametrize("use_dataset", [False, True], ids=["inline", "dataset"])
+async def test_a_suite_runs_on_the_task_queue_its_worker_polls(experiment_env, use_dataset):
     request = (
         ExperimentBuilder(
             agent="ExperimentTestAgent",
             agent_task_queue="experiment-agents",
             default_eval_suite=ExperimentTestEvals,
+            dataset_id="support" if use_dataset else None,
         )
         .eval_suite(RemoteQueueEvals, task_queue="remote-evals")
         .variant(AgentVariant(id="default"))
@@ -1156,6 +1202,40 @@ def test_custom_criterion_requires_a_description():
         Custom(lambda value: value > 0, description=" ")
 
 
+def test_input_requires_exactly_one_task_source():
+    task = ExperimentTask(id="alpha", handler="reply", payload={})
+    dataset = ExperimentDataset(id="support", tasks=[task])
+    with pytest.raises(
+        ValidationError, match="provide exactly one of tasks or dataset"
+    ):
+        _input(tasks=None)
+    with pytest.raises(
+        ValidationError, match="provide exactly one of tasks or dataset"
+    ):
+        _input(dataset=dataset)
+
+
+def test_dataset_rejects_duplicate_task_ids():
+    task = ExperimentTask(id="same", handler="reply", payload={})
+    with pytest.raises(ValidationError, match="experiment task IDs must be unique"):
+        ExperimentDataset(id="support", tasks=[task, task])
+
+
+def test_dataset_loads_typed_task_input_from_json():
+    dataset = ExperimentDataset.model_validate_json(
+        '{"id":"support","tasks":[{"id":"alpha","input":{"instructions":"Say alpha"}}]}'
+    )
+    [task] = dataset.tasks
+    assert task.input == TaskInput(instructions="Say alpha")
+
+
+def test_dataset_rejects_nontext_instructions():
+    with pytest.raises(ValidationError, match=r"tasks\.0\.input\.instructions"):
+        ExperimentDataset.model_validate(
+            {"id": "support", "tasks": [{"id": "alpha", "input": {"instructions": 42}}]}
+        )
+
+
 @pytest.mark.parametrize("use_default", [True, False], ids=["default-and-override", "overrides-only"])
 def test_builder_rejects_distinct_suites_with_the_same_workflow_type(use_default):
     builder = ExperimentBuilder(
@@ -1207,6 +1287,22 @@ def test_builder_summary_names_effective_shared_suite():
     ("invalid_fields", "message"),
     [
         ({"tasks": []}, "tasks"),
+        (
+            {"tasks": [{"id": "alpha", "input": {"instructions": "alpha"}}]},
+            "tasks must supply a prepared message and omit input: alpha",
+        ),
+        (
+            {
+                "tasks": [
+                    {
+                        "id": "alpha",
+                        "input": {"instructions": "alpha"},
+                        "message": {"type": "reply", "payload": {"text": "alpha"}},
+                    }
+                ],
+            },
+            "tasks must supply a prepared message and omit input: alpha",
+        ),
         ({"trial_timeout_seconds": 0}, "trial_timeout_seconds"),
         (
             {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
@@ -1237,13 +1333,27 @@ def test_builder_summary_names_effective_shared_suite():
             },
             "tasks missing an eval suite: beta, gamma",
         ),
+        (
+            {
+                "default_eval_suite": None,
+                "tasks": None,
+                "dataset": {
+                    "id": "support",
+                    "tasks": [{"id": "beta", "handler": "reply", "payload": {}}],
+                },
+            },
+            "tasks missing an eval suite: beta",
+        ),
     ],
     ids=[
         "empty-tasks",
+        "unprepared-task",
+        "prepared-message-with-source-input",
         "zero-timeout",
         "duplicate-task-ids",
         "duplicate-variant-ids",
         "tasks-missing-suite",
+        "dataset-task-missing-suite",
     ],
 )
 @pytest.mark.asyncio(loop_scope="module")

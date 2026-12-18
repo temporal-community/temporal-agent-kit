@@ -8,15 +8,27 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import product
-from typing import Any, Self, cast
+from typing import Annotated, Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    model_validator,
+)
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowTopicHandle
 from temporalio.exceptions import ActivityError, FailureError, is_cancelled_exception
 
-from temporal_agent_kit.agent_protocol import AGENT_KIT_MEMO_PREFIX, AgentConfig, AgentMessage
+from temporal_agent_kit.agent_protocol import (
+    AGENT_KIT_MEMO_PREFIX,
+    AgentConfig,
+    AgentMessage,
+)
 from temporal_agent_kit.evals.agent_experiment_events import (
     EXPERIMENT_EVENTS_TOPIC,
     ExperimentEnded,
@@ -55,10 +67,12 @@ __all__ = [
     "AgentExperimentInput",
     "AgentExperimentResult",
     "AgentVariant",
+    "ExperimentDataset",
     "ExperimentSummary",
     "ExperimentTask",
     "StopExperimentAck",
     "StopExperimentRequest",
+    "TaskInput",
 ]
 
 EXPERIMENT_MEMO = f"{AGENT_KIT_MEMO_PREFIX}experiment"
@@ -84,16 +98,57 @@ class AgentVariant(BaseModel):
     start_data: dict[str, JsonValue] | None = None
 
 
+class TaskInput(BaseModel):
+    """Shared input for an instruction-based task."""
+
+    instructions: str
+
+
 class ExperimentTask(BaseModel):
-    """One input to a named agent handler."""
+    """One task's input and evaluation settings."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1)
-    handler: str = Field(min_length=1)
-    payload: dict[str, JsonValue]
+    input: TaskInput | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    message: AgentMessage | None = None
     eval_suite: str | None = Field(default=None, min_length=1)
     eval_params: dict[str, JsonValue] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_message(cls, value: Any) -> Any:
+        if (
+            isinstance(value, dict)
+            and "handler" in value
+            and "payload" in value
+            and "message" not in value
+        ):
+            value = value.copy()
+            handler = value.pop("handler")
+            payload = value.pop("payload")
+            value["message"] = {"type": handler, "payload": payload}
+        return value
+
+
+def _validate_task_ids(tasks: list[ExperimentTask]) -> list[ExperimentTask]:
+    if len({task.id for task in tasks}) != len(tasks):
+        raise ValueError("experiment task IDs must be unique")
+    return tasks
+
+
+_TaskList = Annotated[
+    list[ExperimentTask], Field(min_length=1), AfterValidator(_validate_task_ids)
+]
+
+
+class ExperimentDataset(BaseModel):
+    """A named, ordered collection of experiment tasks."""
+
+    id: str = Field(min_length=1)
+    tasks: _TaskList
 
 
 class AgentExperimentInput(BaseModel):
@@ -115,7 +170,8 @@ class AgentExperimentInput(BaseModel):
         description="Task queues of other suites' workers, by suite workflow type. A suite not "
         "listed runs on the experiment's own task queue.",
     )
-    tasks: list[ExperimentTask] = Field(min_length=1)
+    tasks: _TaskList | None = None
+    dataset: ExperimentDataset | None = None
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
     max_concurrency: int = Field(default=4, ge=1)
@@ -127,24 +183,37 @@ class AgentExperimentInput(BaseModel):
         "message_handler_end. Turn it on for an evaluator that reads ReplyDelta events.",
     )
 
+    @property
+    def _tasks_to_run(self) -> list[ExperimentTask]:
+        return self.dataset.tasks if self.dataset is not None else self.tasks or []
+
     @model_validator(mode="after")
     def validate_matrix(self) -> Self:
-        if len({task.id for task in self.tasks}) != len(self.tasks):
-            raise ValueError("experiment task IDs must be unique")
+        if (self.tasks is None) == (self.dataset is None):
+            raise ValueError("provide exactly one of tasks or dataset")
         if len({variant.id for variant in self.variants}) != len(self.variants):
             raise ValueError("experiment variant IDs must be unique")
         if self.default_eval_suite is None:
-            missing = [task.id for task in self.tasks if task.eval_suite is None]
+            missing = [task.id for task in self._tasks_to_run if task.eval_suite is None]
             if missing:
                 raise ValueError(f"tasks missing an eval suite: {', '.join(missing)}")
             if self.default_eval_task_queue is not None:
                 raise ValueError("default_eval_task_queue requires a default_eval_suite")
-        used = {task.eval_suite for task in self.tasks if task.eval_suite is not None}
+        used = {task.eval_suite for task in self._tasks_to_run if task.eval_suite is not None}
         unused = sorted(set(self.eval_task_queues) - used)
         if unused:
             raise ValueError(f"eval_task_queues names suites no task uses: {', '.join(unused)}")
         if any(not queue for queue in self.eval_task_queues.values()):
             raise ValueError("eval_task_queues requires non-empty task queues")
+        unprepared = [
+            task.id
+            for task in self._tasks_to_run
+            if task.message is None or task.input is not None
+        ]
+        if unprepared:
+            raise ValueError(
+                f"tasks must supply a prepared message and omit input: {', '.join(unprepared)}"
+            )
         return self
 
     def eval_task_queue(self, task: ExperimentTask) -> str | None:
@@ -167,11 +236,12 @@ class ExperimentSummary(BaseModel):
 
     @classmethod
     def of(cls, request: AgentExperimentInput) -> ExperimentSummary:
-        suites = {task.eval_suite or request.default_eval_suite for task in request.tasks}
+        tasks = request._tasks_to_run
+        suites = {task.eval_suite or request.default_eval_suite for task in tasks}
         return cls(
             agent=request.agent,
             eval_suite=next(iter(suites)) if len(suites) == 1 else None,
-            tasks=len(request.tasks),
+            tasks=len(tasks),
             variants=len(request.variants),
             repetitions=request.repetitions,
         )
@@ -183,6 +253,7 @@ class AgentExperimentResult(BaseModel):
     experiment_id: str
     experiment_run_id: str
     trials: list[ExperimentTrialResult]
+    dataset_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # ``None`` when the experiment ran every trial.
     stop: ExperimentStop | None = None
 
@@ -232,7 +303,7 @@ class AgentExperiment:
         self._events: WorkflowTopicHandle[ExperimentEvent] = WorkflowStream().topic(
             EXPERIMENT_EVENTS_TOPIC, type=ExperimentEvent
         )
-        matrix = product(request.tasks, request.variants, range(1, request.repetitions + 1))
+        matrix = product(request._tasks_to_run, request.variants, range(1, request.repetitions + 1))
         self._trials = [
             _Trial(
                 ref=TrialRef(
@@ -278,6 +349,7 @@ class AgentExperiment:
                 for trial in self._trials
             ],
             stop=self._stop,
+            dataset_id=request.dataset.id if request.dataset is not None else None,
         )
 
     @workflow.update(name=STOP_EXPERIMENT_UPDATE)
@@ -353,9 +425,7 @@ class AgentExperiment:
                     AgentConfig(
                         close_after_idle=timedelta(milliseconds=100),
                         stream_model_deltas=request.stream_model_deltas,
-                        initial_message=AgentMessage(
-                            type=trial.task.handler, payload=trial.task.payload
-                        ),
+                        initial_message=trial.task.message,
                     )
                 ]
                 if trial.variant.start_data is not None:

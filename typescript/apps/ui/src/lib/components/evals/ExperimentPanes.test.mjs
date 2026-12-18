@@ -228,8 +228,8 @@ describe("experiment panes", () => {
   const LIVE_INPUT = {
     agent: "SupportAgent",
     agent_task_queue: "support",
-    eval_suite: "ReplyQualityEvals",
-    tasks: [{ id: "refund-request", handler: "ask", payload: {} }, { id: "order-status", handler: "ask", payload: {} }],
+    default_eval_suite: "ReplyQualityEvals",
+    tasks: [{ id: "refund-request", message: { type: "ask", payload: {} } }, { id: "order-status", message: { type: "ask", payload: {} } }],
     variants: [{ id: "baseline", start_data: null }, { id: "concise", start_data: null }],
     repetitions: 3,
     max_concurrency: 4,
@@ -320,13 +320,15 @@ describe("experiment panes", () => {
     assert.doesNotMatch(body, /Stop experiment/);
   });
 
-  it("the_experiment_pane_shows_the_run_what_differs_between_variants_and_each_task_while_it_runs", () => {
-    const running = { ...RUN, execution_status: "RUNNING", closed: false, closed_at: null };
+  it.each([false, true])("shows the experiment setup while it runs (dataset: %s)", (useDataset) => {
+    const running = { ...RUN, execution_status: "RUNNING", closed: false, closed_at: null, summary: null };
+    const tasks = [{ id: "refund-request", message: { type: "ask", payload: { text: "Where is my refund?" } }, eval_suite: "RefundEvals" }];
     const input = {
       agent: "SupportAgent",
       agent_task_queue: "support",
       default_eval_suite: "ReplyQualityEvals",
-      tasks: [{ id: "refund-request", handler: "ask", payload: { text: "Where is my refund?" } }],
+      tasks: useDataset ? null : tasks,
+      dataset: useDataset ? { id: "support", tasks } : null,
       variants: [
         { id: "baseline", start_data: null },
         { id: "terse", start_data: { model: "gpt-5-mini", instructions: "Be brief." } }

@@ -127,6 +127,7 @@ py_library(
         ":agent_experiment",
         ":eval_workflow",
         ":suite_params",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
         "@pypi//typing_extensions",
     ],

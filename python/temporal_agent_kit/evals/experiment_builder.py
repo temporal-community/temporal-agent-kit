@@ -8,7 +8,13 @@ from typing import Any, Generic, Self, overload
 from pydantic import JsonValue, ValidationError
 from typing_extensions import TypeVar
 
-from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, AgentVariant, ExperimentTask
+from temporal_agent_kit.agent_protocol import AgentMessage
+from temporal_agent_kit.evals.agent_experiment import (
+    AgentExperimentInput,
+    AgentVariant,
+    ExperimentDataset,
+    ExperimentTask,
+)
 from temporal_agent_kit.evals.eval_workflow import EvalSuite, _resolve_suite_checks, _suite_spec
 from temporal_agent_kit.evals.suite_params import (
     EvalSuiteParams,
@@ -38,6 +44,7 @@ class ExperimentBuilder(Generic[_D]):
         agent_task_queue: str,
         default_eval_suite: type[EvalSuite[_D]] | None = None,
         default_eval_task_queue: str | None = None,
+        dataset_id: str | None = None,
         repetitions: int = 1,
         max_concurrency: int = 4,
         trial_timeout_seconds: int = 300,
@@ -48,6 +55,7 @@ class ExperimentBuilder(Generic[_D]):
         self._default_suite = default_eval_suite
         self._default_task_queue = default_eval_task_queue
         self._suite_task_queues: dict[type[EvalSuite[Any]], str] = {}
+        self._dataset_id = dataset_id
         self._repetitions = repetitions
         self._max_concurrency = max_concurrency
         self._trial_timeout_seconds = trial_timeout_seconds
@@ -98,7 +106,7 @@ class ExperimentBuilder(Generic[_D]):
     ) -> Self:
         self._tasks.append(
             _Task(
-                ExperimentTask(id=id, handler=handler, payload=payload),
+                ExperimentTask(id=id, message=AgentMessage(type=handler, payload=payload)),
                 eval_suite,
                 eval_params,
             )
@@ -155,13 +163,19 @@ class ExperimentBuilder(Generic[_D]):
             if suites_by_name.get(name) is not suite:
                 raise ValueError(f"{suite.__qualname__} has a task queue but no task uses it")
             eval_task_queues[name] = task_queue
+        dataset = (
+            ExperimentDataset(id=self._dataset_id, tasks=tasks)
+            if self._dataset_id is not None
+            else None
+        )
         return AgentExperimentInput(
             agent=self._agent,
             agent_task_queue=self._agent_task_queue,
             default_eval_suite=default_spec[0] if default_spec is not None else None,
             default_eval_task_queue=self._default_task_queue,
             eval_task_queues=eval_task_queues,
-            tasks=tasks,
+            tasks=tasks if dataset is None else None,
+            dataset=dataset,
             variants=list(self._variants),
             repetitions=self._repetitions,
             max_concurrency=self._max_concurrency,

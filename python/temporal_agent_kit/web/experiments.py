@@ -39,7 +39,7 @@ from temporal_agent_kit.evals import (
     StopExperimentAck,
     StopExperimentRequest,
 )
-from temporal_agent_kit.evals.wire import AgentExperimentInput, AgentVariant, ExperimentTask
+from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, AgentVariant, ExperimentTask
 from temporal_agent_kit.web.evals import (
     UNREADABLE_RESULT,
     EvalRunFailure,

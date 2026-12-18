@@ -40,7 +40,7 @@ from temporal_agent_kit.evals import (
     StopExperimentAck,
     StopExperimentRequest,
 )
-from temporal_agent_kit.evals.wire import AgentExperimentInput
+from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput
 from temporal_agent_kit.web import create_agent_kit_app
 from temporal_agent_kit.web.experiments import AGENT_EXPERIMENT_WORKFLOW
 from temporal_agent_kit.web.memory_registry_store import (

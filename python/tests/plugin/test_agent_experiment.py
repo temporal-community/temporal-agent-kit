@@ -60,7 +60,7 @@ with workflow.unsafe.imports_passed_through():
         TrialUsage,
     )
     from temporal_agent_kit import plugin as plugin_module
-    from temporal_agent_kit.evals.wire import AgentExperimentInput, ExperimentTask
+    from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, ExperimentTask
     from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
 

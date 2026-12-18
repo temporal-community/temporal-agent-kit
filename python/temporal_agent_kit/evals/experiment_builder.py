@@ -8,6 +8,7 @@ from typing import Any, Generic, Self, overload
 from pydantic import JsonValue, ValidationError
 from typing_extensions import TypeVar
 
+from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, AgentVariant, ExperimentTask
 from temporal_agent_kit.evals.eval_workflow import (
     EvalSuite,
     EvalSuiteParams,
@@ -17,7 +18,6 @@ from temporal_agent_kit.evals.eval_workflow import (
     _resolve_suite_checks,
     _suite_spec,
 )
-from temporal_agent_kit.evals.wire import AgentExperimentInput, AgentVariant, ExperimentTask
 
 _D = TypeVar("_D", bound=EvalSuiteParams, default=NoParams)
 _P = TypeVar("_P", bound=EvalSuiteParams)

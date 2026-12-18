@@ -8,9 +8,9 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import product
-from typing import Any, cast
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowTopicHandle
@@ -45,15 +45,17 @@ from temporal_agent_kit.evals.eval_workflow import (
 )
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
-from temporal_agent_kit.evals.wire import AgentExperimentInput, ExperimentTask, AgentVariant
 
 __all__ = [
     "EXPERIMENT_MEMO",
     "EXPERIMENT_STOP_MEMO",
     "STOP_EXPERIMENT_UPDATE",
     "AgentExperiment",
+    "AgentExperimentInput",
     "AgentExperimentResult",
+    "AgentVariant",
     "ExperimentSummary",
+    "ExperimentTask",
     "StopExperimentAck",
     "StopExperimentRequest",
 ]
@@ -72,6 +74,58 @@ STOP_EXPERIMENT_UPDATE = "stop_experiment"
 
 _CLOSE_GRACE_SECONDS = 5
 _USAGE_RETRY = RetryPolicy(maximum_attempts=3)
+
+
+class AgentVariant(BaseModel):
+    """An agent's complete initialization data for one variant."""
+
+    id: str = Field(min_length=1)
+    start_data: dict[str, JsonValue] | None = None
+
+
+class ExperimentTask(BaseModel):
+    """One input to a named agent handler."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    handler: str = Field(min_length=1)
+    payload: dict[str, JsonValue]
+    eval_suite: str | None = Field(default=None, min_length=1)
+    eval_params: dict[str, JsonValue] | None = None
+
+
+class AgentExperimentInput(BaseModel):
+    """Run every task, variant, and repetition using one agent and a suite per trial."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str = Field(min_length=1)
+    agent_task_queue: str = Field(min_length=1)
+    default_eval_suite: str | None = Field(default=None, min_length=1)
+    tasks: list[ExperimentTask] = Field(min_length=1)
+    variants: list[AgentVariant] = Field(min_length=1)
+    repetitions: int = Field(default=1, ge=1)
+    max_concurrency: int = Field(default=4, ge=1)
+    trial_timeout_seconds: int = Field(default=300, ge=1)
+    stream_model_deltas: bool = Field(
+        default=False,
+        description="Whether trial agents stream model text deltas. Off by default: nobody "
+        "watches a trial live, and the built-in evaluator helpers read the reply from "
+        "message_handler_end. Turn it on for an evaluator that reads ReplyDelta events.",
+    )
+
+    @model_validator(mode="after")
+    def validate_matrix(self) -> Self:
+        if len({task.id for task in self.tasks}) != len(self.tasks):
+            raise ValueError("experiment task IDs must be unique")
+        if len({variant.id for variant in self.variants}) != len(self.variants):
+            raise ValueError("experiment variant IDs must be unique")
+        if self.default_eval_suite is None:
+            missing = [task.id for task in self.tasks if task.eval_suite is None]
+            if missing:
+                raise ValueError(f"tasks missing an eval suite: {', '.join(missing)}")
+        return self
 
 
 class ExperimentSummary(BaseModel):

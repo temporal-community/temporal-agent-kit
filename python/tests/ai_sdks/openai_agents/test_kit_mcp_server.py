@@ -39,10 +39,10 @@ class _FakeRunner:
         self.published: list[Any] = []
         self.run_tool_ids: list[str] = []
 
-    def run_tool(self, call_id: str, tool_callable: Any, /, *args: Any, **kwargs: Any) -> Any:
-        self.run_tool_ids.append(call_id)
+    def run_tool(self, tool_callable: Any, /, *args: Any, tool_id: str, **kwargs: Any) -> Any:
+        self.run_tool_ids.append(tool_id)
         return AgentWorkflowRunner.run_tool(
-            cast(AgentWorkflowRunner, self), call_id, tool_callable, *args, **kwargs
+            cast(AgentWorkflowRunner, self), tool_callable, *args, tool_id=tool_id, **kwargs
         )
 
     def publish(self, event: Any) -> None:

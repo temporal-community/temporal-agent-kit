@@ -140,8 +140,10 @@ runner.run(self)                    ← HARNESS turn loop (outer)
 
 ## Tools — one funnel, three flavors
 
-Every tool call goes through `runner.run_tool(call_id, tool, …)` — the funnel that parks the
-per-call ambient context (tool id, runner, injections). The **approval gate + `tool_start`/`tool_end`
+For a standalone call, `await runner.run_tool(tool, request)` generates a replay-safe UUID.
+Inside `@agent.react_loop()`, `tool_id` is required even before the first model call.
+Use `await runner.run_tool(tool, request, tool_id=call.id)` so the tool events match
+the model's request. The **approval gate + `tool_start`/`tool_end`
 events live in the tool's own dispatcher**, so all three flavors get gating + lifecycle events. The
 flavors are the "**where does the tool run**" axis:
 

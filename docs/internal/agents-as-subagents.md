@@ -530,7 +530,7 @@ the end-to-end milestone — a real parent→subagent flow working. Idempotency,
 
 **Integration constraint (confirmed by reading the QA agent loop).** A parent exposes tools as
 `tools=[function_param(fn) for fn in tool_functions]` and dispatches each `function_call` via
-`runner.run_tool(call.id, callables_by_name[name], **args)`. `function_param` builds the model
+`runner.run_tool(callables_by_name[name], tool_id=call.id, **args)`. `function_param` builds the model
 schema from the callable's `__signature__`/`__annotations__`/`__doc__`/`__name__` (via Gemini's
 `FunctionDeclaration.from_callable_with_api_option`); a `tool_defn` tool reaches the runner via
 the ambient `_CURRENT_RUNNER` that `run_tool` parks. **So the generated toolset is just a
@@ -592,7 +592,7 @@ the handle indirection, multiple turns per subagent (gate + turn counter + offse
   difference from the inline agent, where host calls were gated in the parent — forwarding a
   gating policy into the child is a possible follow-up, not in this demo).
 - **Dispatch loop:** generalized from the inline agent's single hardcoded tool to a
-  `callables_by_name` map dispatched via `runner.run_tool(call.id, fn, **args)`, serializing the
+  `callables_by_name` map dispatched via `runner.run_tool(fn, tool_id=call.id, **args)`, serializing the
   `BaseModel` tool results with `model_dump_json()` (per **Result rendering** above).
 - **Worker:** registers the new parent + `MontyDynamicAgentWorkflow` + the Monty/host activities +
   **`SubagentActivities(client).run_subagent_turn`** (the activity that was previously registered

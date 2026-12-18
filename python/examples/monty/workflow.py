@@ -169,6 +169,6 @@ class MontyDynamicAgentWorkflow:
             asyncio.run(main())
         """
         result = await self._runner.run_tool(
-            str(workflow.uuid4()), self._run_code, script=message.script
+            self._run_code, script=message.script
         )
         return TextReply(text=result)

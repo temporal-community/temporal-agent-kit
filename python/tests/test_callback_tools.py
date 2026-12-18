@@ -116,7 +116,7 @@ class CallbackProbeAgent:
         # Mirror a real agent loop: a failed callback (client error / timeout / close) surfaces
         # as a result rather than failing the turn.
         try:
-            result = await self._runner.run_tool(call_id, tool, arg)
+            result = await self._runner.run_tool(tool, arg, tool_id=call_id)
             self._last_reply = (
                 f"ok:{result.value}" if isinstance(result, Echo) else f"ok:{result}"
             )

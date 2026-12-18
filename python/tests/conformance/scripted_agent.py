@@ -51,8 +51,8 @@ SCRIPTED_AGENT = "ScriptedAgent"
 async def _run_tool(runner: AgentWorkflowRunner, call: ToolCall) -> None:
     try:
         await runner.run_tool(
-            call.id,
             TOOLS[call.name],
+            tool_id=call.id,
             **call.args,
             injections={"model_calls": call.model_calls},
         )

@@ -151,7 +151,7 @@ that turns an exception into a model-visible `"Tool 'x' failed: …"` result, si
 reaches the model.
 
 ```python
-result = await runner.run_tool(call_id, tool, **kwargs)
+result = await runner.run_tool(tool, tool_id=call_id, **kwargs)
 text = _stringify_tool_result(result)
 if steering := runner.claim_steering(tool_id=call_id):
     text = f"{text}\n\n{steering.render()}"

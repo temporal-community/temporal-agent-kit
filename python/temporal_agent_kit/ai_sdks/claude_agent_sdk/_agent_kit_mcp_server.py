@@ -78,8 +78,8 @@ class AgentKitMcpServer(Server):
             try:
                 with ModelInteractionScope.use(self._tool_parents[tool_use_id]):
                     run = self._runner.run_tool(
-                        tool_use_id,
                         tool,
+                        tool_id=tool_use_id,
                         injections=self._injections,
                         **(params.arguments or {}),
                     )

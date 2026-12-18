@@ -49,6 +49,7 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.agent import Injected
 from temporal_agent_kit.agent_workflow import _injected_param_names
+from temporal_agent_kit.plugin import AgentKitPlugin
 
 
 # ---------------------------------------------------------------------------
@@ -56,10 +57,13 @@ from temporal_agent_kit.agent_workflow import _injected_param_names
 # ---------------------------------------------------------------------------
 
 
-@agent.activity_tool_defn()
-async def echo_activity_tool(text: str) -> str:
-    """An activity tool: runs in the activity worker, publishes from within."""
-    return f"act:{text}"
+class LookupTools:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    @agent.activity_tool_defn()
+    async def lookup(self, input: TextMessage) -> str:
+        return f"{self.prefix}:{input.text}"
 
 
 @agent.tool_defn()
@@ -112,7 +116,7 @@ async def wait_forever(text: str) -> str:
 @agent.tool_defn()
 async def run_inner_tool(text: str) -> str:
     """A workflow tool that runs another tool, like Code Mode's run_code."""
-    return await AgentWorkflowRunner.get().run_tool("inner", wait_forever, text)
+    return await AgentWorkflowRunner.get().run_tool(wait_forever, text, tool_id="inner")
 
 
 @agent.activity_tool_defn()
@@ -161,23 +165,23 @@ class ToolProbeAgent:
         # Activity tool: run_tool parks the per-call id, the decorator's
         # dispatcher executes the durable activity and ferries the
         # TurnStreamContext in. Two calls → two distinct ids.
-        await self._runner.run_tool("act-1", echo_activity_tool, text)
-        await self._runner.run_tool("act-2", echo_activity_tool, text)
+        await self._runner.run_tool(LookupTools("workflow").lookup, message, tool_id="act-1")
+        await self._runner.run_tool(LookupTools.lookup, message)
 
         # Workflow tool: invoked directly; publishes inline.
-        await self._runner.run_tool("wf-1", echo_workflow_tool, text)
+        await self._runner.run_tool(echo_workflow_tool, text, tool_id="wf-1")
 
         return TextReply(text=f"done:{text}")
 
     @agent.accepts
     async def probe_outputs(self, message: TextMessage) -> TextReply:
         """Run tools whose results are a model, nothing, and two values with no JSON form."""
-        await self._runner.run_tool("receipt", issue_receipt, message.text)
-        await self._runner.run_tool("nothing", record_nothing, message.text)
+        await self._runner.run_tool(issue_receipt, message.text, tool_id="receipt")
+        await self._runner.run_tool(record_nothing, message.text, tool_id="nothing")
         failures: list[str] = []
         for tool_id, tool in (("opaque", return_opaque), ("nan", return_nan)):
             try:
-                await self._runner.run_tool(tool_id, tool, message.text)
+                await self._runner.run_tool(tool, message.text, tool_id=tool_id)
             except ApplicationError as e:
                 failures.append(f"{tool_id}:{e.type}")
         return TextReply(text=" ".join(failures))
@@ -185,7 +189,7 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel(self, message: CancelMessage) -> TextReply:
         """Cancel a tool while the tool it runs is still in progress, saying why unless told not to."""
-        task = self._runner.run_tool("outer", run_inner_tool, message.text)
+        task = self._runner.run_tool(run_inner_tool, message.text, tool_id="outer")
 
         await workflow.sleep(1)
         if message.requested:
@@ -205,7 +209,7 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel_activity_tool(self, message: CancelMessage) -> TextReply:
         """Cancel an activity tool while its activity is running, saying why unless told not to."""
-        task = self._runner.run_tool("call", activity_until_cancelled, message.text)
+        task = self._runner.run_tool(activity_until_cancelled, message.text, tool_id="call")
 
         await workflow.sleep(1)
         if message.requested:
@@ -226,7 +230,7 @@ class ToolProbeAgent:
     async def probe_activity_never_reporting_back(self, message: TextMessage) -> TextReply:
         """Run an activity tool that times out."""
         try:
-            await self._runner.run_tool("call", activity_never_reporting_back, message.text)
+            await self._runner.run_tool(activity_never_reporting_back, message.text, tool_id="call")
             return TextReply(text="finished")
         except ActivityError:
             return TextReply(text="failed")
@@ -247,8 +251,8 @@ async def client_and_queue():
         env.client,
         task_queue=task_queue,
         workflows=[ToolProbeAgent],
+        plugins=[AgentKitPlugin(tools=[LookupTools("worker").lookup])],
         activities=[
-            agent.tool_activity(echo_activity_tool),
             agent.tool_activity(issue_receipt),
             agent.tool_activity(activity_until_cancelled),
             agent.tool_activity(activity_never_reporting_back),
@@ -306,13 +310,16 @@ async def test_activity_and_workflow_tools_publish_lifecycle(client_and_queue):
     # Two activity-tool calls + one workflow-tool call, each a start + an end.
     by_id_start = {s.tool_id: s for s in starts}
     by_id_end = {e.tool_id: e for e in ends}
-    assert set(by_id_start) == {"act-1", "act-2", "wf-1"}, by_id_start
-    assert set(by_id_end) == {"act-1", "act-2", "wf-1"}, by_id_end
+    (generated_id,) = by_id_start.keys() - {"act-1", "wf-1"}
+    assert uuid.UUID(generated_id).version == 4
+    assert by_id_start[generated_id].tool_name == "lookup"
+    assert by_id_end[generated_id].tool_output == "worker:ping"
+    assert by_id_start.keys() == by_id_end.keys()
 
     # Activity tool: name + input captured inside the activity; output from the run.
-    assert by_id_start["act-1"].tool_name == "echo_activity_tool"
-    assert by_id_start["act-1"].tool_input == {"text": "ping"}
-    assert by_id_end["act-1"].tool_output == "act:ping"
+    assert by_id_start["act-1"].tool_name == "lookup"
+    assert by_id_start["act-1"].tool_input == {"input": {"text": "ping"}}
+    assert by_id_end["act-1"].tool_output == "worker:ping"
 
     # Workflow tool: published in-process.
     assert by_id_start["wf-1"].tool_name == "echo_workflow_tool"
@@ -321,7 +328,7 @@ async def test_activity_and_workflow_tools_publish_lifecycle(client_and_queue):
 
     # Every tool event belongs to turn 1, and start precedes end per tool.
     assert all(e.turn_number == 1 for e in events if e.event.type.startswith("tool_"))
-    for tool_id in ("act-1", "act-2", "wf-1"):
+    for tool_id in by_id_start:
         order = [
             e.event.type
             for e in events

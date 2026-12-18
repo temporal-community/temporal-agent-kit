@@ -146,7 +146,7 @@ class IdleParentAgent:
     async def start_child(self, message: StartChild) -> TextReply:
         """Start a child through the generated start tool."""
         start = _child_tools(message.task_queue)["start_child"]
-        return TextReply(text=await self._runner.run_tool("start", start))
+        return TextReply(text=await self._runner.run_tool(start, tool_id="start"))
 
     @agent.accepts
     async def ask_child(self, message: AskChild) -> TextReply:
@@ -154,7 +154,7 @@ class IdleParentAgent:
         send = _child_tools(message.task_queue)["child_ask"]
         try:
             reply = await self._runner.run_tool(
-                "ask", send, subagent=message.subagent, message={"text": message.text}
+                send, tool_id="ask", subagent=message.subagent, message={"text": message.text}
             )
         except Exception as e:  # noqa: BLE001 - the error text is what the test reads
             return TextReply(text=f"error: {e}")

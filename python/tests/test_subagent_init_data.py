@@ -151,7 +151,7 @@ class PlannerParent:
         return Trip(traveler=self._next_traveler)
 
     async def _start(self, start_tool) -> TextReply:
-        return TextReply(text=await self._runner.run_tool("start", start_tool))
+        return TextReply(text=await self._runner.run_tool(start_tool, tool_id="start"))
 
     @agent.accepts
     async def start_from_callback(self, message: StartPlanner) -> TextReply:

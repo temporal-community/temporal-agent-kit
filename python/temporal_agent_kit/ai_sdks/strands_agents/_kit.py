@@ -284,7 +284,7 @@ class _HarnessStrandsTool(AgentTool):
         try:
             arguments = self._metadata.validate_input(tool_use.get("input") or {})
             result = await self._runner.run_tool(
-                tool_id, self._tool_callable, injections=self._injections, **arguments
+                self._tool_callable, tool_id=tool_id, injections=self._injections, **arguments
             )
         except Exception as exc:  # noqa: BLE001 - a model-visible tool failure
             text = f"Tool {self.tool_name!r} failed: {exc}"
@@ -407,7 +407,7 @@ class _GovernedStrandsTool(AgentTool):
         harness_tool = tool_defn(classify_result=_classify_result)(call)
 
         try:
-            result = await self._runner.run_tool(tool_id, harness_tool, tool_input)
+            result = await self._runner.run_tool(harness_tool, tool_input, tool_id=tool_id)
         except Exception as exc:  # noqa: BLE001 - a model-visible tool failure
             if interrupts:
                 # Passed on, the interrupt ends the run, where _KitStrandsAgent refuses it.

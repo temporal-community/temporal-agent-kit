@@ -290,8 +290,8 @@ class _FakeRunner(AgentWorkflowRunner):
     def current_stream_context(self) -> TurnStreamContext | None:
         return self._stream_context
 
-    async def run_tool(self, call_id: str, tool_callable: Any, /, *args: Any, **kwargs: Any) -> Any:
-        self.calls.append((call_id, tool_callable, args, kwargs))
+    async def run_tool(self, tool_callable: Any, /, *args: Any, tool_id: str, **kwargs: Any) -> Any:
+        self.calls.append((tool_id, tool_callable, args, kwargs))
         return "runner-result"
 
 

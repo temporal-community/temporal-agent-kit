@@ -510,7 +510,7 @@ class JevApprovalProbeAgent:
         """Try one refund of the amount named in the message."""
         try:
             result = await self._runner.run_tool(
-                "r1", refund_customer, int(message.text)
+                refund_customer, int(message.text), tool_id="r1"
             )
         except agent.ToolApprovalDenied as e:
             result = f"denied:{e.reason}"
@@ -521,9 +521,9 @@ class JevApprovalProbeAgent:
         """Try one refund through the tool that takes an injected credential."""
         try:
             result = await self._runner.run_tool(
-                "r1",
                 refund_with_credential,
                 int(message.text),
+                tool_id="r1",
                 injections={"api_token": INJECTED_SECRET},
             )
         except agent.ToolApprovalDenied as e:
@@ -536,9 +536,9 @@ class JevApprovalProbeAgent:
         toolsets also take."""
         try:
             result = await self._runner.run_tool(
-                "r1",
                 refund_inline_with_credential,
                 int(message.text),
+                tool_id="r1",
                 injections={"api_token": INJECTED_SECRET},
             )
         except agent.ToolApprovalDenied as e:

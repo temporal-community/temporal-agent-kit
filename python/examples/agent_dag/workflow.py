@@ -88,7 +88,7 @@ async def check_code(
     Reports every syntax and type error with its line: an unknown tool name, a missing
     `run_agent` field, a result key that doesn't exist. A script that passes will start when the
     user presses Run. Call it after your last edit, and again after fixing what it reports."""
-    script = await runner.run_tool(str(workflow.uuid4()), export_code)
+    script = await runner.run_tool(export_code)
     if not script.strip():
         return "The editor is empty; write the flow first."
     report = await agent.code_mode_type_check(flow_tool, script)
@@ -208,7 +208,7 @@ class DagBuilderAgentWorkflow:
         """Run a flow script. Each `run_agent` call starts a step agent as a subagent; the reply is
         what the script printed and returned."""
         output = await self._runner.run_tool(
-            str(workflow.uuid4()), self._run_flow, script=message.script
+            self._run_flow, script=message.script
         )
         self._unseen_run = output
         return TextReply(text=output)

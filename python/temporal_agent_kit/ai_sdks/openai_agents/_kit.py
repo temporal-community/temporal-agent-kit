@@ -393,9 +393,9 @@ def as_openai_agent_tool(
 
         try:
             result = await runner.run_tool(
-                tool_call_id,
                 tool_callable,
                 *args,
+                tool_id=tool_call_id,
                 injections=injections,
                 **kwargs,
             )
@@ -617,7 +617,7 @@ def as_kit_mcp_server(
         )(call)
 
         try:
-            result = await runner.run_tool(tool_id, harness_tool, arguments or {})
+            result = await runner.run_tool(harness_tool, arguments or {}, tool_id=tool_id)
         except ToolApprovalDenied as denied:
             # The gate already published tool_approval_resolved(approved=False); the
             # call never starts, so it gets no tool_start/tool_error bracket.

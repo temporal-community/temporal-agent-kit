@@ -8,9 +8,13 @@ agent_kit_pytest_test(
     imports = ["../.."],
     deps = [
         "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit:plugin",
+        "//python/temporal_agent_kit:scopes",
+        "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit:subagent_activities",
         "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/agent_protocol:events",
         "//python/temporal_agent_kit/ai_sdks/openai_agents",  # keep
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:trajectory_activities",

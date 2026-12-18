@@ -31,7 +31,7 @@ class _GeminiDiceMatch(DiceMatch):
         tools = {tool.__name__: tool for tool in tools_for(player)}
 
         async def run_tool(call: FunctionCallStep) -> FunctionResultStepParam:
-            output = await self._runner.run_tool(call.id, tools[call.name], **call.arguments)
+            output = await self._runner.run_tool(tools[call.name], tool_id=call.id, **call.arguments)
             result: FunctionResultStepParam = {
                 "type": "function_result",
                 "call_id": call.id,

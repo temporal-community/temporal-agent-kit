@@ -239,7 +239,7 @@ class MontyChatAgentWorkflow:
         try:
             if tool is None:
                 raise ValueError(f"unknown tool: {call.name!r}")
-            result = await self._runner.run_tool(call.id, tool, injections=None, **call.arguments)
+            result = await self._runner.run_tool(tool, tool_id=call.id, injections=None, **call.arguments)
             text, is_error = str(result), False
         except Exception as e:
             text, is_error = str(e), True

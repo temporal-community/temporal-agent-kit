@@ -395,7 +395,7 @@ class GatedProbeAgent:
     @agent.accepts
     async def use_tool(self, message: AskMessage) -> AskReply:
         """Run a gated tool call and reply with its result."""
-        result = await self._runner.run_tool("fixed-tool-id", gated_tool, message.text)
+        result = await self._runner.run_tool(gated_tool, message.text, tool_id="fixed-tool-id")
         return AskReply(text=result)
 
 

@@ -554,8 +554,8 @@ def as_pydantic_ai_tool(
         runner = _runner_from_ctx(ctx, tool_name=name)
         try:
             result = await runner.run_tool(
-                ctx.tool_call_id,
                 tool_callable,
+                tool_id=ctx.tool_call_id,
                 injections=injections,
                 **kwargs,
             )

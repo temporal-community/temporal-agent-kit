@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from itertools import product
 
 import pytest
-from pydantic import BaseModel, ConfigDict, JsonValue, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, Json, JsonValue, StrictInt, ValidationError
 from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import RetryPolicy
@@ -187,6 +187,20 @@ class RequiredEvals(EvalSuite[RequiredParams]):
     checks = (Check(reply_json, criterion=Equals(RequiredParams.expected_json)),)
 
 
+class RoundTripParams(EvalSuiteParams):
+    expected_json: Json[JsonValue]
+    as_of: date = Field(strict=True)
+    max_replies: int | None = None
+
+
+@agent.eval_suite_defn
+class RoundTripEvals(EvalSuite[RoundTripParams]):
+    checks = (
+        Check(count_replies, criterion=AtMost(RoundTripParams.max_replies)),
+        Check(reply_json, criterion=Equals(RoundTripParams.expected_json)),
+    )
+
+
 def _input(**overrides) -> AgentExperimentInput:
     return AgentExperimentInput.model_validate(
         {
@@ -224,6 +238,7 @@ async def experiment_env():
                     ExperimentTestEvals,
                     SlowExperimentEvals,
                     ParameterizedEvals,
+                    RoundTripEvals,
                 ],
             ),
         ):
@@ -317,6 +332,42 @@ async def test_experiment_applies_typed_task_params_and_records_resolved_criteri
     assert standalone.checks["reply_json"].outcome is CheckOutcome.FAIL
 
 
+async def test_typed_params_round_trip_in_experiment_and_standalone_suite(experiment_env):
+    params = RoundTripParams(
+        expected_json='{"text": "alpha!"}', as_of=date(2026, 4, 18), max_replies=1
+    )
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=RoundTripEvals,
+        )
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={"text": "alpha"}, eval_params=params)
+        .build()
+    )
+    experiment = await experiment_env.execute_workflow(
+        AgentExperiment.run, request, id="round-trip-params", task_queue="experiments"
+    )
+    [trial] = experiment.trials
+    assert isinstance(trial.outcome, TrialScored)
+    scored = trial.outcome.result
+    standalone = await experiment_env.execute_workflow(
+        RoundTripEvals.run,
+        EvalSuiteInput(source=scored.source, params=params),
+        id="standalone-round-trip-params",
+        task_queue="experiments",
+    )
+    assert scored.verdict == standalone.verdict == "pass"
+    assert scored.params == standalone.params == {
+        "expected_json": {"text": "alpha!"},
+        "as_of": "2026-04-18",
+        "max_replies": 1,
+    }
+    expected = Equals({"text": "alpha!"})
+    assert scored.checks["reply_json"].criterion == standalone.checks["reply_json"].criterion == expected
+
+
 @pytest.mark.parametrize(
     ("default_suite", "first_task_suite"),
     [
@@ -361,15 +412,36 @@ async def test_experiment_runs_the_suite_selected_by_each_task(
     assert beta.outcome.result.checks["reply_json"].criterion == Equals({"text": "beta!"})
 
 
-async def test_suite_rejects_invalid_wire_params_and_records_source(experiment_env):
+@pytest.mark.parametrize(
+    ("suite", "params", "error_type", "reason"),
+    [
+        pytest.param(
+            "ParameterizedEvals",
+            {"max_replise": 2},
+            "InvalidEvalParams",
+            "max_replise",
+            id="unknown-param",
+        ),
+        pytest.param(
+            "RoundTripEvals",
+            {"expected_json": '{"text": "alpha!"}', "as_of": "2026-04-18"},
+            "InvalidEvalCriterion",
+            "Check 'count_replies': AtMost requires a numeric threshold",
+            id="param-incompatible-with-criterion",
+        ),
+    ],
+)
+async def test_suite_rejects_invalid_wire_params_and_records_source(
+    experiment_env, suite, params, error_type, reason
+):
     request = _input(
-        default_eval_suite="ParameterizedEvals",
+        default_eval_suite=suite,
         tasks=[
             ExperimentTask(
                 id="alpha",
                 handler="reply",
                 payload={"text": "alpha"},
-                eval_params={"max_replise": 2},
+                eval_params=params,
             )
         ],
     )
@@ -379,8 +451,8 @@ async def test_suite_rejects_invalid_wire_params_and_records_source(experiment_e
 
     [trial] = result.trials
     assert isinstance(trial.outcome, TrialEvalFailed)
-    assert trial.outcome.error.startswith("InvalidEvalParams:")
-    assert "max_replise" in trial.outcome.error
+    assert trial.outcome.error.startswith(f"{error_type}:")
+    assert reason in trial.outcome.error
     assert trial.outcome.eval is not None
     handle = experiment_env.get_workflow_handle(
         trial.outcome.eval.workflow_id, run_id=trial.outcome.eval.run_id
@@ -660,18 +732,54 @@ def test_input_rejects_zero_repetitions_or_concurrency(field_name):
     ("params", "error", "message"),
     [
         pytest.param(None, ValueError, "expected_json", id="required-field"),
-        pytest.param(ReplyParams(), TypeError, "requires RequiredParams", id="wrong-model"),
+        pytest.param(
+            ReplyParams(),
+            TypeError,
+            "Task 'alpha' uses RequiredEvals, which requires RequiredParams",
+            id="wrong-model",
+        ),
     ],
 )
-def test_builder_rejects_invalid_suite_params_before_start(params, error, message):
+@pytest.mark.parametrize(
+    ("default_suite", "suite_override"),
+    [
+        pytest.param(RequiredEvals, {}, id="default-suite"),
+        pytest.param(ParameterizedEvals, {"eval_suite": RequiredEvals}, id="task-suite-override"),
+    ],
+)
+def test_builder_rejects_invalid_suite_params_before_start(
+    params, error, message, default_suite, suite_override
+):
     builder = ExperimentBuilder(
         agent="ExperimentTestAgent",
         agent_task_queue="experiment-agents",
-        default_eval_suite=RequiredEvals,
+        default_eval_suite=default_suite,
     )
     builder.variant(AgentVariant(id="default"))
-    builder.task("alpha", handler="reply", payload={}, eval_params=params)
+    builder.task("alpha", handler="reply", payload={}, eval_params=params, **suite_override)
     with pytest.raises(error, match=message):
+        builder.build()
+
+
+def test_builder_rejects_params_incompatible_with_a_criterion():
+    builder = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=RoundTripEvals,
+        )
+        .variant(AgentVariant(id="default"))
+        .task(
+            "alpha",
+            handler="reply",
+            payload={},
+            eval_params=RoundTripParams(expected_json="{}", as_of=date(2026, 4, 18)),
+        )
+    )
+
+    with pytest.raises(
+        ValueError, match="Task 'alpha': Check 'count_replies': AtMost requires a numeric threshold"
+    ):
         builder.build()
 
 

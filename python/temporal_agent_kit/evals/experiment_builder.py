@@ -8,7 +8,15 @@ from typing import Any, Generic, Self, overload
 from pydantic import JsonValue, ValidationError
 from typing_extensions import TypeVar
 
-from temporal_agent_kit.evals.eval_workflow import EvalSuite, EvalSuiteParams, NoParams, _suite_spec
+from temporal_agent_kit.evals.eval_workflow import (
+    EvalSuite,
+    EvalSuiteParams,
+    NoParams,
+    _decode_params,
+    _encode_params,
+    _resolve_suite_checks,
+    _suite_spec,
+)
 from temporal_agent_kit.evals.wire import AgentExperimentInput, AgentVariant, ExperimentTask
 
 _D = TypeVar("_D", bound=EvalSuiteParams, default=NoParams)
@@ -102,20 +110,21 @@ class ExperimentBuilder(Generic[_D]):
         for task, wire_task in zip(self._tasks, request.tasks, strict=True):
             suite = task.suite or default
             assert suite is not None
-            name, params_type = _suite_spec(suite)
+            name, declaration = _suite_spec(suite)
+            params_type = declaration.params
             params = task.params
             if params is not None and not isinstance(params, params_type):
                 raise TypeError(
                     f"Task {wire_task.id!r} uses {name}, which requires {params_type.__name__}"
                 )
-            data = (
-                params.model_dump(mode="json", by_alias=True, exclude_unset=True)
-                if params is not None
-                else {}
-            )
+            data = _encode_params(params) if params is not None else None
             try:
-                params_type.model_validate(data)
+                validated_params = _decode_params(params_type, data)
             except ValidationError as exc:
                 raise ValueError(f"Invalid eval params for task {wire_task.id!r}: {exc}") from exc
-            wire_task.eval_params = data if params is not None else None
+            try:
+                _resolve_suite_checks(declaration, validated_params)
+            except ValueError as exc:
+                raise ValueError(f"Task {wire_task.id!r}: {exc}") from exc
+            wire_task.eval_params = data
         return request

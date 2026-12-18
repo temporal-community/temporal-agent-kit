@@ -67,7 +67,7 @@ EVAL_VERDICT_MEMO = f"{AGENT_KIT_MEMO_PREFIX}eval_verdict"
 """The memo key under which a suite run records its verdict as it completes, so a visibility
 listing shows each finished run's verdict without reading its result."""
 
-# The attribute @agent.eval_suite_defn sets on a suite class: its evaluator names by role.
+# Suite metadata shared by the decorator, experiment builder, and schema generator.
 _SUITE_DECLARATION = "__agent_kit_eval_suite__"
 
 _RETRY = RetryPolicy(maximum_attempts=3)
@@ -215,6 +215,16 @@ class CheckResult(BaseModel):
     error: str | None = None
 
 
+def _encode_params(params: EvalSuiteParams) -> dict[str, JsonValue]:
+    return params.model_dump(mode="json", round_trip=True, by_alias=True, exclude_unset=True)
+
+
+def _decode_params(
+    params_type: type[EvalSuiteParams], data: dict[str, JsonValue] | None
+) -> EvalSuiteParams:
+    return params_type.model_validate_json(json.dumps(data if data is not None else {}))
+
+
 class EvalSuiteInput(BaseModel):
     """The turn to score and any suite parameters supplied by the caller."""
 
@@ -225,7 +235,7 @@ class EvalSuiteInput(BaseModel):
         self, *, source: AgentTurn, params: EvalSuiteParams | dict[str, JsonValue] | None = None
     ):
         if isinstance(params, EvalSuiteParams):
-            params = params.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            params = _encode_params(params)
         super().__init__(source=source, params=params)
 
 
@@ -320,19 +330,15 @@ def eval_suite_defn(
                 )
             named_evaluators[evaluator_name] = evaluator
 
+        declaration = _SuiteDeclaration(
+            params=params_type,
+            checks=named_checks,
+            observations=tuple(name for name in named_evaluators if name not in named_checks),
+            custom_with_params=frozenset(custom_with_params),
+        )
         suite.evaluators = tuple(named_evaluators.values())  # type: ignore[attr-defined]
-        setattr(
-            suite,
-            _SUITE_DECLARATION,
-            _SuiteDeclaration(
-                params=params_type,
-                checks=tuple(named_checks),
-                observations=tuple(name for name in named_evaluators if name not in named_checks),
-            ),
-        )
-        suite.run = _suite_run(  # type: ignore[attr-defined]
-            suite, params_type, named_evaluators, named_checks, custom_with_params
-        )
+        setattr(suite, _SUITE_DECLARATION, declaration)
+        suite.run = _suite_run(suite, declaration, named_evaluators)  # type: ignore[attr-defined]
         return workflow.defn(name=name)(suite)
 
     return decorate(cls) if cls is not None else decorate
@@ -341,8 +347,9 @@ def eval_suite_defn(
 @dataclass(frozen=True)
 class _SuiteDeclaration:
     params: type[EvalSuiteParams]
-    checks: tuple[str, ...]
+    checks: dict[str, AtMost | Equals | Custom[Any, Any]]
     observations: tuple[str, ...]
+    custom_with_params: frozenset[str]
 
 
 def is_eval_suite(cls: type) -> bool:
@@ -394,7 +401,7 @@ def _suite_params_type(suite: type) -> type[EvalSuiteParams]:
     return NoParams
 
 
-def _suite_spec(suite: type) -> tuple[str, type[EvalSuiteParams]]:
+def _suite_spec(suite: type) -> tuple[str, _SuiteDeclaration]:
     declaration = vars(suite).get(_SUITE_DECLARATION)
     definition = workflow._Definition.from_class(suite)
     if (
@@ -403,7 +410,7 @@ def _suite_spec(suite: type) -> tuple[str, type[EvalSuiteParams]]:
         or definition.name is None
     ):
         raise TypeError(f"{suite.__qualname__} is not an @agent.eval_suite_defn class")
-    return definition.name, declaration.params
+    return definition.name, declaration
 
 
 def _check_criterion(
@@ -451,33 +458,37 @@ def _resolve_criterion(
     return criterion, criterion
 
 
+def _resolve_suite_checks(
+    declaration: _SuiteDeclaration, params: EvalSuiteParams
+) -> dict[str, tuple[Callable[[Any], object], Criterion]]:
+    resolved = {}
+    for name, criterion in declaration.checks.items():
+        try:
+            resolved[name] = _resolve_criterion(
+                criterion, params, name in declaration.custom_with_params
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Check {name!r}: {exc}") from exc
+    return resolved
+
+
 def _suite_run(
     suite: type,
-    params_type: type[EvalSuiteParams],
+    declaration: _SuiteDeclaration,
     evaluators: dict[str, Evaluator[Any]],
-    rules: dict[str, AtMost | Equals | Custom[Any, Any]],
-    custom_with_params: set[str],
 ) -> Callable[..., Awaitable[EvalSuiteResult]]:
     async def run(self: object, request: EvalSuiteInput) -> EvalSuiteResult:
         source = request.source
         workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
         try:
-            params = params_type.model_validate(
-                request.params if request.params is not None else {}
-            )
+            params = _decode_params(declaration.params, request.params)
             applied_params = params.model_dump(mode="json")
         except ValueError as exc:
             raise ApplicationError(str(exc), type="InvalidEvalParams", non_retryable=True) from exc
-        effective_rules = {}
-        for name, criterion in rules.items():
-            try:
-                effective_rules[name] = _resolve_criterion(
-                    criterion, params, name in custom_with_params
-                )
-            except (TypeError, ValueError) as exc:
-                raise ApplicationError(
-                    f"Check {name!r}: {exc}", type="InvalidEvalCriterion", non_retryable=True
-                ) from exc
+        try:
+            effective_rules = _resolve_suite_checks(declaration, params)
+        except ValueError as exc:
+            raise ApplicationError(str(exc), type="InvalidEvalCriterion", non_retryable=True) from exc
         trajectory = await workflow.execute_activity_method(
             TrajectoryActivities.capture_trajectory,
             source,

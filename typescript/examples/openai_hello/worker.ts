@@ -8,10 +8,6 @@
 // plugin registers the model activities (including the streaming one) itself, and
 // `AgentKitPlugin` adds Agent Kit's data converter and activities.
 //
-// The plugin's default observer factory is Agent Kit one, which translates each streamed model
-// call's raw OpenAI events into Agent Kit turn-stream vocabulary live; `runStreamed` in
-// agents.ts routes every model call to its turn.
-//
 // Env vars (set in .env.local; see .env.example):
 //     TEMPORAL_CONFIG_FILE / TEMPORAL_PROFILE   Temporal connection profile
 //     OPENAI_API_KEY                            required: the agent calls the OpenAI API

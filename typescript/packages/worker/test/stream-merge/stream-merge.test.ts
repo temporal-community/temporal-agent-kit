@@ -65,7 +65,7 @@ const tool = (a: string, t: number, id: string, start: boolean) =>
     a,
     t,
     start
-      ? { type: "tool_start", tool_id: id, tool_name: "x", tool_input: {} }
+      ? { type: "tool_start", tool_id: id, tool_name: "x", tool_input: {}, parent: null }
       : { type: "tool_end", tool_id: id, tool_name: "x", tool_output: "done" },
   );
 

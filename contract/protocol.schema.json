@@ -948,6 +948,20 @@
       "title": "MessageHandlerStart",
       "type": "object"
     },
+    "ModelInteraction": {
+      "properties": {
+        "model_interaction_id": {
+          "description": "Identifier for this model interaction.",
+          "title": "Model Interaction Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_interaction_id"
+      ],
+      "title": "ModelInteraction",
+      "type": "object"
+    },
     "ModelInteractionCancellationRequested": {
       "description": "A request to cancel a model interaction, with its reason.",
       "properties": {
@@ -1074,12 +1088,25 @@
           "default": null,
           "description": "The model the call was issued against (the requested id), when the producer knows it — None otherwise.",
           "title": "Model"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tool"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tool that started this model call, or None for a model call made outside any tool."
         }
       },
       "required": [
         "type",
         "model_interaction_id",
-        "model"
+        "model",
+        "parent"
       ],
       "title": "ModelInteractionStarted",
       "type": "object"
@@ -1567,6 +1594,20 @@
       "title": "TokenUsage",
       "type": "object"
     },
+    "Tool": {
+      "properties": {
+        "tool_id": {
+          "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
+          "title": "Tool Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id"
+      ],
+      "title": "Tool",
+      "type": "object"
+    },
     "ToolApprovalRequestCancelled": {
       "description": "A pending tool approval was cancelled before anyone resolved it.",
       "properties": {
@@ -1859,11 +1900,6 @@
           "title": "Type",
           "type": "string"
         },
-        "model_interaction_id": {
-          "description": "Identifier for this model interaction.",
-          "title": "Model Interaction Id",
-          "type": "string"
-        },
         "tool_id": {
           "description": "Stable correlation id chosen once when the call is requested and echoed by every later event of the SAME tool invocation (requested → start → progress → end/error).",
           "title": "Tool Id",
@@ -1879,14 +1915,18 @@
           "description": "The full arguments of the requested call, so a UI can render the pending call and a future approval policy can evaluate it before it runs.",
           "title": "Tool Input",
           "type": "object"
+        },
+        "parent": {
+          "$ref": "#/$defs/ModelInteraction",
+          "description": "The model interaction that requested the call. Set by ``ModelInteractionPublisher.request_tool``."
         }
       },
       "required": [
         "type",
-        "model_interaction_id",
         "tool_id",
         "tool_name",
-        "tool_input"
+        "tool_input",
+        "parent"
       ],
       "title": "ToolRequested",
       "type": "object"
@@ -1915,13 +1955,30 @@
           "description": "The full arguments the tool began executing with.",
           "title": "Tool Input",
           "type": "object"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelInteraction"
+            },
+            {
+              "$ref": "#/$defs/Tool"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call.",
+          "title": "Parent"
         }
       },
       "required": [
         "type",
         "tool_id",
         "tool_name",
-        "tool_input"
+        "tool_input",
+        "parent"
       ],
       "title": "ToolStartEvent",
       "type": "object"

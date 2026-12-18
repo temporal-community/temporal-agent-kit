@@ -108,6 +108,18 @@ describe("the turn loop", () => {
     assert.deepStrictEqual(Object.keys(midTurn.steer!.parameters.properties as object), ["text"]);
   });
 
+  it("runTool forwards parent as tool input without changing lineage", async () => {
+    const h = await env.start("ToolOutputAgent");
+    await send(h, "lookup", { text: "folder" });
+
+    const events = await collect(env.client, h.workflowId);
+    const toolStart = one(events, "tool_start");
+
+    assert.deepStrictEqual(toolStart.tool_input, { parent: "folder" });
+    assert.equal(toolStart.parent, null);
+    assert.equal(replyText(events), "folder");
+  });
+
   it("the reply is the handler's return value", async () => {
     const h = await env.start("TypedProbeAgent");
     await send(h, "greet", { name: "Ada" });
@@ -196,12 +208,14 @@ describe("the turn loop", () => {
     tool_id: "outer",
     tool_name: "run_inner_tool",
     tool_input: { text: "ping" },
+    parent: null,
   };
   const innerStart = {
     type: "tool_start",
     tool_id: "inner",
     tool_name: "wait_forever",
     tool_input: { text: "ping" },
+    parent: { tool_id: "outer" },
   };
   const innerCancelled = {
     type: "tool_cancelled",
@@ -244,6 +258,7 @@ describe("the turn loop", () => {
     tool_id: "call",
     tool_name: "until_cancelled_tool",
     tool_input: { text: "ping" },
+    parent: null,
   };
   const activityCancelled = {
     type: "tool_cancelled",

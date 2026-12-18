@@ -19,7 +19,6 @@ ts_project(
     tsconfig = "//typescript/packages/worker:tsconfig",
     visibility = ["//visibility:public"],
     deps = [
-        ":kit",
         ":plugin",
     ],
 )
@@ -35,8 +34,7 @@ ts_project(
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/zod",
-        "//typescript/packages/worker/src:agent-workflow",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
+        "//typescript/packages/worker/src:publishers",
     ],
 )
 
@@ -48,12 +46,12 @@ ts_project(
     visibility = ["//visibility:public"],
     deps = [
         ":heartbeat-decorator",
+        ":kit",
         "//typescript/packages/worker:node_modules/@strands-agents/sdk",
         "//typescript/packages/worker:node_modules/@temporalio/activity",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/@temporalio/workflow-streams",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
     ],
 )
 
@@ -72,7 +70,6 @@ ts_project(
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/@temporalio/plugin",
         "//typescript/packages/worker:node_modules/@temporalio/worker",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
     ],
 )
 

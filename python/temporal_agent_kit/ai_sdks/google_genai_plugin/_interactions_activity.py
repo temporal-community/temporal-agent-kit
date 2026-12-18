@@ -18,9 +18,8 @@ directly.
 from __future__ import annotations
 
 import json
-import uuid
-from contextlib import AsyncExitStack
-from dataclasses import dataclass, replace
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, TypeAlias
 
 from google.genai import Client as GeminiClient
@@ -46,28 +45,14 @@ from google.genai._interactions.types import (
     URLContextCallStep,
     URLContextResultStep,
 )
-from google.genai._interactions.types.usage import Usage
 from google.genai._interactions.types.step_delta import (
     DeltaArgumentsDelta,
     DeltaText,
     DeltaTextAnnotationDelta,
     DeltaThoughtSummary,
 )
-from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
-    TextAnnotationDelta,
-    ThoughtSummaryDelta,
-    TokenUsage,
-    ToolEndEvent,
-    ToolRequested,
-    ToolStartEvent,
-)
-from temporal_agent_kit.agent_workflow import (
-    AgentWorkflowRunner,
-    TurnEventPublisher,
-)
+from temporal_agent_kit.agent_protocol import TokenUsage
+from temporal_agent_kit.publishers import ModelInteractionPublisher
 from temporal_agent_kit.stream_context import TurnStreamContext
 from temporalio import activity
 
@@ -99,59 +84,16 @@ def make_gemini_interactions_create_streamed(client: GeminiClient):
         non-retryably; every other failure stays retryable. The SDK makes one
         request per attempt: Temporal's retry policy owns retries.
         """
-        collected: list[dict[str, Any]] = []
+        async with _ModelCall.stream(stream_context, kwargs.get("model")) as model_call:
+            with translate_gemini_errors():
+                stream: AsyncStream[InteractionSSEEvent] = await _interactions_without_sdk_retries(
+                    client
+                ).create(**kwargs)
 
-        async with AsyncExitStack() as stack:
-            publisher: TurnEventPublisher | None = None
-            event_publisher: _StreamEventPublisher | None = None
-            model_interaction_id = str(uuid.uuid4())
-            if stream_context is not None:
-                publisher = await stack.enter_async_context(
-                    AgentWorkflowRunner.publisher_from_activity(stream_context)
-                )
-                event_publisher = _StreamEventPublisher(publisher, model_interaction_id)
+                async for event in stream:
+                    model_call.add_event(event)
 
-            # Bracket the whole streaming call as ONE model interaction: the model
-            # is doing work between these two events, distinct from the agent's
-            # tool runs / waiting that happen outside this activity. The pair is
-            # published around the stream so a turn's several model calls each show
-            # up as their own started→ended span. The ended is in a finally so it
-            # always closes the started — even if the stream errors — while the
-            # publisher context is still open. Both events carry the requested model; the
-            # ended also carries token usage read off the terminal interaction.completed
-            # event (so usage stays None if the stream errors before completing).
-            model = kwargs.get("model")
-            usage: TokenUsage | None = None
-            if publisher is not None:
-                publisher.publish(
-                    ModelInteractionStarted(
-                        model_interaction_id=model_interaction_id, model=model
-                    )
-                )
-            try:
-                with translate_gemini_errors():
-                    stream: AsyncStream[
-                        InteractionSSEEvent
-                    ] = await _interactions_without_sdk_retries(client).create(**kwargs)
-                    async for event in stream:
-                        if event_publisher is not None:
-                            event_publisher.handle(event)
-                        if isinstance(event, InteractionCompletedEvent):
-                            usage = _to_token_usage(event.interaction.usage)
-                        collected.append(
-                            event.model_dump(exclude_none=True, mode="json")
-                        )
-            finally:
-                if publisher is not None:
-                    publisher.publish(
-                        ModelInteractionEnded(
-                            model_interaction_id=model_interaction_id,
-                            model=model,
-                            usage=usage,
-                        )
-                    )
-
-        return _InteractionResult(events=collected)
+            return _InteractionResult(events=model_call.events)
 
     return gemini_interactions_create_streamed
 
@@ -173,25 +115,6 @@ def _interactions_without_sdk_retries(client: GeminiClient) -> AsyncInteractions
     return without_retries.interactions
 
 
-def _to_token_usage(usage: Usage | None) -> TokenUsage | None:
-    """Map Gemini's ``Usage`` onto the harness's provider-agnostic :class:`TokenUsage`.
-
-    Carries the cross-provider totals the harness vocabulary defines; Gemini's
-    per-modality breakdowns and grounding-tool counts are intentionally dropped (the
-    full, unredacted usage is still on the interaction.completed event in the returned
-    result for anything that needs it). ``None`` in → ``None`` out."""
-    if usage is None:
-        return None
-    return TokenUsage(
-        input_tokens=usage.total_input_tokens,
-        output_tokens=usage.total_output_tokens,
-        thought_tokens=usage.total_thought_tokens,
-        cached_tokens=usage.total_cached_tokens,
-        tool_use_tokens=usage.total_tool_use_tokens,
-        total_tokens=usage.total_tokens,
-    )
-
-
 _BuiltInToolCallStep: TypeAlias = (
     CodeExecutionCallStep
     | URLContextCallStep
@@ -209,29 +132,6 @@ _BuiltInToolResultStep: TypeAlias = (
     | GoogleMapsResultStep
     | MCPServerToolResultStep
 )
-
-
-@dataclass(frozen=True)
-class _PendingToolStart:
-    """A built-in tool's call step, recorded at its step.start and awaiting that
-    step's step.stop to publish a consolidated ``tool_start``. ``tool_id`` is the
-    call step's own ``id``."""
-
-    tool_id: str
-    tool_name: str
-    tool_input: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class _PendingToolEnd:
-    """A built-in tool's result step, recorded at its step.start and awaiting that
-    step's step.stop to publish ``tool_end``. ``tool_id`` is the result step's
-    ``call_id`` (equal to its call step's ``id``), so ``tool_start`` and
-    ``tool_end`` of one invocation share a tool_id."""
-
-    tool_id: str
-    tool_name: str
-    tool_output: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -257,239 +157,114 @@ class _PendingToolEnd:
 # markers — the backend never sends queries or result chunks through them. Its
 # retrieved content surfaces as FileCitation `text_annotation` deltas instead.
 # ---------------------------------------------------------------------------
-class _StreamEventPublisher:
+class _ModelCall:
     """Republishes interaction-stream events as workflow turn events.
-
-    Stateful across one stream because both a built-in tool call and a custom
-    function call span multiple events. We consolidate them into the tool vocabulary
-    the custom-tool path (``AgentWorkflowRunner.run_tool``) already speaks:
-
-      * ``tool_requested`` — published ONCE for each CUSTOM function call, when its
-        ``FunctionCallStep`` *stops* (so streamed ``DeltaArgumentsDelta`` fragments
-        are consolidated into the full args). This marks the moment the model first
-        requested the tool, as it streams out of the LLM — distinct from it actually
-        executing. The workflow's ``run_tool`` still owns the EXECUTION lifecycle
-        (``tool_start`` / ``tool_end`` / ``tool_error``) for these calls; we do NOT
-        publish those here.
-      * ``tool_requested`` then ``tool_start`` — published ONCE each for every
-        BUILT-IN (server-side) tool, when its ``*CallStep`` *stops*. Built-in tools
-        run inside Gemini's backend with no request/dispatch gap the harness
-        controls, so there is no approval between the two — the call IS the
-        execution. ``tool_requested`` still ties the call to the model interaction
-        that asked for it, as it does for custom tools. Deferring to the stop lets
-        a call whose arguments stream over ``DeltaArgumentsDelta`` be consolidated.
-        (file_search takes no args, so its events carry an empty input.)
-      * ``tool_end`` — published ONCE for each BUILT-IN tool, when its ``*ResultStep``
-        *stops*, carrying the final payload. A built-in tool whose result Google
-        happens to transmit as deltas (e.g. code_execution) is still a SINGLE logical
-        output: those deltas would be accumulated into this one payload, NOT streamed
-        as ``tool_progress_delta``. (file_search's result is empty.)
-
-    ``tool_progress_delta`` is reserved for tools doing genuine multi-step work
-    that report intermediate progress (e.g. a future custom tool that connects to
-    a service, issues several requests, then returns). Whether a tool streams
-    progress is a property of the TOOL's semantics, not of how a transport chunks
-    bytes — so no built-in Gemini tool produces it here. Such a producer would
-    publish from its own activity via ``AgentWorkflowRunner.publisher_from_activity``
-    (the mechanism this activity uses for ``reply_delta``).
 
     ``StepStop`` carries only an ``index`` (no step kind), so we record
     ``index -> …`` when each call/result step *starts*, letting the otherwise
     anonymous stop be matched back to the tool (and phase) it closes.
-
-    The ``InteractionSSEEvent`` union is discriminated by ``event_type`` (see
-    ``PropertyInfo(discriminator="event_type")`` on the type alias); ``handle``
-    matches that, then each ``_on_*`` matches its own sub-union (the ``Step``
-    variant for ``step.start``, the ``Delta`` variant for ``step.delta``).
     """
 
-    def __init__(
-        self, publisher: TurnEventPublisher, model_interaction_id: str
-    ) -> None:
-        self._publisher = publisher
-        self._model_interaction_id = model_interaction_id
-        # Call-step index -> the pending tool_start, published on that step's stop
-        # (built-in tools only). See :class:`_PendingToolStart`.
-        self._pending_tool_starts: dict[int, _PendingToolStart] = {}
-        # Result-step index -> the pending tool_end, published on that step's stop
-        # (built-in tools only). See :class:`_PendingToolEnd`.
-        self._pending_tool_ends: dict[int, _PendingToolEnd] = {}
-        # Function-call-step index -> the FunctionCallStep, awaiting that step's
-        # step.stop to publish one consolidated tool_requested (custom tools).
-        self._pending_tool_requests: dict[int, FunctionCallStep] = {}
-        # Function-call-step index -> accumulated JSON-string argument fragments
-        # streamed on DeltaArgumentsDelta, parsed once the step stops.
-        self._tool_request_arg_buffers: dict[int, str] = {}
+    def __init__(self, pub: ModelInteractionPublisher | None) -> None:
+        self._pub = pub
+        self.events: list[dict[str, Any]] = []
+        # Gemini streams tool calls and results in chunks, so we assemble each by index until step.stop.
+        self._tools: dict[int, dict[str, Any]] = {}
 
-    def handle(self, event: InteractionSSEEvent) -> None:
-        """Dispatch one event on the union's ``event_type`` discriminator."""
+    @classmethod
+    @asynccontextmanager
+    async def stream(
+        cls, stream_context: TurnStreamContext | None, model: str | None
+    ) -> AsyncIterator[_ModelCall]:
+        if stream_context is None:
+            yield cls(None)
+            return
+
+        async with ModelInteractionPublisher(stream_context, model=model) as pub:
+            yield cls(pub)
+
+    def add_event(self, event: InteractionSSEEvent) -> None:
+        data = event.model_dump(exclude_none=True, mode="json")
+        self.events.append(data)
+
+        if self._pub is None:
+            return
+
         match event:
             case StepStart():
-                self._on_step_start(event)
+                if isinstance(event.step, (FunctionCallStep, _BuiltInToolCallStep, _BuiltInToolResultStep)):
+                    self._tools[event.index] = data["step"].copy()
             case StepDelta():
-                self._on_step_delta(event)
+                self._on_step_delta(event, data["delta"])
             case StepStop():
                 self._on_step_stop(event)
+            case InteractionCompletedEvent():
+                usage = event.interaction.usage
+                if usage is not None:
+                    self._pub.set_usage(
+                        TokenUsage(
+                            input_tokens=usage.total_input_tokens,
+                            output_tokens=usage.total_output_tokens,
+                            thought_tokens=usage.total_thought_tokens,
+                            cached_tokens=usage.total_cached_tokens,
+                            tool_use_tokens=usage.total_tool_use_tokens,
+                            total_tokens=usage.total_tokens,
+                        )
+                    )
 
-            # The remaining union members are NOT step-lifecycle events:
-            # InteractionCreatedEvent ("interaction.created"),
-            # InteractionCompletedEvent ("interaction.completed"),
-            # InteractionStatusUpdate ("interaction.status_update") and
-            # ErrorEvent ("error"). Skipped for now, but we WILL need at least
-            # some — `error` should surface to the UI, and `interaction.completed`
-            # carries final state/usage. TODO: give these real handling.
-            case _:
-                pass
-
-    def _on_step_start(self, event: StepStart) -> None:
-        """A step is opening (``event.step`` is the ``Step`` sub-union).
-
-        Built-in tool call/result steps (any ``*_call`` / ``*_result`` step other than a
-        function's) are recorded here and published on their respective ``step.stop``
-        (see ``_on_step_stop``).
-
-        Custom function calls (``FunctionCallStep``) are recorded here too, but only
-        to publish a ``tool_requested`` on their ``step.stop`` — the model's request,
-        carrying name + consolidated args. Their EXECUTION lifecycle
-        (tool_start/tool_end/tool_error) is owned by ``AgentWorkflowRunner.run_tool``
-        on the workflow side, so we deliberately do not emit those here.
-        ``FunctionResultStep`` is likewise skipped (the result comes back through
-        run_tool, not the model stream).
-        """
-        match event.step:
-            case FunctionCallStep() as call:
-                # The model is streaming out a custom function-call request. Record
-                # it; its full args may still arrive as DeltaArgumentsDelta, so we
-                # publish the consolidated tool_requested on this step's stop.
-                self._pending_tool_requests[event.index] = call
-            case step if isinstance(step, _BuiltInToolCallStep):
-                arguments = getattr(step, "arguments", None)
-                self._pending_tool_starts[event.index] = _PendingToolStart(
-                    tool_id=getattr(step, "id"),
-                    tool_name=step.type.removesuffix("_call"),
-                    tool_input=(
-                        arguments.model_dump(mode="json", exclude_none=True)
-                        if arguments is not None
-                        else {}
-                    ),
-                )
-            case step if isinstance(step, _BuiltInToolResultStep):
-                self._pending_tool_ends[event.index] = _PendingToolEnd(
-                    tool_id=getattr(step, "call_id"),
-                    tool_name=step.type.removesuffix("_result"),
-                )
-
-            # Other step kinds — FunctionResultStep (see docstring) and content
-            # steps like ModelOutputStep/ThoughtStep (content arrives on
-            # step.delta). Skip.
-            case _:
-                pass
-
-    def _on_step_delta(self, event: StepDelta) -> None:
+    def _on_step_delta(self, event: StepDelta, data: dict[str, Any]) -> None:
         """Incremental CONTENT for the open step (``event.delta`` sub-union)."""
+        assert self._pub is not None
         match event.delta:
             case DeltaText(text=text) if text:
-                self._publisher.publish(
-                    ReplyDelta(model_interaction_id=self._model_interaction_id, text=text)
-                )
-            case DeltaThoughtSummary() as delta:
-                self._publisher.publish(
-                    ThoughtSummaryDelta(
-                        model_interaction_id=self._model_interaction_id,
-                        delta=delta.model_dump(exclude_none=True, mode="json")
-                    )
-                )
-            case DeltaTextAnnotationDelta() as delta:
+                self._pub.reply_delta(text)
+            case DeltaThoughtSummary():
+                self._pub.thought_summary_delta(data)
+            case DeltaTextAnnotationDelta():
                 # FileCitation.start_index / end_index are UTF-8 BYTE offsets
                 # into the assembled reply text (per the SDK docstring), not
                 # character indices. To slice them onto the rendered text,
                 # concatenate the reply_delta chunks, ``.encode("utf-8")``,
                 # then slice ``[start_index:end_index]``. Indexing the Python
                 # string directly only works for pure-ASCII output.
-                self._publisher.publish(
-                    TextAnnotationDelta(
-                        model_interaction_id=self._model_interaction_id,
-                        delta=delta.model_dump(exclude_none=True, mode="json")
-                    )
-                )
-            case DeltaArgumentsDelta(arguments=args) if args:
-                # A custom function call's arguments stream as JSON-string
-                # fragments; buffer them per step index to consolidate into the
-                # tool_requested published when the call step stops.
-                self._tool_request_arg_buffers[event.index] = (
-                    self._tool_request_arg_buffers.get(event.index, "") + args
-                )
-            case delta if event.index in self._pending_tool_starts:
-                arguments = getattr(delta, "arguments", None)
-                if arguments is not None:
-                    self._pending_tool_starts[event.index] = replace(
-                        self._pending_tool_starts[event.index],
-                        tool_input=arguments.model_dump(mode="json", exclude_none=True),
-                    )
-            case delta if event.index in self._pending_tool_ends:
-                output = {
-                    key: value
-                    for key, value in delta.model_dump(mode="json", exclude_none=True).items()
-                    if key not in ("type", "signature")
-                }
-                if output:
-                    self._pending_tool_ends[event.index] = replace(
-                        self._pending_tool_ends[event.index], tool_output=output
-                    )
-
+                self._pub.text_annotation_delta(data)
             case _:
-                pass
+                tool = self._tools.get(event.index)
+                if tool is None:
+                    return
+
+                if isinstance(event.delta, DeltaArgumentsDelta) and tool["type"] == "function_call":
+                    tool["arguments_json"] = tool.get("arguments_json", "") + (event.delta.arguments or "")
+                elif data["type"] == tool["type"]:
+                    tool.update(data)
 
     def _on_step_stop(self, event: StepStop) -> None:
         """A step is complete. ``StepStop`` carries only ``index``.
 
         Publish the consolidated ``tool_requested`` (if a custom function-call step
         closed), ``tool_requested`` then ``tool_start`` (if a built-in call step
-        closed) or ``tool_end`` (if a built-in result step closed). An index belongs
-        to exactly one step, so it matches at most one pending map. Any other stop
-        closes a step we don't bracket (text/thought/function-result steps) and is
-        ignored.
+        closed) or ``tool_end`` (if a built-in result step closed).
         """
-        start = self._pending_tool_starts.pop(event.index, None)
-        if start is not None:
-            self._publisher.publish(
-                ToolRequested(
-                    model_interaction_id=self._model_interaction_id,
-                    tool_id=start.tool_id,
-                    tool_name=start.tool_name,
-                    tool_input=start.tool_input,
-                )
-            )
-            self._publisher.publish(
-                ToolStartEvent(
-                    tool_id=start.tool_id,
-                    tool_name=start.tool_name,
-                    tool_input=start.tool_input,
-                )
-            )
+        assert self._pub is not None
+        tool = self._tools.pop(event.index, None)
+        if tool is None:
             return
-        end = self._pending_tool_ends.pop(event.index, None)
-        if end is not None:
-            self._publisher.publish(
-                ToolEndEvent(
-                    tool_id=end.tool_id, tool_name=end.tool_name, tool_output=end.tool_output
-                )
-            )
-            return
-        call = self._pending_tool_requests.pop(event.index, None)
-        if call is not None:
-            self._publisher.publish(
-                ToolRequested(
-                    model_interaction_id=self._model_interaction_id,
-                    tool_id=call.id,
-                    tool_name=call.name,
-                    tool_input=self._consolidated_args(event.index, call),
-                )
-            )
 
-    def _consolidated_args(
-        self, index: int, call: FunctionCallStep
-    ) -> dict[str, Any]:
+        match tool.pop("type"):
+            case "function_call":
+                self._pub.request_tool(tool["id"], tool["name"], self._consolidated_args(tool))
+            case type if type.endswith("_call"):
+                # Gemini runs this built-in tool during the model interaction.
+                tool_name = type.removesuffix("_call")
+                arguments = self._consolidated_args(tool)
+                self._pub.request_tool(tool["id"], tool_name, arguments)
+                self._pub.start_tool(tool["id"], tool_name, arguments)
+            case type if type.endswith("_result"):
+                # Gemini returns the built-in tool's result with the original call ID.
+                tool.pop("signature", None)
+                self._pub.end_tool(tool.pop("call_id"), type.removesuffix("_result"), tool or None)
+
+    def _consolidated_args(self, tool: dict[str, Any]) -> dict[str, Any]:
         """Resolve a function call's args: prefer the buffered JSON-string deltas,
         else fall back to any args inlined on the ``FunctionCallStep`` itself.
 
@@ -497,11 +272,11 @@ class _StreamEventPublisher:
         than failing the activity (the workflow-side reducer does the authoritative
         parse on its own copy of the stream).
         """
-        raw = self._tool_request_arg_buffers.pop(index, "")
+        raw = tool.get("arguments_json")
         if raw:
             try:
                 parsed = json.loads(raw)
             except json.JSONDecodeError:
                 return {}
             return parsed if isinstance(parsed, dict) else {}
-        return dict(call.arguments) if call.arguments else {}
+        return tool.get("arguments") or {}

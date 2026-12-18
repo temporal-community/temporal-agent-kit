@@ -97,7 +97,8 @@ let resumeOffset = 0;
 
 export function frame<T extends keyof AgentSseEventMap>(
   event: T,
-  data: Omit<AgentSseEventMap[T], "agent_id" | "resume_offset"> &
+  data: Omit<AgentSseEventMap[T], "agent_id" | "resume_offset" | "parent"> &
+    (T extends "tool_requested" ? { model_interaction_id: string } : unknown) &
     { agent_id?: string; resume_offset?: number }
 ): AgentSseFrame {
   const agentId = data.agent_id ?? rootAgentId;

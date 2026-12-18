@@ -21,36 +21,34 @@ from mcp import types
 from temporal_agent_kit.ai_sdks.openai_agents import _kit as h
 from temporal_agent_kit.agent_protocol import (
     AgentEventType,
+    ModelInteraction,
     ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
     ToolStartEvent,
 )
-from temporal_agent_kit.agent_workflow import (
-    AgentWorkflowRunner,
-    ToolApprovalDenied,
-    _CURRENT_TOOL_ID,
-)
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, ToolApprovalDenied
+from temporal_agent_kit.scopes import react_loop, ModelInteractionScope, ToolScope, _prepare_model_interaction
 
 CALL_ID = "call_abc123"
 
 class _FakeRunner:
-    """The bits of AgentWorkflowRunner the wrapper touches.
-
-    ``run_tool`` borrows the real implementation, which only parks the ambient tool id /
-    runner / injections -- so the test sees exactly the funnel the wrapper relies on.
-    """
+    """The bits of AgentWorkflowRunner the wrapper touches."""
 
     def __init__(self) -> None:
         self.published: list[Any] = []
         self.run_tool_ids: list[str] = []
 
-    def publish(self, event: Any) -> None:
-        self.published.append(event)
-
-    async def run_tool(self, call_id: str, tool_callable: Any, /, **kwargs: Any) -> Any:
+    def run_tool(self, call_id: str, tool_callable: Any, /, *args: Any, **kwargs: Any) -> Any:
         self.run_tool_ids.append(call_id)
-        return await AgentWorkflowRunner.run_tool(self, call_id, tool_callable, **kwargs)  # type: ignore[arg-type]
+        return AgentWorkflowRunner.run_tool(
+            cast(AgentWorkflowRunner, self), call_id, tool_callable, *args, **kwargs
+        )
+
+    def publish(self, event: Any) -> None:
+        current = ToolScope.get().current
+        assert current is not None and current.tool_id == event.tool_id
+        self.published.append(event)
 
     def claim_steering(self, *, tool_id: str | None = None) -> None:
         return None
@@ -125,18 +123,20 @@ def _govern(server: MCPServer, runner: _FakeRunner, **kwargs: Any) -> MCPServer:
 
 
 @pytest.fixture
-def runner() -> _FakeRunner:
+def runner(monkeypatch: pytest.MonkeyPatch) -> _FakeRunner:
     """The runner handed to as_kit_mcp_server, standing in for the agent's own."""
-    return _FakeRunner()
+    active = _FakeRunner()
+    monkeypatch.setattr(AgentWorkflowRunner, "get", lambda: active)
+    return active
 
 
 @pytest.fixture
 def gate_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Record every approval-gate call and auto-approve. Also captures the ambient tool
-    id, which is what proves the call went through ``run_tool``."""
+    """Record every approval-gate call and auto-approve."""
     recorded: list[dict[str, Any]] = []
 
     async def _gate(
+        tool_id: str,
         tool_name: str,
         tool_input: dict[str, Any],
         *,
@@ -144,17 +144,18 @@ def gate_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         tool_description: str | None = None,
         auto_approval_criteria: str | None = None,
     ) -> None:
+        assert ToolScope.get().current is None
         recorded.append(
             {
+                "tool_id": tool_id,
                 "tool_name": tool_name,
                 "tool_input": tool_input,
                 "inherently_safe": inherently_safe,
                 "auto_approval_criteria": auto_approval_criteria,
-                "ambient_tool_id": _CURRENT_TOOL_ID.get(),
             }
         )
 
-    monkeypatch.setattr(h, "_apply_approval_policy", _gate)
+    monkeypatch.setattr("temporal_agent_kit.agent_workflow._apply_approval_policy", _gate)
     return recorded
 
 
@@ -193,6 +194,7 @@ async def test_successful_call_brackets_with_start_and_end(
     assert end.tool_output == "sunny"
 
 
+@react_loop()
 async def test_call_id_correlates_and_never_reaches_the_server(
     gate_calls: list[dict[str, Any]], runner: _FakeRunner
 ) -> None:
@@ -201,10 +203,13 @@ async def test_call_id_correlates_and_never_reaches_the_server(
     inner = _FakeMCPServer(_text_result("sunny"))
     server = _govern(inner, runner)
 
+    _prepare_model_interaction("requester")
     await _call_through(server, runner)
 
     assert runner.run_tool_ids == [CALL_ID]
-    assert gate_calls[0]["ambient_tool_id"] == CALL_ID
+    assert runner.published[0].parent == ModelInteraction(model_interaction_id="requester")
+    assert ModelInteractionScope.get().current == runner.published[0].parent
+    assert gate_calls[0]["tool_id"] == CALL_ID
     _, _, forwarded_meta = inner.calls[0]
     assert forwarded_meta is None
 
@@ -282,6 +287,7 @@ async def test_denied_call_never_runs_and_returns_an_error_result(
     monkeypatch: pytest.MonkeyPatch, runner: _FakeRunner
 ) -> None:
     async def _deny(
+        tool_id: str,
         tool_name: str,
         tool_input: dict[str, Any],
         *,
@@ -291,7 +297,7 @@ async def test_denied_call_never_runs_and_returns_an_error_result(
     ) -> None:
         raise ToolApprovalDenied(tool_name, "nope")
 
-    monkeypatch.setattr(h, "_apply_approval_policy", _deny)
+    monkeypatch.setattr("temporal_agent_kit.agent_workflow._apply_approval_policy", _deny)
     inner = _FakeMCPServer(_text_result("sunny"))
     server = _govern(inner, runner)
 

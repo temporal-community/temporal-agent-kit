@@ -12,24 +12,14 @@
 // the deltas. file_search is the exception: its call and result steps and deltas are empty
 // markers, and what it retrieved surfaces as text_annotation deltas on the reply.
 
-import { randomUUID } from "node:crypto";
 import type { GoogleGenAIRequestOptions, Interactions } from "@google/genai";
-import type { Duration } from "@temporalio/common";
+import { toolOutputJson } from "@temporalio/agent-kit";
 import type {
   GeminiInteractionsActivity,
   InteractionCreateParamsStreaming,
 } from "@temporalio/agent-kit/ai-sdks/google-genai-plugin";
-import type {
-  AgentStreamItem,
-  TokenUsage,
-  TurnStreamContext,
-} from "@temporalio/agent-kit/agent-protocol";
-import { publisherFromActivity, type TurnEventPublisher } from "../../agent-workflow.ts";
-import {
-  observeStream,
-  type ObserverFactory,
-  type StreamObserver,
-} from "../integration-helpers/stream-observer.ts";
+import type { TokenUsage } from "@temporalio/agent-kit/agent-protocol";
+import { withModelInteractionPublisher, type ModelInteractionPublisher } from "../../publishers.ts";
 import { translateGeminiErrors } from "./errors.ts";
 
 type InteractionSSEEvent = Interactions.InteractionSSEEvent;
@@ -54,6 +44,7 @@ export function makeGeminiInteractionsCreateStreamed(
 ): GeminiInteractionsActivity {
   return async function gemini_interactions_create_streamed(params, streamContext) {
     const events: InteractionSSEEvent[] = [];
+    const model = "model" in params && typeof params.model === "string" ? params.model : null;
     // A Gemini client error (4xx other than 408/429) fails the activity non-retryably, including
     // one raised mid-stream; every other failure stays retryable.
     await translateGeminiErrors(async () => {
@@ -62,89 +53,25 @@ export function makeGeminiInteractionsCreateStreamed(
         for await (const event of stream) events.push(event);
         return;
       }
-      const model = "model" in params && typeof params.model === "string" ? params.model : null;
-      const observer = interactionsObserver({ context: streamContext, model }, {});
-      await observeStream(observer, stream, (event) => events.push(event));
+
+      await withModelInteractionPublisher(streamContext, { model }, async (publisher) => {
+        const translator = new InteractionsEventTranslator(publisher);
+        for await (const event of stream) {
+          events.push(event);
+          translator.onEvent(event);
+        }
+      });
     });
     return { events };
   };
 }
 
-// Lazy, so the observer's model_interaction_started is published before the API call is made.
+// Lazy, so the publisher's model_interaction_started is published before the API call is made.
 async function* createStream(
   client: GeminiInteractionsClient,
   params: InteractionCreateParamsStreaming,
 ): AsyncGenerator<InteractionSSEEvent> {
   yield* await client.interactions.create({ ...params, stream: true }, NO_SDK_RETRIES);
-}
-
-/** What routes one streamed call's events: the turn to publish to and the model requested. */
-export interface InteractionsStreamToken {
-  context: TurnStreamContext;
-  model: string | null;
-}
-
-/** A fresh observer publishing one call's events to the token's turn from the activity. */
-export const interactionsObserver: ObserverFactory<InteractionsStreamToken, InteractionSSEEvent> = (
-  { context, model },
-  { batchInterval },
-) =>
-  new InteractionsStreamObserver(model, () =>
-    publisherFromActivity(context, batchInterval === undefined ? {} : { batchInterval }),
-  );
-
-/**
- * Brackets one streamed call as one model interaction: model_interaction_started before the first
- * event, the translated events as they arrive, and model_interaction_ended (with the usage off
- * interaction.completed, or null if the stream failed first) after the last, even on failure.
- */
-export class InteractionsStreamObserver implements StreamObserver<InteractionSSEEvent> {
-  readonly #model: string | null;
-  readonly #openPublisher: () => TurnEventPublisher;
-  readonly #modelInteractionId = randomUUID();
-  #publisher: TurnEventPublisher | null = null;
-  #events: StreamEventPublisher | null = null;
-  #usage: TokenUsage | null = null;
-
-  constructor(model: string | null, openPublisher: () => TurnEventPublisher) {
-    this.#model = model;
-    this.#openPublisher = openPublisher;
-  }
-
-  async start(): Promise<void> {
-    const publisher = this.#openPublisher();
-    this.#publisher = publisher;
-    this.#events = new StreamEventPublisher(
-      (event) => publisher.publish(event),
-      this.#modelInteractionId,
-    );
-    publisher.publish({
-      type: "model_interaction_started",
-      model_interaction_id: this.#modelInteractionId,
-      model: this.#model,
-    });
-  }
-
-  onEvent(event: InteractionSSEEvent): void {
-    this.#events?.handle(event);
-    if (event.event_type === "interaction.completed")
-      this.#usage = toTokenUsage(event.interaction.usage);
-  }
-
-  async finish(): Promise<void> {
-    const publisher = this.#publisher;
-    if (publisher === null) return;
-    try {
-      publisher.publish({
-        type: "model_interaction_ended",
-        model_interaction_id: this.#modelInteractionId,
-        model: this.#model,
-        usage: this.#usage,
-      });
-    } finally {
-      await publisher[Symbol.asyncDispose]();
-    }
-  }
 }
 
 /**
@@ -168,133 +95,108 @@ export function toTokenUsage(usage: Interactions.Usage | undefined): TokenUsage 
  * tool call spans several events:
  *
  * - tool_requested, once per custom function call, when its step stops, with the arguments
- *   streamed over its arguments_delta fragments consolidated. The workflow's `runTool` owns the
+ *   streamed over its arguments_delta fragments consolidated. The workflow's `tool.invoke` owns the
  *   call's execution lifecycle (tool_start, tool_end, tool_error), so none is published here.
- * - tool_start, once per built-in (server-side) tool call, when its call step stops. A built-in
- *   tool runs inside Gemini with no request/dispatch gap, so the call is the execution and there is
- *   no tool_requested.
- * - tool_end, once per built-in tool, when its result step stops, as one payload.
  *
  * step.stop carries only its index, so each call and result step is recorded by index when it
  * starts, to match the stop back to what it closes.
  */
-export class StreamEventPublisher {
-  readonly #publish: (event: AgentStreamItem) => void;
-  readonly #modelInteractionId: string;
-  // Built-in tool call steps by index, published as tool_start when the step stops.
-  readonly #pendingToolStarts = new Map<number, { toolId: string; toolName: string }>();
-  // Built-in tool result steps by index, published as tool_end when the step stops. The tool id
-  // is the result's call_id, so a call's tool_start and tool_end share it.
-  readonly #pendingToolEnds = new Map<number, { toolId: string; toolName: string }>();
-  // Function call steps by index, published as tool_requested when the step stops.
-  readonly #pendingToolRequests = new Map<number, Interactions.FunctionCallStep>();
-  // The JSON fragments of each function call's arguments, by step index.
-  readonly #argBuffers = new Map<number, string>();
+class InteractionsEventTranslator {
+  private readonly publisher: ModelInteractionPublisher;
 
-  constructor(publish: (event: AgentStreamItem) => void, modelInteractionId: string) {
-    this.#publish = publish;
-    this.#modelInteractionId = modelInteractionId;
+  private readonly tools = new Map<number, Interactions.StepStart["step"] & { argumentsJson?: string }>();
+
+  constructor(publisher: ModelInteractionPublisher) {
+    this.publisher = publisher;
   }
 
-  handle(event: InteractionSSEEvent): void {
+  onEvent(event: InteractionSSEEvent): void {
     switch (event.event_type) {
       case "step.start":
-        return this.#onStepStart(event);
+        return this.onStepStart(event);
       case "step.delta":
-        return this.#onStepDelta(event);
+        return this.onStepDelta(event);
       case "step.stop":
-        return this.#onStepStop(event);
-      // interaction.created, interaction.completed, interaction.status_update and error are not
-      // step lifecycle events; the workflow reads the completed interaction and the error itself.
+        return this.onStepStop(event);
+      case "interaction.completed": {
+        const usage = toTokenUsage(event.interaction.usage);
+        if (usage !== null) this.publisher.setUsage(usage);
+        return;
+      }
     }
   }
 
-  #onStepStart({ index, step }: Interactions.StepStart): void {
+  private onStepStart({ index, step }: Interactions.StepStart): void {
     switch (step.type) {
       case "file_search_call":
-        // file_search takes no arguments, so its tool_start has an empty input.
-        this.#pendingToolStarts.set(index, { toolId: step.id, toolName: "file_search" });
-        break;
       case "file_search_result":
-        this.#pendingToolEnds.set(index, { toolId: step.call_id, toolName: "file_search" });
-        break;
+      case "code_execution_call":
+      case "code_execution_result":
+      case "url_context_call":
+      case "url_context_result":
+      case "google_maps_call":
+      case "google_maps_result":
+      case "google_search_call":
+      case "google_search_result":
+      case "mcp_server_tool_call":
+      case "mcp_server_tool_result":
       case "function_call":
-        // Its arguments may still stream as arguments_delta fragments.
-        this.#pendingToolRequests.set(index, step);
+        this.tools.set(index, { ...step });
         break;
-      // Function results come back through runTool, and content steps (model_output, thought)
+      // Function results come back through tool.invoke, and content steps (model_output, thought)
       // carry their content on their deltas.
     }
   }
 
-  #onStepDelta({ index, delta }: Interactions.StepDelta): void {
+  private onStepDelta({ index, delta }: Interactions.StepDelta): void {
     switch (delta.type) {
       case "text":
-        if (delta.text)
-          this.#publish({
-            type: "reply_delta",
-            model_interaction_id: this.#modelInteractionId,
-            text: delta.text,
-          });
+        if (delta.text) this.publisher.replyDelta(delta.text);
         break;
       case "thought_summary":
-        this.#publish({
-          type: "thought_summary",
-          model_interaction_id: this.#modelInteractionId,
-          delta: { ...delta },
-        });
+        this.publisher.thoughtSummaryDelta({ ...delta });
         break;
       case "text_annotation_delta":
         // A FileCitation's start_index and end_index are UTF-8 byte offsets into the assembled
         // reply text, not string indices.
-        this.#publish({
-          type: "text_annotation",
-          model_interaction_id: this.#modelInteractionId,
-          delta: { ...delta },
-        });
+        this.publisher.textAnnotationDelta({ ...delta });
         break;
-      case "arguments_delta":
-        if (delta.arguments)
-          this.#argBuffers.set(index, (this.#argBuffers.get(index) ?? "") + delta.arguments);
-        break;
-      // file_search's call and result deltas are empty markers; other deltas belong to tools and
-      // modalities this translation does not cover.
+      default: {
+        const step = this.tools.get(index);
+        if (!step) return;
+
+        if (delta.type === "arguments_delta" && delta.arguments && step.type === "function_call")
+          step.argumentsJson = (step.argumentsJson ?? "") + delta.arguments;
+        else if (step.type === delta.type) Object.assign(step, delta);
+      }
     }
   }
 
-  #onStepStop({ index }: Interactions.StepStop): void {
-    const start = this.#pendingToolStarts.get(index);
-    if (start !== undefined) {
-      this.#pendingToolStarts.delete(index);
-      this.#publish({
-        type: "tool_start",
-        tool_id: start.toolId,
-        tool_name: start.toolName,
-        tool_input: {},
-      });
-      return;
-    }
-    const end = this.#pendingToolEnds.get(index);
-    if (end !== undefined) {
-      this.#pendingToolEnds.delete(index);
-      this.#publish({
-        type: "tool_end",
-        tool_id: end.toolId,
-        tool_name: end.toolName,
-        tool_output: null,
-      });
-      return;
-    }
-    const call = this.#pendingToolRequests.get(index);
-    if (call !== undefined) {
-      this.#pendingToolRequests.delete(index);
-      this.#publish({
-        type: "tool_requested",
-        model_interaction_id: this.#modelInteractionId,
-        tool_id: call.id,
-        tool_name: call.name,
-        tool_input: this.#consolidatedArgs(index, call),
-      });
+  private onStepStop({ index }: Interactions.StepStop): void {
+    const step = this.tools.get(index);
+    if (!step) return;
+
+    this.tools.delete(index);
+    if (step.type === "function_call") {
+      this.publisher.requestTool(step.id, step.name, this.consolidatedArgs(step));
+    } else if ("call_id" in step) {
+      const { call_id, type, ...output } = step;
+      if (!call_id) throw new Error("Missing Gemini tool result call_id");
+
+      if ("signature" in output) delete output.signature;
+      const name = type.replace(/_result$/, "");
+      this.publisher.endTool(
+        call_id,
+        name,
+        Object.keys(output).length ? toolOutputJson(name, output) : null,
+      );
+    } else if ("id" in step) {
+      if (!step.id) throw new Error("Missing Gemini tool call id");
+
+      const name = step.type.replace(/_call$/, "");
+      const input = "arguments" in step ? { ...step.arguments } : {};
+      this.publisher.requestTool(step.id, name, input);
+      this.publisher.startTool(step.id, name, input);
     }
   }
 
@@ -303,9 +205,8 @@ export class StreamEventPublisher {
    * the call step itself. Best effort, for display and approval: a malformed buffer yields {}
    * rather than failing the activity (the workflow parses its own copy of the stream).
    */
-  #consolidatedArgs(index: number, call: Interactions.FunctionCallStep): Record<string, unknown> {
-    const raw = this.#argBuffers.get(index) ?? "";
-    this.#argBuffers.delete(index);
+  private consolidatedArgs(call: Interactions.FunctionCallStep & { argumentsJson?: string }): Record<string, unknown> {
+    const raw = call.argumentsJson;
     if (!raw) return { ...call.arguments };
     try {
       const parsed: unknown = JSON.parse(raw);

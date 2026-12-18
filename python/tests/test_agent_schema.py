@@ -297,11 +297,13 @@ def test_the_protocol_is_serialization_mode_throughout():
     # Defaulted on the model, but always on the wire.
     assert defs["ToolRequested"]["required"] == [
         "type",
-        "model_interaction_id",
         "tool_id",
         "tool_name",
         "tool_input",
+        "parent",
     ]
+    assert "model_interaction_id" not in defs["ToolRequested"]["properties"]
+    assert defs["ToolRequested"]["properties"]["parent"]["$ref"] == "#/$defs/ModelInteraction"
     assert "message_id" in defs["AgentEvent"]["required"]
 
 

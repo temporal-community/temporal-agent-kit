@@ -39,7 +39,7 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.subagent_activities import SubagentActivities
 from tests.conformance.script import Handler, Script
-from tests.conformance.scripted_agent import ScriptedAgent, add, lookup
+from tests.conformance.scripted_agent import ScriptedAgent, add, lookup, publish_model_call
 
 TIMEOUT = timedelta(seconds=30)
 
@@ -145,6 +145,7 @@ async def scripted_worker() -> AsyncIterator[tuple[Client, str]]:
             task_queue=task_queue,
             workflows=[ScriptedAgent],
             activities=[
+                publish_model_call,
                 agent.tool_activity(add),
                 agent.tool_activity(lookup),
                 SubagentActivities(env.client).run_subagent_turn,

@@ -14,6 +14,7 @@ import pytest
 from temporal_agent_kit.ai_sdks.openai_agents import OpenAIPayloadConverter
 from temporal_agent_kit.agent_protocol import (
     AgentEvent,
+    ModelInteraction,
 )
 from temporal_agent_kit.agent_protocol import MessageDisposition
 from temporal_agent_kit.agent_protocol.events import (
@@ -55,7 +56,8 @@ _EVENTS: list[AgentStreamItem] = [
     ThoughtSummaryDelta(model_interaction_id="mi-1", delta={"summary": "thinking"}),
     TextAnnotationDelta(model_interaction_id="mi-1", delta={"annotation": {"url": "https://example.com"}}),
     ToolRequested(
-        model_interaction_id="mi-1", tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"}
+        tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"},
+        parent=ModelInteraction(model_interaction_id="mi-1"),
     ),
     ToolStartEvent(tool_id="call_1", tool_name="get_weather", tool_input={"city": "boston"}),
     ToolEndEvent(tool_id="call_1", tool_name="get_weather", tool_output="72F sunny"),

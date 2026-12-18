@@ -25,7 +25,6 @@ import {
   toolActivity,
 } from "@temporalio/agent-kit-worker";
 import { StrandsPlugin } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
-import { kitObserverFactory } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
 import { MODEL, TASK_QUEUE, getLocalTime } from "./agents.ts";
 
 const OPENAI_MODEL_ID = "gpt-6-sol";
@@ -67,7 +66,6 @@ const worker = await Worker.create({
     new StrandsPlugin({
       // Built lazily in the model activity, which reads OPENAI_API_KEY from the environment.
       models: { [MODEL]: () => new OpenAIModel({ modelId: OPENAI_MODEL_ID }) },
-      observerFactory: kitObserverFactory,
     }),
     new AgentKitPlugin({ tools: [toolActivity(getLocalTime, localTime)] }),
   ],

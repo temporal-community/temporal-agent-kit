@@ -110,7 +110,7 @@ async def test_each_model_calls_events_share_its_id(monkeypatch: pytest.MonkeyPa
     assert [e.model_interaction_id for e in of_type(events, ModelInteractionEnded)] == [first, second]
     assert [e.model_interaction_id for e in of_type(events, ReplyDelta)] == [first, second]
     assert {e.model_interaction_id for e in of_type(events, ThoughtSummaryDelta)} == {first, second}
-    assert [e.model_interaction_id for e in of_type(events, ToolRequested)] == [first]
+    assert [e.parent.model_interaction_id for e in of_type(events, ToolRequested)] == [first]
 
 
 async def test_thinking_is_summarized_unless_the_caller_configures_it(

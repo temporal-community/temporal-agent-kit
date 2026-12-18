@@ -34,12 +34,6 @@ export interface TemporalModelOptions {
   activityOptions?: ActivityOptions;
   streamingTopic?: string;
   streamingBatchInterval?: Duration;
-  /**
-   * Harness: called in workflow code before each model call with the model's id (or its registered
-   * name when the model reports no id). A result other than `undefined` is a routing token for the
-   * plugin's observer factory: the call runs as a streaming activity and its events go to that
-   * observer instead of `streamingTopic`.
-   */
   streamRoute?: (model: string | undefined) => unknown;
 }
 
@@ -61,7 +55,6 @@ export class TemporalModel extends Model<BaseModelConfig> {
   private readonly activityOptions: ActivityOptions;
   private readonly streamingTopic?: string;
   private readonly streamingBatchInterval: Duration;
-  // Harness: per-call routing token for the plugin's observer factory.
   private readonly streamRoute: ((model: string | undefined) => unknown) | undefined;
   private config: ModelConfigInfo = {};
   private isStateful = false;
@@ -137,10 +130,10 @@ export class TemporalModel extends Model<BaseModelConfig> {
     const streaming =
       this.streamingTopic !== undefined || streamTo !== undefined
         ? {
-            streamingTopic: this.streamingTopic ?? '',
-            streamingBatchInterval: this.streamingBatchInterval,
-            ...(streamTo === undefined ? {} : { streamTo }),
-          }
+          streamingTopic: this.streamingTopic ?? '',
+          streamingBatchInterval: this.streamingBatchInterval,
+          ...(streamTo === undefined ? {} : { streamTo }),
+        }
         : undefined;
 
     if (!this.isStateful) {

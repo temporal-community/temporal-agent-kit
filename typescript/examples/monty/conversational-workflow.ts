@@ -25,9 +25,11 @@ import {
   ToolApprovalPolicy,
   codeModeTool,
   defineAgent,
+  reactLoop,
   handler,
   state,
   type AgentWorkflowRunner,
+  type AnyKitTool,
   type CodeModeTool,
 } from "@temporalio/agent-kit";
 import {
@@ -111,7 +113,7 @@ about your own notes — so there is never a reason to batch them up or skip the
 export async function runFunctionCall(
   runner: AgentWorkflowRunner,
   call: FunctionCallStep,
-  toolsByName: ReadonlyMap<string, { invoke(input: never): Promise<unknown> }>,
+  toolsByName: ReadonlyMap<string, AnyKitTool>,
 ): Promise<FunctionResultStepParam> {
   const base: FunctionResultStepParam = {
     type: "function_result",
@@ -216,7 +218,7 @@ tool result.`,
      * Run one conversational turn: stream the model, dispatch any tool calls, feed results back,
      * and loop until the model replies with no further calls.
      */
-    async function handleChatTurn(userText: string): Promise<string> {
+    const handleChatTurn = reactLoop(async (userText: string): Promise<string> => {
       const tools = [...toolsByName.values()].map(functionParam);
       conversation.addUserText(userText);
       while (true) {
@@ -235,7 +237,7 @@ tool result.`,
           ),
         );
       }
-    }
+    });
 
     return {
       ask: async ({ text }, ctx) => {

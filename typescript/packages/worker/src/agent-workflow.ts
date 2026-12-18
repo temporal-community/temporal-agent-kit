@@ -1,18 +1,9 @@
 import { Context, ApplicationFailure } from "@temporalio/activity";
-import { WorkflowStreamClient } from "@temporalio/workflow-streams/client";
-import type { Duration } from "@temporalio/common";
-import type { AgentToolContext, KitTool } from "@temporalio/agent-kit";
-import { toolOutputJson } from "@temporalio/agent-kit";
-import {
-  TURN_EVENTS_TOPIC,
-  type AgentEvent,
-  type AgentStreamItem,
-  type TurnStreamContext,
-  validate,
-} from "@temporalio/agent-kit/agent-protocol";
+import { toolExecution, type KitTool } from "@temporalio/agent-kit";
+import { validate, type TurnStreamContext } from "@temporalio/agent-kit/agent-protocol";
+import { publisherFromActivity } from "./publishers.ts";
 
-/** Each flush is one signal into the workflow: UI snappiness traded against history volume. */
-export const DEFAULT_PUBLISH_BATCH_INTERVAL: Duration = "50 milliseconds";
+export * from "./publishers.ts";
 
 /**
  * Heartbeat the current activity every 5 seconds until the returned function is called, so a
@@ -25,72 +16,28 @@ export function heartbeatEvery5s(): () => void {
   return () => clearInterval(timer);
 }
 
-export interface TurnEventPublisher extends AsyncDisposable {
-  publish(event: AgentStreamItem): void;
-  flush(): Promise<void>;
-}
-
-// The model text deltas an agent drops when stream_model_deltas resolves to false. tool_progress_delta is a
-// tool event, not model output, so it streams either way.
-const MODEL_DELTA_TYPES: ReadonlySet<AgentStreamItem["type"]> = new Set([
-  "reply_delta",
-  "thought_summary",
-  "text_annotation",
-]);
-
-/**
- * Publish envelopes for `context`'s turn from inside an activity: `await using pub = ...`. Drops
- * model text deltas, before they reach the stream client, when the agent turned them off.
- */
-export function publisherFromActivity(
-  context: TurnStreamContext,
-  { batchInterval = DEFAULT_PUBLISH_BATCH_INTERVAL }: { batchInterval?: Duration } = {},
-): TurnEventPublisher {
-  const client = WorkflowStreamClient.fromWithinActivity({ batchInterval });
-  const topic = client.topic<AgentEvent>(TURN_EVENTS_TOPIC);
-  return {
-    publish(event) {
-      // `=== false`, not `!`: an activity may receive the context unparsed, without the field.
-      if (context.stream_model_deltas === false && MODEL_DELTA_TYPES.has(event.type)) return;
-      topic.publish({
-        agent_id: context.agent_id,
-        turn_id: context.turn_id,
-        turn_number: context.turn_number,
-        message_id: context.message_id,
-        timestamp: Date.now() / 1000,
-        event,
-      });
-    },
-    flush: () => client.flush(),
-    [Symbol.asyncDispose]: () => client[Symbol.asyncDispose](),
-  };
-}
-
 type ActivityToolTypes<T> = T extends {
   readonly __activity?: { input: infer I; output: infer O; injected: infer J };
 }
   ? { input: I; output: O; injected: J }
   : never;
 
-/** What a `toolActivity` body gets besides its input: the call's tool_id and a publisher on its turn. */
-export interface ToolActivityContext extends AgentToolContext {
-  publish: TurnEventPublisher["publish"];
-}
-
 /** An `activityTool` tool's activity body, registered under the tool's name. */
 export interface ToolActivity {
   readonly kind: "tool-activity";
   readonly name: string;
-  readonly activity: (input: unknown, injected: unknown, ctx: AgentToolContext) => Promise<unknown>;
+  readonly activity: (
+    input: unknown,
+    injected: unknown,
+    ctx: TurnStreamContext,
+  ) => Promise<unknown>;
 }
 
 /**
  * The activity body of an `activityTool` tool, for `AgentKitPlugin({ tools })`. Publishes
  * tool_start and then tool_end from the activity itself, on every attempt, so tool_start marks
  * when an attempt actually began executing on a worker. The workflow publishes the call's
- * tool_error or tool_cancelled once, as Python's does. The body's third argument carries the
- * call's `tool_id` (key idempotent side effects on it) and `publish` (e.g. for
- * `tool_progress_delta`).
+ * tool_error or tool_cancelled once, as Python's does.
  */
 export function toolActivity<
   T extends KitTool<never, unknown> & { readonly __activity?: unknown },
@@ -99,7 +46,7 @@ export function toolActivity<
   impl: (
     input: ActivityToolTypes<T>["input"],
     injected: ActivityToolTypes<T>["injected"],
-    ctx: ToolActivityContext,
+    ctx: TurnStreamContext,
   ) => Promise<ActivityToolTypes<T>["output"]>,
 ): ToolActivity {
   if (tool.kind !== "activity")
@@ -109,7 +56,7 @@ export function toolActivity<
   return {
     kind: "tool-activity",
     name: tool.name,
-    async activity(input: unknown, injected: unknown, ctx: AgentToolContext) {
+    async activity(input: unknown, injected: unknown, ctx: TurnStreamContext) {
       const parsed = validate(tool.inputSchema, input);
       if (!parsed.ok)
         throw ApplicationFailure.create({
@@ -117,37 +64,23 @@ export function toolActivity<
           nonRetryable: true,
           message: `Payload for tool '${tool.name}' does not match its schema: ${parsed.message}`,
         });
-      await using pub = publisherFromActivity(ctx.stream_context);
-      pub.publish({
-        type: "tool_start",
-        tool_id: ctx.tool_id,
-        tool_name: tool.name,
-        tool_input: input as Record<string, unknown>,
-      });
-      const toolCtx: ToolActivityContext = {
-        stream_context: ctx.stream_context,
-        tool_id: ctx.tool_id,
-        publish: (event) => pub.publish(event),
-      };
+
+      await using stream = publisherFromActivity(ctx);
+      const execution = toolExecution(ctx.scope, tool.name, input as Record<string, unknown>);
+      stream.publish(execution.start());
+
       const activity = Context.current();
       const result = await heartbeating(() =>
         Promise.race([
           impl(
             parsed.value as ActivityToolTypes<T>["input"],
             (injected ?? {}) as ActivityToolTypes<T>["injected"],
-            toolCtx,
+            ctx,
           ),
           activity.cancelled,
         ]),
       );
-      const toolOutput = toolOutputJson(tool.name, result);
-
-      pub.publish({
-        type: "tool_end",
-        tool_id: ctx.tool_id,
-        tool_name: tool.name,
-        tool_output: toolOutput,
-      });
+      stream.publish(execution.end(result));
       return result;
     },
   };

@@ -11,7 +11,7 @@
 # existing tool-calling loop (``function_param(fn)`` reads its synthesized signature for the
 # model schema; ``run_tool`` dispatches it) and inherits the harness's native approval gating +
 # tool lifecycle events for free. The tools are stateless: at call time they resolve the live
-# runner via ``_current_runner()`` (the ambient ``_CURRENT_RUNNER`` ``run_tool`` parks) and
+# runner via ``AgentWorkflowRunner.get()`` (the ambient ``_CURRENT_RUNNER`` that ``run`` sets) and
 # delegate to ``runner.start_subagent`` / ``run_subagent_turn`` / ``stop_subagent`` — so all
 # subagent state lives on the runner, with no holder object or ``has_self`` plumbing.
 #
@@ -46,8 +46,8 @@ from temporalio import workflow
 from temporal_agent_kit.agent_protocol import AgentConfig
 from temporal_agent_kit.agent_workflow import (
     AgentInitData,
+    AgentWorkflowRunner,
     _AcceptedHandler,
-    _current_runner,
     agent_handlers,
     agent_init_data,
     tool_defn,
@@ -148,7 +148,7 @@ def _make_start_tool(
             data = spec.model.model_validate(data)
         elif spec is not None and spec.required:
             raise TypeError(f"init_data returned None, but the {key} subagent requires data.")
-        return await _current_runner().start_subagent(
+        return await AgentWorkflowRunner.get().start_subagent(
             key, workflow_type, task_queue, data=data
         )
 
@@ -169,7 +169,7 @@ def _make_stop_tool(*, key: str) -> Callable[..., Awaitable[str]]:
     """Build the ``stop_<key>`` tool: close a child instance addressed by its handle."""
 
     async def _stop(subagent: str) -> str:
-        await _current_runner().stop_subagent(subagent)
+        await AgentWorkflowRunner.get().stop_subagent(subagent)
         return f"stopped subagent {subagent!r}"
 
     _stop.__name__ = f"stop_{key}"
@@ -210,7 +210,7 @@ def _make_send_tool(
     async def _send(subagent: str, **model_kwargs: Any) -> BaseModel:
         # The model passes the input under ``param_name`` as a raw dict; coerce + validate.
         payload = input_type.model_validate(model_kwargs.get(param_name, {}))
-        output = await _current_runner().run_subagent_turn(
+        output = await AgentWorkflowRunner.get().run_subagent_turn(
             subagent, fn_name, payload.model_dump(mode="json")
         )
         return output_type.model_validate(output)

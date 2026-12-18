@@ -10,6 +10,7 @@ import pytest
 from temporalio.client import WorkflowFailureError
 
 from temporal_agent_kit.agent_protocol import (
+    ModelInteraction,
     ModelInteractionStarted,
     ToolApprovalRequested,
     ToolEndEvent,
@@ -71,18 +72,19 @@ async def test_each_tool_runs_and_its_result_reaches_the_model(
 
     # Claude Code sends the model's tool calls before it runs them, named as Agent Kit knows them.
     model_call = of_type(events, ModelInteractionStarted)[0]
+    requester = ModelInteraction(model_interaction_id=model_call.model_interaction_id)
     assert of_type(events, ToolRequested) == [
         ToolRequested(
-            model_interaction_id=model_call.model_interaction_id,
             tool_id=t.tool_id,
             tool_name=t.agent_kit_name,
             tool_input=t.tool_input,
+            parent=requester,
         )
         for t in tools
     ]
     called = {t.tool_id for t in tools}  # Code Mode also reports the tools its script calls
-    assert {e.tool_id: e.tool_name for e in of_type(events, ToolStartEvent) if e.tool_id in called} == {
-        t.tool_id: t.agent_kit_name for t in tools
+    assert {e.tool_id: (e.tool_name, e.parent) for e in of_type(events, ToolStartEvent) if e.tool_id in called} == {
+        t.tool_id: (t.agent_kit_name, requester) for t in tools
     }
     assert {e.tool_id for e in of_type(events, ToolEndEvent)} >= called
     assert_tools_settled(events)

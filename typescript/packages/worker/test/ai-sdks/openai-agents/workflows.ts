@@ -4,8 +4,9 @@
 import { Agent, type MCPServer } from "@openai/agents-core";
 import { CancelledFailure } from "@temporalio/workflow";
 import { z } from "zod";
+import { runnerStore } from "@temporalio/agent-kit/agent-workflow";
 import {
-  type AgentWorkflowRunner,
+  AgentWorkflowRunner,
   MidTurn,
   TextMessage,
   TextReply,
@@ -185,9 +186,10 @@ export async function governedMcpCallThatThrows(
 ): Promise<{ published: AgentStreamItem[]; rethrew: boolean }> {
   const published: AgentStreamItem[] = [];
   const runner = {
-    applyApprovalPolicy: async () => {},
+    runTool: AgentWorkflowRunner.prototype.runTool,
+    currentStreamContext: {},
+    applyApprovalPolicy: async () => { },
     publish: (event: AgentStreamItem) => published.push(event),
-    runTool: (_id: string, tool: { invoke(input: unknown): Promise<unknown> }) => tool.invoke(undefined),
     claimSteering: () => undefined,
   } as unknown as AgentWorkflowRunner;
   const thrown = failure === "cancelled" ? new CancelledFailure("cancelled") : new Error("transport down");
@@ -198,7 +200,9 @@ export async function governedMcpCallThatThrows(
   } as unknown as MCPServer;
 
   try {
-    await asKitMcpServer(server, runner).callTool("get_forecast", { city: "Oslo" });
+    await runnerStore.run(runner, () =>
+      asKitMcpServer(server, runner).callTool("get_forecast", { city: "Oslo" }),
+    );
   } catch (e) {
     return { published, rethrew: e === thrown };
   }

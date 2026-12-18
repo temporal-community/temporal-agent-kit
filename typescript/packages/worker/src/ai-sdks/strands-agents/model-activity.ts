@@ -13,8 +13,7 @@ import type {
   ModelConfigInfo,
 } from '@temporalio/agent-kit/ai-sdks/strands-agents';
 import { autoHeartbeat } from './heartbeat-decorator.ts';
-// Harness: the live observer for calls that carry a routing token.
-import { observeStream, type ObserverFactory } from '../integration-helpers/stream-observer.ts';
+import { publishStrandsStream } from './kit.ts';
 
 /**
  * Reconstruct Strands `Message` instances from the wire data the workflow
@@ -85,17 +84,13 @@ export class ModelActivity {
   // Harness: fields, not constructor parameter properties, under the repo's compiler settings.
   private readonly factories: Record<string, () => Model>;
   private readonly defaultName: string | undefined;
-  // Harness: builds the live observer for calls that carry a `streamTo` token.
-  private readonly observerFactory: ObserverFactory<unknown, ModelStreamEvent> | undefined;
 
   constructor(
     factories: Record<string, () => Model>,
-    defaultName?: string,
-    observerFactory?: ObserverFactory<unknown, ModelStreamEvent>
+    defaultName?: string
   ) {
     this.factories = factories;
     this.defaultName = defaultName;
-    this.observerFactory = observerFactory;
     this.invokeModel = autoHeartbeat(this.invokeModel.bind(this));
     this.invokeModelStreaming = autoHeartbeat(this.invokeModelStreaming.bind(this));
     this.invokeStatefulModel = autoHeartbeat(this.invokeStatefulModel.bind(this));
@@ -107,8 +102,8 @@ export class ModelActivity {
     if (resolved === undefined) {
       throw new Error(
         `TemporalAgent was constructed without an explicit \`model\`, but the plugin was configured ` +
-          `with user-supplied \`models\`. Pass model='...' to TemporalAgent. ` +
-          `Known: ${Object.keys(this.factories).sort().join(', ')}`
+        `with user-supplied \`models\`. Pass model='...' to TemporalAgent. ` +
+        `Known: ${Object.keys(this.factories).sort().join(', ')}`
       );
     }
     let model = this.models.get(resolved);
@@ -192,21 +187,12 @@ export class ModelActivity {
 
   private async runModelStreaming(model: Model, input: InvokeModelStreamingInput): Promise<ModelStreamEvent[]> {
     const messages = rebuildMessages(input.messages);
-    // Harness: a call carrying a routing token streams to the observer the factory builds from it,
-    // and does not publish to `streamingTopic`.
+
     if (input.streamTo !== undefined) {
-      const events: ModelStreamEvent[] = [];
       const stream = streamWithActivityCancellation(model, messages, input.options);
-      if (this.observerFactory === undefined) {
-        for await (const event of stream) events.push(event);
-      } else {
-        const observer = this.observerFactory(input.streamTo, {
-          batchInterval: input.streamingBatchInterval,
-        });
-        await observeStream(observer, stream, (event) => events.push(event));
-      }
-      return events;
+      return publishStrandsStream(input.streamTo, stream, input.streamingBatchInterval);
     }
+
     const stream = WorkflowStreamClient.fromWithinActivity({
       batchInterval: input.streamingBatchInterval,
     });

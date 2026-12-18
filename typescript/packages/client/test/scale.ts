@@ -28,14 +28,15 @@ export function syntheticFrames(count: number): AgentSseFrame[] {
     );
     for (let t = 0; t < 2; t++) {
       const tool = { tool_id: `${id}-t${t}`, tool_name: "lookup" };
-      for (let d = 0; d < 4; d++) frames.push(f.make("reply_delta", { text: `chunk ${d} ` }, env));
-      frames.push(f.make("tool_requested", { ...tool, tool_input: { q: t } }, env));
+      const parent = { model_interaction_id: `${id}-mi${t}` };
+      for (let d = 0; d < 4; d++) frames.push(f.make("reply_delta", { ...parent, text: `chunk ${d} ` }, env));
+      frames.push(f.make("tool_requested", { ...tool, parent, tool_input: { q: t } }, env));
       if (t === 1 && m % 50 === 0) {
         frames.push(f.make("tool_approval_requested", { ...tool, tool_input: { q: t } }, env));
         continue;
       }
       frames.push(
-        f.make("tool_start", { ...tool, tool_input: { q: t } }, env),
+        f.make("tool_start", { ...tool, parent, tool_input: { q: t } }, env),
         f.make("tool_end", { ...tool, tool_output: { ok: true } }, env)
       );
     }

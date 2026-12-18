@@ -2,6 +2,8 @@
 export * from "./agent-protocol/index.ts";
 export * from "./agent.ts";
 export * from "./subagent-toolset.ts";
+export { modelInteraction, reactLoop } from "./scopes.ts";
+export { toolExecution, type ClassifyResult } from "./tool-execution.ts";
 export {
   AgentWorkflowRunner,
   ToolApprovalDenied,

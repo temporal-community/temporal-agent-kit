@@ -11,6 +11,7 @@ import {
   activityTool,
   defineAgent,
   handler,
+  reactLoop,
   tool,
   type AgentWorkflowRunner,
 } from "@temporalio/agent-kit";
@@ -74,7 +75,7 @@ function toolLoopAgent(name: string, tools: readonly LoopTool[]) {
       const gemini = googleGenaiClient({ runner });
       const conversation = new InteractionConversation();
       return {
-        async ask({ text }) {
+        ask: reactLoop(async ({ text }: z.output<typeof TextMessage>) => {
           conversation.addUserText(text);
           while (true) {
             const stream = await gemini.interactions.create({
@@ -89,7 +90,7 @@ function toolLoopAgent(name: string, tools: readonly LoopTool[]) {
               await Promise.all(reply.functionCalls.map((call) => runCall(runner, tools, call))),
             );
           }
-        },
+        }),
       };
     },
   });

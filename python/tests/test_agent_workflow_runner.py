@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import uuid
 from typing import Any
 from unittest.mock import MagicMock
@@ -233,6 +232,16 @@ class MidTurnProbeAgent:
     @workflow.signal
     def release(self, which: str) -> None:
         self._released.add(which)
+
+    @agent.tool_defn()
+    async def folder(self, parent: str) -> str:
+        return parent
+
+    @agent.accepts
+    async def lookup(self, message: TextMessage) -> TextReply:
+        """Look up a folder by parent."""
+        result = await self._runner.run_tool("lookup", self.folder, parent=message.text)
+        return TextReply(text=result)
 
     @agent.accepts(mid_turn=MidTurn.ENQUEUE)
     async def work(self, message: TextMessage) -> TextReply:
@@ -476,6 +485,19 @@ def _reply_text(events: list[AgentEvent]) -> str:
     text = reply.output.get("text")
     assert isinstance(text, str)
     return text
+
+
+async def test_run_tool_forwards_parent_as_input_not_lineage(client_and_queue):
+    client, task_queue = client_and_queue
+    handle = await _start(client, task_queue, MidTurnProbeAgent)
+    await _send(handle, "lookup", {"text": "folder"})
+
+    events = await _collect_until_turn_end(client, handle.id)
+    [tool_start] = [e.event for e in events if e.event.type == AgentEventType.TOOL_START]
+
+    assert tool_start.tool_input == {"parent": "folder"}
+    assert tool_start.parent is None
+    assert _reply_text(events) == "folder"
 
 
 async def test_reply_is_the_handler_return_value(client_and_queue):
@@ -867,21 +889,28 @@ async def test_teardown_runs_when_the_workflow_is_cancelled(client_and_queue):
 # ---------------------------------------------------------------------------
 
 
-def test_a_tool_call_closed_after_eviction_unwinds_quietly():
-    """After an eviction, a parked run_tool coroutine is closed later, from another context.
-    Its unwind must stay a plain GeneratorExit: resetting its context vars there would raise
-    ValueError, which the participant would then try to publish outside the workflow loop."""
-
+def test_a_tool_call_closed_after_eviction_unwinds_quietly(monkeypatch):
     class _Park:
         def __await__(self):
             yield
 
+    @agent.tool_defn()
     async def parked_tool() -> None:
         await _Park()
 
-    call = AgentWorkflowRunner.run_tool(MagicMock(), "t1", parked_tool)
-    contextvars.copy_context().run(call.send, None)  # started inside the workflow's context
-    call.close()  # closed from this one; raises if the unwind does anything but exit
+    runner = MagicMock()
+    runner._policy_auto_approves.return_value = True
+    monkeypatch.setattr(AgentWorkflowRunner, "get", lambda: runner)
+    create_task = MagicMock()
+    monkeypatch.setattr(asyncio, "create_task", create_task)
+
+    AgentWorkflowRunner.run_tool(runner, "t1", parked_tool)
+    (call,) = create_task.call_args.args
+    create_task.call_args.kwargs["context"].run(call.send, None)
+
+    runner.publish.reset_mock()
+    call.close()
+    runner.publish.assert_not_called()
 
 
 def test_stream_and_approval_policy_default_are_required():
@@ -1958,7 +1987,7 @@ async def test_agent_interface_reports_mid_turn_and_model_callable(client_and_qu
         AGENT_INTERFACE_QUERY, result_type=list[AcceptedFunction]
     )
     by_name = {f.name: f for f in functions}
-    assert set(by_name) == {"work", "steer", "outlive", "exclusive"}
+    assert set(by_name) == {"work", "steer", "outlive", "exclusive", "lookup"}
     assert by_name["work"].mid_turn is MidTurn.ENQUEUE
     assert by_name["steer"].mid_turn is MidTurn.ACCEPT
     assert by_name["exclusive"].mid_turn is MidTurn.REJECT

@@ -210,5 +210,7 @@ async def test_model_deltas_stream_by_default_and_when_turned_on(env_and_queue, 
 
 
 def test_a_stream_context_written_before_the_option_existed_keeps_streaming():
-    context = TurnStreamContext.model_validate({"turn_id": "t", "turn_number": 1, "agent_id": "a"})
+    context = TurnStreamContext.model_validate(
+        {"turn_id": "t", "turn_number": 1, "agent_id": "a", "scope": {"parent": None, "current": None}}
+    )
     assert context.stream_model_deltas is True

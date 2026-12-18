@@ -3,15 +3,15 @@
 
 import type { ActivityOptions } from "@temporalio/workflow";
 import type { AgentWorkflowRunner } from "../../agent-workflow.ts";
-import { TemporalAsyncInteractions } from "./temporal-interactions.ts";
+import { temporalAsyncInteractions } from "./temporal-interactions.ts";
 
 export class TemporalAsyncClient {
-  readonly interactions: TemporalAsyncInteractions;
+  readonly interactions: ReturnType<typeof temporalAsyncInteractions>;
 
   constructor({
     activityConfig,
     runner = null,
   }: { activityConfig?: ActivityOptions; runner?: AgentWorkflowRunner | null } = {}) {
-    this.interactions = new TemporalAsyncInteractions(runner, activityConfig);
+    this.interactions = temporalAsyncInteractions(runner, activityConfig);
   }
 }

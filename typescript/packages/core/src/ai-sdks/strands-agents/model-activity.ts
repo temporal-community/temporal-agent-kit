@@ -21,8 +21,6 @@ export interface InvokeModelInput {
 export interface InvokeModelStreamingInput extends InvokeModelInput {
   streamingTopic: string;
   streamingBatchInterval: Duration;
-  // Harness: an opaque routing token for the plugin's observer factory. When set, the call's
-  // events go to the observer the factory builds from it instead of `streamingTopic`.
   streamTo?: unknown;
 }
 

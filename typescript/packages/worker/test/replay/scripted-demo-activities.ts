@@ -1,9 +1,8 @@
 // The scripted demo's "model" and activity-tool bodies. The model streams its reply onto the turn
 // stream from the activity, as a real model activity does.
 
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { publisherFromActivity, toolActivity } from "../../src/index.ts";
+import { toolActivity, withModelInteractionPublisher } from "../../src/index.ts";
 import {
   bookFlight,
   searchFlights,
@@ -68,36 +67,30 @@ export const scriptedDemoActivities = {
     streamContext,
   }: ScriptedModelInput): Promise<ModelStep> {
     const step = decide(prompt, round, results);
-    await using pub = publisherFromActivity(streamContext);
-    const model_interaction_id = randomUUID();
-    pub.publish({ type: "model_interaction_started", model_interaction_id, model: "scripted-1" });
-    for (const word of step.text.split(/(\s+)/)) {
-      if (!word) continue;
-      pub.publish({ type: "reply_delta", model_interaction_id, text: word });
-      await sleep(15);
-    }
-    for (const c of step.toolCalls)
-      pub.publish({
-        type: "tool_requested",
-        model_interaction_id,
-        tool_id: c.id,
-        tool_name: c.name,
-        tool_input: c.arguments,
-      });
-    const words = step.text.split(/\s+/).filter(Boolean).length;
-    pub.publish({
-      type: "model_interaction_ended",
-      model_interaction_id,
-      model: "scripted-1",
-      usage: {
+
+    await withModelInteractionPublisher(streamContext, { model: "scripted-1" }, async (publisher) => {
+      for (const word of step.text.split(/(\s+)/)) {
+        if (!word) continue;
+
+        publisher.replyDelta(word);
+        await sleep(15);
+      }
+
+      for (const call of step.toolCalls) {
+        publisher.requestTool(call.id, call.name, call.arguments);
+      }
+
+      const words = step.text.split(/\s+/).filter(Boolean).length;
+      publisher.setUsage({
         input_tokens: prompt.length,
         output_tokens: words,
         thought_tokens: null,
         cached_tokens: null,
         tool_use_tokens: null,
         total_tokens: prompt.length + words,
-      },
+      });
     });
+
     return step;
   },
 };

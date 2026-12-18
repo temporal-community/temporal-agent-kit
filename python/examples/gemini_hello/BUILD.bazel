@@ -27,7 +27,6 @@ py_library(
         "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
-        "@pypi//google_genai",
         "@pypi//temporalio",
     ],
 )
@@ -35,9 +34,7 @@ py_library(
 agent_kit_agent(
     name = "GeminiHelloAgent",
     agent = "examples.gemini_hello.workflow:GeminiHelloAgentWorkflow",
-    description = """
-A temporary Gemini test agent with one custom tool (roll_dice) plus Gemini's built-in
-code_execution and google_search tools.""",
+    description = "Chat with Gemini and stream its replies.",
     key = "02-gemini-hello",
     label = "Gemini Hello",
     task_queue = "gemini-hello",

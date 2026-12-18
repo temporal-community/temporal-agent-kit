@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from claude_agent_sdk import McpSdkServerConfig
@@ -14,9 +14,11 @@ from pydantic import TypeAdapter
 from pydantic_core import to_json
 
 from temporal_agent_kit.agent_protocol import (
+    ModelInteraction,
     ToolCancellationRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.scopes import ModelInteractionScope
 
 _HARNESS_TOOL_ATTRS = ("__agent_tool__", "__agent_activity_tool__")
 
@@ -27,15 +29,16 @@ _CLAUDE_CODE_TOOL_PREFIX = f"mcp__{AGENT_KIT_MCP_SERVER_NAME}__"
 
 
 class AgentKitMcpServer(Server):
-    """An MCP server that runs Agent Kit tools through a runner. The tools publish their own Agent Kit events."""
+    """An MCP server that runs Agent Kit tools under their parent model interactions."""
 
     def __init__(
         self,
         runner: AgentWorkflowRunner,
-        tools: Sequence[Callable[..., Awaitable[Any]]],
+        tools: Sequence[Callable[..., asyncio.Task[Any]]],
         *,
         injections: Mapping[str, Any] | None = None,
         in_flight_tools: dict[str, str],
+        tool_parents: Mapping[str, ModelInteraction],
     ) -> None:
         for tool in tools:
             if not any(getattr(tool, attr, False) for attr in _HARNESS_TOOL_ATTRS):
@@ -45,6 +48,7 @@ class AgentKitMcpServer(Server):
         self._tools = {tool.__name__: tool for tool in tools}
         self._injections = injections
         self._in_flight_tools = in_flight_tools
+        self._tool_parents = tool_parents
         super().__init__(AGENT_KIT_MCP_SERVER_NAME, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
 
     async def _list_tools(self, ctx: Any, params: Any) -> types.ListToolsResult:
@@ -67,14 +71,19 @@ class AgentKitMcpServer(Server):
                 raise ValueError(f"Tool {params.name!r} not found.")
 
             tool_use_id = (params.meta or {}).get("claudecode/toolUseId")
-            if tool_use_id is None:
+            if not isinstance(tool_use_id, str):
                 raise ValueError("Claude Code sent no tool use ID.")
 
             self._in_flight_tools[tool_use_id] = params.name
-            run = asyncio.create_task(
-                self._runner.run_tool(tool_use_id, tool, injections=self._injections, **(params.arguments or {}))
-            )
             try:
+                with ModelInteractionScope.use(self._tool_parents[tool_use_id]):
+                    run = self._runner.run_tool(
+                        tool_use_id,
+                        tool,
+                        injections=self._injections,
+                        **(params.arguments or {}),
+                    )
+
                 result = await asyncio.shield(run)
             except asyncio.CancelledError:
                 if tool_use_id in self._in_flight_tools:
@@ -83,6 +92,7 @@ class AgentKitMcpServer(Server):
                             tool_id=tool_use_id, tool_name=params.name, reason="failover"
                         )
                     )
+
                 run.cancel()
                 raise
             finally:
@@ -96,10 +106,11 @@ class AgentKitMcpServer(Server):
 
 def agent_kit_mcp_server(
     runner: AgentWorkflowRunner,
-    tools: Sequence[Callable[..., Awaitable[Any]]],
+    tools: Sequence[Callable[..., asyncio.Task[Any]]],
     *,
     injections: Mapping[str, Any] | None = None,
     in_flight_tools: dict[str, str],
+    tool_parents: Mapping[str, ModelInteraction],
 ) -> McpSdkServerConfig:
     """An in-process MCP server that runs Agent Kit tools through ``runner``.
 
@@ -107,7 +118,9 @@ def agent_kit_mcp_server(
     The runner supplies ``injections`` to the tools' ``Injected`` parameters by name. Each call's tool use ID is in
     ``in_flight_tools`` while it runs. A call Claude Code cancels while it is in flight gets a failover request first.
     """
-    server = AgentKitMcpServer(runner, tools, injections=injections, in_flight_tools=in_flight_tools)
+    server = AgentKitMcpServer(
+        runner, tools, injections=injections, in_flight_tools=in_flight_tools, tool_parents=tool_parents
+    )
     return McpSdkServerConfig(type="sdk", name=AGENT_KIT_MCP_SERVER_NAME, instance=server)
 
 

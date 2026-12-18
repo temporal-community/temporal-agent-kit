@@ -30,10 +30,19 @@ exist to express.
 - At most one turn is open at a time (nothing else opens one), so nested or interleaved turn
   brackets are unconstructible. Queued messages each get their own turn, one at a time.
 - Nested spans inside a turn: `model_interaction_started/ended` pairs (one per model call, with
-  `TokenUsage`) and `tool_*` brackets (one per tool call). Every event of one model call,
-  its `reply_delta`, `thought_summary` and `text_annotation` deltas and the `tool_requested` of
-  each call it asks for included, carries the same `model_interaction_id`, so concurrent model
-  calls, and the tool calls each one requested, can be told apart.
+  `TokenUsage`) and `tool_*` brackets (one per tool call). A model call and its `reply_delta`,
+  `thought_summary` and `text_annotation` deltas share a `model_interaction_id`. Use it to
+  tell concurrent model calls apart, even within one `message_id`.
+- Parent: `tool_requested`, `tool_start` and `model_interaction_started` carry a `parent`, the
+  call that started them, or `null` when nothing did:
+  - `tool_requested`: `parent.model_interaction_id` identifies the model call that asked for the tool.
+  - `tool_start`: the model interaction that asked for the tool, or the tool that called it
+    directly (such as a Code Mode host call).
+  - `model_interaction_started`: the tool the model call runs inside, or `null` when a message
+    handler made the call directly.
+
+  A model loop makes several model calls in a row. Each one's parent is the tool the loop runs
+  inside (or `null`), not the model call before it.
 
 **Do not group by `turn_id`.** Two `MidTurn.ACCEPT` handlers streaming concurrently publish under 
 one `turn_id`, and keying on the turn merges their text into one indistinguishable stream. 

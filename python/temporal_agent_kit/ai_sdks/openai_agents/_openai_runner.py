@@ -27,6 +27,13 @@ from temporal_agent_kit.ai_sdks.openai_agents.sandbox._temporal_sandbox_client i
 )
 from temporal_agent_kit.ai_sdks.openai_agents.workflow import AgentsWorkflowError
 
+with workflow.unsafe.imports_passed_through():
+    from temporal_agent_kit.ai_sdks.openai_agents._kit import (
+        is_durable_mcp_server,
+        is_kit_mcp_server,
+    )
+    from temporal_agent_kit.scopes import react_loop
+
 
 # Recursively replace models in all agents
 def _convert_agent(
@@ -130,12 +137,6 @@ class TemporalOpenAIRunner(AgentRunner):
                 )
 
         if starting_agent.mcp_servers:
-            with workflow.unsafe.imports_passed_through():
-                from temporal_agent_kit.ai_sdks.openai_agents._kit import (
-                    is_durable_mcp_server,
-                    is_kit_mcp_server,
-                )
-
             for s in starting_agent.mcp_servers:
                 # Checked by mark, not by isinstance. An isinstance tuple must name every
                 # durable server type, so it must import every package that defines one,
@@ -259,6 +260,7 @@ class TemporalOpenAIRunner(AgentRunner):
             )
         raise RuntimeError("Temporal workflows do not support synchronous model calls.")
 
+    @react_loop()
     def run_streamed(
         self,
         starting_agent: Agent[TContext],

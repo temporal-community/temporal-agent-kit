@@ -80,7 +80,12 @@ function fixtureActivities() {
     async stream_model_call(context: TurnStreamContext): Promise<string> {
       await using pub = publisherFromActivity(context);
       const model_interaction_id = "mi-1";
-      pub.publish({ type: "model_interaction_started", model_interaction_id, model: null });
+      pub.publish({
+        type: "model_interaction_started",
+        model_interaction_id,
+        model: null,
+        parent: null,
+      });
       pub.publish({ type: "thought_summary", model_interaction_id, delta: { text: "thinking" } });
       pub.publish({ type: "reply_delta", model_interaction_id, text: "Hello" });
       pub.publish({

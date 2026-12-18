@@ -1,12 +1,17 @@
 <script lang="ts" module>
   import type { AgentExperimentInput, AgentExperimentResult, ExperimentRun } from "$lib/api/types";
+  import type { ExperimentProgress } from "$lib/state/experimentProgress";
   import type { Matrix } from "$lib/state/experimentStats";
 
-  /** An open, finished experiment as every pane reads it. */
+  /** An open experiment as every pane reads it: finished, or running with the trials that have
+      ended so far. */
   export interface ExperimentView {
     run: ExperimentRun;
     input: AgentExperimentInput | null;
+    /** While it runs, the trials that have ended. */
     result: AgentExperimentResult;
+    /** While it runs, what its event stream has said; null once it has finished. */
+    live: ExperimentProgress | null;
     matrix: Matrix;
     checks: string[];
     /** The largest k the experiment can estimate: its repetitions. */
@@ -17,15 +22,17 @@
 </script>
 
 <script lang="ts">
-  /* What every experiment pane shows before it has results to draw: nothing open, loading, still
-     running, failed, or unreadable. With a result, it hands the pane one view of it. A pane that
-     draws the experiment's setup instead gets its input as soon as it is read, whether the
-     experiment is running, finished or failed. */
+  /* What every experiment pane shows before it has results to draw: nothing open, loading, no
+     trial ended yet, failed, or unreadable. With a result, or while it runs the trials that have
+     ended, it hands the pane one view of it. A pane that draws the experiment's setup instead gets
+     its input as soon as it is read, whether the experiment is running, finished or failed. */
   import { onMount, type Snippet } from "svelte";
   import type { AgentApi } from "$lib/api/client";
   import Chip from "$lib/components/primitives/Chip.svelte";
   import EmptyState from "$lib/components/primitives/EmptyState.svelte";
   import StatusChip from "$lib/components/primitives/StatusChip.svelte";
+  import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
+  import { partialResult } from "$lib/state/experimentProgress";
   import { checksOf, matrixOf } from "$lib/state/experimentStats";
   import { experiments, statusOf } from "$lib/state/experiments.svelte";
   import { sessionAge } from "$lib/state/sessionHistory";
@@ -37,13 +44,16 @@
     head = false,
     onNewExperiment,
     children,
-    setup
+    setup,
+    actions
   }: {
     api?: AgentApi;
     head?: boolean;
     onNewExperiment?: () => void;
     children?: Snippet<[ExperimentView]>;
     setup?: Snippet<[AgentExperimentInput, ExperimentRun]>;
+    /** Drawn at the end of the head, for what can be done to the experiment. */
+    actions?: Snippet<[ExperimentRun]>;
   } = $props();
 
   onMount(() => {
@@ -56,9 +66,20 @@
 
   const STATUS = {
     running: { label: "Running", kind: "thinking" },
+    stopping: { label: "Stopping…", kind: "interrupted" },
     completed: { label: "Completed", kind: "complete" },
+    stopped: { label: "Stopped", kind: "interrupted" },
     failed: { label: "Failed", kind: "error" }
   } as const;
+
+  /* Running and asked to stop: its stream says so before the run closes. */
+  const statusKey = (run: ExperimentRun) => {
+    const status = statusOf(run);
+    return status === "running" && experiments.currentProgress?.stopping ? "stopping" : status;
+  };
+
+  /* Who stopped it and when: from the run once it closed, from its stream while it stops. */
+  const stopOf = (run: ExperimentRun) => run.stop ?? (statusOf(run) === "running" ? (experiments.currentProgress?.stopping?.stop ?? null) : null);
 
   /** What the experiment runs, from its memo, else from its input once that is read. */
   const shape = $derived.by(() => {
@@ -72,22 +93,30 @@
   const view = $derived.by((): ExperimentView | null => {
     const run = experiments.current;
     const detail = experiments.currentOpened?.detail;
-    if (!run || !detail?.result) return null;
-    const matrix = matrixOf(detail.result, detail.input);
+    if (!run || !detail) return null;
+    const progress = experiments.currentProgress;
+    const live = !detail.result && statusOf(detail.experiment) === "running" && progress?.ended.length ? progress : null;
+    const result = detail.result ?? (live ? partialResult(run, live) : null);
+    if (!result) return null;
+    const matrix = matrixOf(result, detail.input);
     const maxK = Math.max(1, matrix.repetitions);
-    return { run, input: detail.input, result: detail.result, matrix, checks: checksOf(detail.result), maxK, k: Math.min(Math.max(1, experiments.k), maxK) };
+    return { run, input: detail.input, result, live, matrix, checks: checksOf(result), maxK, k: Math.min(Math.max(1, experiments.k), maxK) };
   });
 </script>
 
 {#if experiments.current}
   {@const run = experiments.current}
   {@const opened = experiments.currentOpened}
-  {@const status = STATUS[statusOf(run)]}
+  {@const status = STATUS[statusKey(run)]}
+  {@const stop = stopOf(run)}
   {@const age = sessionAge(run.created_at, Date.now())}
   <div class="experiment">
     {#if head}
       <header class="pad head">
-        <StatusChip plain label={status.label} kind={status.kind} />
+        <div class="status-row">
+          <StatusChip plain label={status.label} kind={status.kind} />
+          {#if actions}<span class="actions">{@render actions(run)}</span>{/if}
+        </div>
         <h2 class="mono">{run.workflow_id}</h2>
         <p class="sub">
           {#if shape}
@@ -97,6 +126,12 @@
           {/if}
           <span title={age.long}>{age.short === "now" ? "Started just now" : `Started ${age.short} ago`}</span>
         </p>
+        {#if stop}
+          {@const asked = sessionAge(Date.parse(stop.requested_at) / 1000, Date.now())}
+          <p class="stop-note">
+            <span title={asked.long}>{statusKey(run) === "stopping" ? "Asked to stop" : "Stopped"}{asked.short && asked.short !== "now" ? ` ${asked.short} ago` : " just now"}</span>{#if stop.reason}: <q>{markdownToText(stop.reason)}</q>{/if}
+          </p>
+        {/if}
       </header>
     {/if}
 
@@ -115,17 +150,23 @@
       {:else}
         <p class="pad waiting">This server can't read the experiment's input as an <code>AgentExperimentInput</code>.</p>
       {/if}
+    {:else if view && children}
+      {#if view.live}
+        <p class="pad waiting">
+          Partial results: {view.result.trials.length.toLocaleString()} of {count(view.live.total ?? view.matrix.tasks.length * view.matrix.variants.length * view.matrix.repetitions, "trial")} have ended{#if view.live.stopping}, and the experiment is stopping{/if}.
+          Every figure here changes as more end.
+        </p>
+      {/if}
+      {@render children(view)}
     {:else if statusOf(opened.detail.experiment) === "running"}
       <p class="pad waiting" aria-live="polite">
         {#if shape}Running {count(shape.tasks * shape.variants * shape.repetitions, "trial")}.{/if}
-        The experiment reports its trials when every one has finished.
+        {experiments.currentProgress ? "No trial has ended yet: its results fill in here as trials end." : "Its results fill in here as trials end."}
       </p>
-    {:else if opened.detail.failure || !opened.detail.result}
+    {:else}
       <p class="pad failure" role="alert">
         {#if opened.detail.failure}<span class="failure-type mono">{opened.detail.failure.type}</span>{opened.detail.failure.message}{:else}The experiment failed before reporting its trials.{/if}
       </p>
-    {:else if view && children}
-      {@render children(view)}
     {/if}
   </div>
 {:else}
@@ -157,6 +198,27 @@
   .head {
     display: grid;
     gap: var(--gap-sm);
+  }
+
+  .status-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-sm);
+    align-items: center;
+    justify-content: space-between;
+    min-height: 28px;
+  }
+
+  .actions {
+    display: inline-flex;
+    gap: var(--gap-sm);
+  }
+
+  .stop-note {
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--font-md);
+    overflow-wrap: anywhere;
   }
 
   h2 {

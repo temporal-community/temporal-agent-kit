@@ -1,7 +1,8 @@
 // ABOUTME: Renders the experiment panes on a finished experiment: Results names each agent variant
 // with its pass@k and pass^k and links each trial to its session, Diagnostics ranks the checks to
 // fix, Cost prices the agent's usage, and each says what it is waiting for while an experiment
-// runs or when none is open. The new experiment form renders its tasks from the handler schema, and
+// runs or when none is open. While one runs, the experiment pane shows its progress and a stop,
+// and Results its trials so far with the running ones; a stopped one says who stopped it. The new experiment form renders its tasks from the handler schema, and
 // evals' landing explains eval suites and offers eval runs and experiments with their counts.
 
 import assert from "node:assert/strict";
@@ -10,11 +11,13 @@ import { beforeEach, describe, it } from "vitest";
 
 import { evals } from "$lib/state/evalRuns.svelte.ts";
 import { experiments } from "$lib/state/experiments.svelte.ts";
+import { ProgressFold } from "$lib/state/experimentProgress.ts";
 import EvalsOverview from "./EvalsOverview.svelte";
 import ExperimentOverviewPane from "./ExperimentOverviewPane.svelte";
 import ExperimentCostPane from "./ExperimentCostPane.svelte";
 import ExperimentDiagnosticsPane from "./ExperimentDiagnosticsPane.svelte";
 import ExperimentResultsPane from "./ExperimentResultsPane.svelte";
+import ExperimentsPane from "./ExperimentsPane.svelte";
 import NewExperimentDialog from "./NewExperimentDialog.svelte";
 
 const LIMIT = { value: 150, operator: "lte" };
@@ -50,7 +53,8 @@ const RUN = {
   closed_at: Date.now() / 1000,
   execution_status: "COMPLETED",
   closed: true,
-  summary: { agent: "SupportAgent", eval_suite: "ReplyQualityEvals", tasks: 2, variants: 2, repetitions: 3 }
+  summary: { agent: "SupportAgent", eval_suite: "ReplyQualityEvals", tasks: 2, variants: 2, repetitions: 3 },
+  stop: null
 };
 const trials = [];
 for (const task of ["refund-request", "order-status"]) {
@@ -211,11 +215,109 @@ describe("experiment panes", () => {
     assert.match(body, /The eval suite reported no usage/);
   });
 
-  it("a_running_experiment_says_its_trials_arrive_when_every_one_has_finished", () => {
+  it("a_running_experiment_with_no_trial_ended_says_its_results_fill_in_as_trials_end", () => {
     const running = { ...RUN, execution_status: "RUNNING", closed: false, closed_at: null };
     open(running, { experiment: running, input: null, result: null, failure: null });
     const { body } = render(ExperimentResultsPane);
-    assert.match(body, /Running 12 trials\./);
+    assert.match(body, /Running 12 trials\.[\s\S]*?Its results fill in here as trials end\./);
+  });
+
+  /* A running experiment whose stream has said: six trials ended, every one failing the verdict,
+     order-status's second repetition running (one agent, one eval suite), the third repetition
+     not started. */
+  const LIVE_INPUT = {
+    agent: "SupportAgent",
+    agent_task_queue: "support",
+    eval_suite: "ReplyQualityEvals",
+    tasks: [{ id: "refund-request", handler: "ask", payload: {} }, { id: "order-status", handler: "ask", payload: {} }],
+    variants: [{ id: "baseline", start_data: null }, { id: "concise", start_data: null }],
+    repetitions: 3,
+    max_concurrency: 4,
+    trial_timeout_seconds: 300
+  };
+  function openLive(extra = []) {
+    const running = { ...RUN, execution_status: "RUNNING", closed: false, closed_at: null };
+    open(running, { experiment: running, input: LIVE_INPUT, result: null, failure: null });
+    const failing = trials.filter((t) => t.trial.repetition === 1 || (t.trial.repetition === 2 && t.trial.task_id === "refund-request")).map((t, i) => ({ ...t, trial: { ...t.trial, index: i + 1 } }));
+    const second = failing.filter((t) => t.trial.task_id === "order-status");
+    const at = (n) => new Date(Date.UTC(2026, 11, 17, 10, 0, n)).toISOString();
+    const frames = [
+      { type: "experiment_started", trials: 12, max_concurrency: 4 },
+      ...failing.map((t) => ({ type: "trial_ended", trial: t.trial, outcome: { ...t.outcome, result: { ...t.outcome.result, verdict: "fail" } } })),
+      ...second.map((t) => ({ type: "trial_agent_started", trial: { ...t.trial, repetition: 2 }, agent_execution: { workflow_id: `agent-live-${t.trial.variant_id}`, run_id: "r" } })),
+      { type: "trial_eval_started", trial: { ...second[0].trial, repetition: 2 }, eval_execution: { workflow_id: "eval", run_id: "r" } },
+      ...extra
+    ].map((event, i) => ({ ...event, timestamp: at(i * 10), resume_offset: i + 1 }));
+    const fold = new ProgressFold();
+    for (const frame of frames) fold.apply(frame);
+    experiments.progress = { [running.run_id]: fold.snapshot() };
+  }
+
+  it("the_experiment_pane_shows_a_running_experiments_progress_and_offers_its_stop", () => {
+    openLive();
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /Stop experiment/);
+    assert.match(body, /6 of 12 trials ended, 2 running, 4 not started/);
+    assert.match(body, /Passing so far[\s\S]*?Time left[\s\S]*?Cost so far[\s\S]*?Projected cost/);
+    assert.match(body, /None of the 6 counted trials so far passed/, "every trial failing is called out");
+    assert.match(body, /baseline[\s\S]*?3\/6[\s\S]*?concise[\s\S]*?3\/6/, "each agent variant's trials ended of its six");
+    assert.match(body, /03<\/span>Run/, "the setup follows the two progress sections");
+    experiments.progress = {};
+  });
+
+  it("the_experiment_pane_says_a_stopping_experiment_is_stopping_and_offers_no_second_stop", () => {
+    openLive([{ type: "experiment_stopping", stop: { reason: "Every trial *fails*", requested_at: new Date().toISOString() }, in_flight: 2, not_started: 4 }]);
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /Stopping…/);
+    assert.match(body, /Asked to stop[\s\S]*?<q>Every trial fails<\/q>/, "the reason as plain text");
+    assert.match(body, /Stopping: 2 trials still settling, 4 trials won't start/);
+    assert.doesNotMatch(body, /Stop experiment/);
+    experiments.progress = {};
+  });
+
+  it("results_show_a_running_experiments_ended_trials_and_its_running_ones", () => {
+    openLive();
+    const { body } = render(ExperimentResultsPane);
+    assert.match(body, /Partial results: 6 of 12 trials have ended/);
+    assert.match(body, /Repetition 2: agent running\. Open its session\./);
+    assert.match(body, /href="\?v=agents&amp;s=agent-live-concise"/, "a running trial links to its live session");
+    assert.match(body, /Repetition 2: eval suite running/);
+    assert.match(body, /Repetition 3: not started/);
+    experiments.progress = {};
+  });
+
+  it("the_experiment_pane_shows_how_far_a_stopped_experiment_got_and_what_it_cost", () => {
+    const stopped = { ...RUN, stop: { reason: "budget", requested_at: new Date().toISOString() } };
+    const cut = trials.map((t) =>
+      t.trial.repetition === 2 && t.trial.task_id === "order-status" ? { ...t, outcome: { status: "stopped", agent: t.outcome.agent, eval: null } } : t.trial.repetition === 3 ? { ...t, outcome: { status: "not_run" } } : t
+    );
+    open(stopped, { ...DETAIL, experiment: stopped, input: LIVE_INPUT, result: { ...DETAIL.result, trials: cut } });
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /8 of 12 trials ran before it stopped, 2 of them cut short; 4 never started/);
+    assert.match(body, /Passed[\s\S]*?Ran for[\s\S]*?Cost/);
+    assert.match(body, /Not run <span class="n[^"]*">4<\/span>/);
+    const minis = [...body.matchAll(/<span class="mini[^"]*" role="img" aria-label="([^"]*)"/g)].map((m) => m[1]);
+    assert.equal(minis.length, 2, "a bar for each agent variant");
+    for (const label of minis) assert.match(label, /1 stopped, 2 not run$/, "each with the overall bar's parts, for that variant alone");
+    assert.doesNotMatch(body, /Projected|Time left|None of the/, "nothing is left to estimate or stop");
+    assert.match(body, /03<\/span>Run/);
+  });
+
+  it("the_experiment_pane_sums_up_a_completed_experiment", () => {
+    open(RUN, { ...DETAIL, input: LIVE_INPUT });
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /All 12 trials ran/);
+    assert.match(body, /Ran for[\s\S]*?1m 00s/);
+    assert.doesNotMatch(body, /Stop experiment/);
+  });
+
+  it("a_stopped_experiment_is_listed_and_named_as_stopped_with_its_reason", () => {
+    const stopped = { ...RUN, stop: { reason: "budget", requested_at: new Date().toISOString() } };
+    open(stopped, { ...DETAIL, experiment: stopped, input: LIVE_INPUT });
+    assert.match(render(ExperimentsPane).body, /Stopped/);
+    const { body } = render(ExperimentOverviewPane);
+    assert.match(body, /Stopped[\s\S]*?Stopped just now[\s\S]*?<q>budget<\/q>/);
+    assert.doesNotMatch(body, /Stop experiment/);
   });
 
   it("the_experiment_pane_shows_the_run_what_differs_between_variants_and_each_task_while_it_runs", () => {

@@ -1,6 +1,6 @@
 # Experiment progress stream: watch an experiment run, and stop it
 
-> Status: **phases 1 and 2 built** (the workflow and the server routes); phase 3 proposed. Builds on the `AgentExperiment` workflow
+> Status: **built**: the workflow, the server routes, and the console. Builds on the `AgentExperiment` workflow
 > (`python/temporal_agent_kit/evals/agent_experiment.py`) and the Workflow Stream the agent
 > events ride ([`agentevent-workflow-stream.md`](../internal/agentevent-workflow-stream.md)).
 
@@ -328,6 +328,11 @@ it is declared. Leave a `TODO` at the point where the workflow records a finishe
    `stop` from `EXPERIMENT_STOP_MEMO`.
 3. **Console.** The stream replacing the poll for a running experiment, partial results in the
    panes, progress, time left and cost, the stop button, and stopped experiments in the list.
+   The open experiment alone is followed, resuming from its last offset when it is opened again;
+   `state/experimentProgress.ts` folds the events and computes the figures. Time left is measured
+   to the latest event rather than the wall clock, so it holds still between events. Projected
+   cost uses each agent variant's mean, as a stopped trial's cost does, rather than one mean
+   across variants.
 
 ## Files
 
@@ -340,5 +345,6 @@ it is declared. Leave a `TODO` at the point where the workflow records a finishe
 - `python/temporal_agent_kit/web/experiments.py`, `web/app.py`: the routes, the stop memo in
   `ExperimentRun`.
 - `typescript/apps/ui/src/lib/api/types.ts`, `state/experiments.svelte.ts`,
-  `components/evals/*`: the hand-written types, the stream subscription, the panes.
+  `state/experimentProgress.ts`, `components/evals/*`: the hand-written types, the stream
+  subscription, the fold, the panes.
 - `docs/guides/evals.md`: watching and stopping an experiment.

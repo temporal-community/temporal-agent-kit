@@ -90,13 +90,21 @@ export interface Matrix {
 }
 
 export function matrixOf(result: AgentExperimentResult, input: AgentExperimentInput | null): Matrix {
+  if (input) return inputMatrix(input);
   const uniq = (ids: string[]) => [...new Set(ids)];
   return {
-    tasks: input ? input.tasks.map((t) => t.id) : uniq(result.trials.map((t) => t.trial.task_id)),
-    variants: input ? input.variants.map((v) => v.id) : uniq(result.trials.map((t) => t.trial.variant_id)),
-    repetitions: input?.repetitions ?? Math.max(0, ...result.trials.map((t) => t.trial.repetition))
+    tasks: uniq(result.trials.map((t) => t.trial.task_id)),
+    variants: uniq(result.trials.map((t) => t.trial.variant_id)),
+    repetitions: Math.max(0, ...result.trials.map((t) => t.trial.repetition))
   };
 }
+
+/** The matrix an experiment's input asks for. */
+export const inputMatrix = (input: AgentExperimentInput): Matrix => ({
+  tasks: input.tasks.map((t) => t.id),
+  variants: input.variants.map((v) => v.id),
+  repetitions: input.repetitions
+});
 
 /** The checks the trials' results report, in the suite's order. */
 export function checksOf(result: AgentExperimentResult): string[] {

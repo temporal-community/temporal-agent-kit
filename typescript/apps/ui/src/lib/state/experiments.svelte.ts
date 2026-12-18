@@ -1,21 +1,36 @@
 import { SvelteSet } from "svelte/reactivity";
 import type { AgentApi } from "$lib/api/client";
-import type { ExperimentDetail, ExperimentRun, StartExperimentRequest } from "$lib/api/types";
+import type { ExperimentDetail, ExperimentRun, StartExperimentRequest, StopExperimentAck } from "$lib/api/types";
+import { ProgressFold, type ExperimentProgress } from "./experimentProgress";
 import type { EvalErrorPolicy, PassCriterion } from "./experimentStats";
 
 /* The experiments the evals place lists: each one's summary from the list, and its input and
    result once it is opened. The panes share one set of controls, so k or what counts as a pass
    reads the same on Results, Diagnostics and Cost. */
 
-/* While an open experiment runs, it is asked for this often. */
-const POLL_MS = 5_000;
+/* A running experiment that is open is followed on its event stream. When the stream ends, the
+   experiment is read; while it still runs, the stream is read again after this long, doubling to
+   the most. One that has published its end is read until it closes with its result. */
+const RECONNECT_MS = 1_000;
+const RECONNECT_MAX_MS = 15_000;
+/* How often a stream's progress is handed to the panes: a replay of a long run arrives as a
+   burst of events, drawn once. */
+const PUBLISH_MS = 150;
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+  });
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-export type ExperimentStatus = "running" | "completed" | "failed";
+export type ExperimentStatus = "running" | "completed" | "stopped" | "failed";
 
 export function statusOf(run: ExperimentRun): ExperimentStatus {
-  return run.execution_status === "RUNNING" ? "running" : run.execution_status === "COMPLETED" ? "completed" : "failed";
+  if (run.execution_status === "RUNNING") return "running";
+  if (run.execution_status === "COMPLETED") return run.stop ? "stopped" : "completed";
+  return "failed";
 }
 
 /** What an opened experiment has read: its detail, or why it couldn't be read. */
@@ -31,9 +46,14 @@ class Experiments {
   set selected(runId: string | null) {
     if (runId !== this.#selected) this.openTasks.clear();
     this.#selected = runId;
+    /* Only the open experiment is followed; another's stream resumes where it left off when it
+       is opened again. */
+    if (this.#following && this.#following.runId !== runId) this.#unfollow();
   }
   /** By run ID; an experiment's input and result are read when it is opened. */
   opened = $state<Record<string, Opened>>({});
+  /** By run ID: a running experiment's progress, from its event stream while it is open. */
+  progress = $state.raw<Record<string, ExperimentProgress>>({});
   loaded = $state(false);
   refreshing = $state(false);
   runsError = $state<string | null>(null);
@@ -57,7 +77,9 @@ class Experiments {
 
   #api: AgentApi | null = null;
   #loading: Promise<void> | null = null;
-  #polling = false;
+  #folds = new Map<string, ProgressFold>();
+  #following: { runId: string; abort: AbortController } | null = null;
+  #publishing = new Map<string, ReturnType<typeof setTimeout>>();
 
   get current(): ExperimentRun | null {
     return this.runs.find((r) => r.run_id === this.selected) ?? null;
@@ -65,6 +87,10 @@ class Experiments {
 
   get currentOpened(): Opened | null {
     return this.selected ? (this.opened[this.selected] ?? null) : null;
+  }
+
+  get currentProgress(): ExperimentProgress | null {
+    return this.selected ? (this.progress[this.selected] ?? null) : null;
   }
 
   /** Read the list from `api`, once per `api`: every experiment pane calls this as it mounts. */
@@ -81,9 +107,10 @@ class Experiments {
     this.refreshing = true;
     try {
       await this.#readRuns(this.#api);
-      /* A finished experiment's result doesn't change, but a running one's open view does. */
+      /* A finished experiment's result doesn't change, and a running one's open view follows
+         its stream. A running one the stream has not reached yet is read. */
       const open = this.current;
-      if (open && statusOf(open) === "running") await this.#read(open);
+      if (open && statusOf(open) === "running" && this.#following?.runId !== open.run_id) await this.#read(open);
     } finally {
       this.refreshing = false;
     }
@@ -106,15 +133,17 @@ class Experiments {
 
   #reading = new Set<string>();
 
-  /** Read the open experiment's input and result, once; a running one is polled until it ends. */
+  /** Read the open experiment's input and result, once; a running one is followed on its event
+      stream until it ends. */
   async open(runId: string): Promise<void> {
     const run = this.runs.find((r) => r.run_id === runId);
     const known = this.opened[runId];
     if (!this.#api || !run || this.#reading.has(runId)) return;
-    /* Read once: a running experiment's later reads are the poll's, so the panes asking again as
-       each read updates the run never read it twice. */
+    /* Read once: a running experiment's later reads are the stream's, so the panes asking again
+       as each read updates the run never read it twice. */
     if (!known?.detail && !known?.readError) await this.#read(run);
-    this.#poll();
+    const now = this.runs.find((r) => r.run_id === runId);
+    if (now && statusOf(now) === "running" && !this.opened[runId]?.readError && this.selected === runId) this.#follow(now);
   }
 
   /** Read `runId` again after its read failed. */
@@ -135,7 +164,8 @@ class Experiments {
       const ended = statusOf(run) === "running" && statusOf(detail.experiment) !== "running";
       this.opened = { ...this.opened, [run.run_id]: { detail, readError: null } };
       this.runs = this.runs.map((r) => (r.run_id === run.run_id ? detail.experiment : r));
-      if (ended) this.announcement = `${statusOf(detail.experiment) === "completed" ? "Completed" : "Failed"}: experiment ${run.workflow_id}.`;
+      const word = { running: "Running", completed: "Completed", stopped: "Stopped", failed: "Failed" }[statusOf(detail.experiment)];
+      if (ended) this.announcement = `${word}: experiment ${run.workflow_id}.`;
     } catch (error) {
       this.opened = { ...this.opened, [run.run_id]: { detail: this.opened[run.run_id]?.detail ?? null, readError: messageOf(error) } };
     } finally {
@@ -143,20 +173,68 @@ class Experiments {
     }
   }
 
-  /* Only the open experiment is polled: its result is what the panes show. */
-  #poll(): void {
-    const open = this.current;
-    if (this.#polling || !open || statusOf(open) !== "running") return;
-    this.#polling = true;
-    setTimeout(async () => {
-      try {
-        const now = this.current;
-        if (now && statusOf(now) === "running" && !this.opened[now.run_id]?.readError) await this.#read(now);
-      } finally {
-        this.#polling = false;
-        this.#poll();
+  #follow(run: ExperimentRun): void {
+    if (this.#following?.runId === run.run_id) return;
+    this.#unfollow();
+    const abort = new AbortController();
+    this.#following = { runId: run.run_id, abort };
+    void this.#stream(run, abort.signal).finally(() => {
+      if (this.#following?.abort === abort) this.#following = null;
+    });
+  }
+
+  #unfollow(): void {
+    this.#following?.abort.abort();
+    this.#following = null;
+  }
+
+  /* Fold the experiment's events into its progress until it closes. A dropped stream is read
+     again from where it left off; when the stream ends, the experiment is read for its result. */
+  async #stream(run: ExperimentRun, signal: AbortSignal): Promise<void> {
+    const id = run.run_id;
+    let fold = this.#folds.get(id);
+    if (!fold) this.#folds.set(id, (fold = new ProgressFold()));
+    let wait = RECONNECT_MS;
+    while (!signal.aborted) {
+      if (!fold.ended) {
+        try {
+          for await (const frame of this.#api!.experimentEvents(run.workflow_id, fold.offset, signal)) {
+            fold.apply(frame);
+            this.#publish(id);
+            wait = RECONNECT_MS;
+          }
+        } catch {
+          /* Read below, then read the stream again after a wait. */
+        }
+        if (signal.aborted) return;
+        this.#publishNow(id);
       }
-    }, POLL_MS);
+      const latest = () => this.runs.find((r) => r.run_id === id) ?? run;
+      await this.#read(latest());
+      if (signal.aborted || statusOf(latest()) !== "running") return;
+      await sleep(wait, signal);
+      wait = Math.min(wait * 2, RECONNECT_MAX_MS);
+    }
+  }
+
+  #publish(runId: string): void {
+    if (this.#publishing.has(runId)) return;
+    this.#publishing.set(runId, setTimeout(() => this.#publishNow(runId), PUBLISH_MS));
+  }
+
+  #publishNow(runId: string): void {
+    clearTimeout(this.#publishing.get(runId));
+    this.#publishing.delete(runId);
+    const fold = this.#folds.get(runId);
+    if (fold) this.progress = { ...this.progress, [runId]: fold.snapshot() };
+  }
+
+  /** Stop a running experiment, giving `reason` as why. Throws why it could not be stopped. */
+  async stop(run: ExperimentRun, reason: string | null): Promise<StopExperimentAck> {
+    if (!this.#api) throw new Error("The experiments have not loaded yet.");
+    const ack = await this.#api.stopExperiment(run.workflow_id, reason);
+    this.announcement = `Stopping experiment ${run.workflow_id}.`;
+    return ack;
   }
 
   /** Start an experiment and open it. Throws why it could not be started. */

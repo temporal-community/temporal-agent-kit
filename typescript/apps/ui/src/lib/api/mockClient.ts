@@ -15,6 +15,7 @@ import type {
   EvalRunsPage,
   EvalSuitesResponse,
   ExperimentDetail,
+  ExperimentEventFrame,
   ExperimentRun,
   ExperimentRunsPage,
   FileChunk,
@@ -27,6 +28,7 @@ import type {
   SessionsPage,
   StartEvalRunRequest,
   StartExperimentRequest,
+  StopExperimentAck,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -451,5 +453,11 @@ export class MockAgentApi implements AgentApi {
 
   async getExperiment(_workflowId: WorkflowId, _runId?: string): Promise<ExperimentDetail | null> {
     return null;
+  }
+
+  async *experimentEvents(_workflowId: WorkflowId, _fromOffset?: number, _signal?: AbortSignal): AsyncIterable<ExperimentEventFrame> {}
+
+  async stopExperiment(_workflowId: WorkflowId, _reason: string | null): Promise<StopExperimentAck> {
+    throw new Error("This fixture registers no eval suites.");
   }
 }

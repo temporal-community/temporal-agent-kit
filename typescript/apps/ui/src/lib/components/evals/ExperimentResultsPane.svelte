@@ -17,6 +17,13 @@
   function trialsOf(view: ExperimentView, cell: Cell): ExperimentTrialResult[] {
     return view.result.trials.filter((t) => t.trial.task_id === cell.task && t.trial.variant_id === cell.variant).sort((a, b) => a.trial.repetition - b.trial.repetition);
   }
+
+  /* While the experiment runs, the cell's repetitions that have not ended, in order. */
+  function pendingOf(view: ExperimentView, cell: Cell): number[] {
+    if (!view.live) return [];
+    const ended = new Set(trialsOf(view, cell).map((t) => t.trial.repetition));
+    return Array.from({ length: view.matrix.repetitions }, (_, i) => i + 1).filter((r) => !ended.has(r));
+  }
 </script>
 
 <script lang="ts">
@@ -36,6 +43,7 @@
     type VariantScore
   } from "$lib/state/experimentStats";
   import { ChevronDown, ChevronRight } from "@lucide/svelte";
+  import { pendingStep, trialKey, type PendingStep } from "$lib/state/experimentProgress";
   import { experiments } from "$lib/state/experiments.svelte";
   import ExperimentControls from "./ExperimentControls.svelte";
   import ExperimentSection from "./ExperimentSection.svelte";
@@ -60,6 +68,7 @@
   }
 
   const OUTCOME_WORD: Record<Outcome, string> = { pass: "pass", fail: "fail", agentError: "agent error", evalError: "eval error", stopped: "stopped", notRun: "not run" };
+  const PENDING_WORD: Record<PendingStep, string> = { agent: "agent running", eval: "eval suite running", waiting: "not started" };
   /* The agent's session, once it started, and why the trial failed. */
   const sessionOf = (trial: ExperimentTrialResult) => (trial.outcome.status === "not_run" ? null : trial.outcome.agent?.workflow_id ?? null);
   const errorOf = (trial: ExperimentTrialResult) => (trial.outcome.status === "agent_failed" || trial.outcome.status === "eval_failed" ? trial.outcome.error : null);
@@ -211,6 +220,11 @@
         <span class="key"><span class="dot fail"></span>fail</span>
         <span class="key"><span class="dot agentError"></span>agent error, a fail</span>
         <span class="key"><span class="dot evalError"></span>eval error, {experiments.policy === "fail" ? "a fail" : "left out"}</span>
+        {#if view.live}
+          <span class="key"><span class="dot agent"></span>agent running</span>
+          <span class="key"><span class="dot eval"></span>eval suite running</span>
+          <span class="key"><span class="dot waiting"></span>not started</span>
+        {/if}
         <span class="line">
           A task's row opens to show every evaluator: a row for the suite verdict and one for each check, the one Pass counts tinted (pick another by its name).
         </span>
@@ -251,6 +265,19 @@
           <span class={["dot", outcome]} title={tip} role="img" aria-label={tip}></span>
         {/if}
       {/each}
+      {#if view.live}
+        {@const live = view.live}
+        {#each pendingOf(view, cell) as repetition (repetition)}
+          {@const step = pendingStep(live, cell.task, cell.variant, repetition)}
+          {@const session = live.running.get(trialKey({ task_id: cell.task, variant_id: cell.variant, repetition }))?.agent.workflow_id ?? null}
+          {@const tip = `Repetition ${repetition}: ${PENDING_WORD[step]}`}
+          {#if session}
+            <a class={["dot", step]} href={sessionHref(session)} title={`${tip}. Open its session.`} aria-label={`${tip}. Open its session.`} onclick={(event) => openSession(event, session)}></a>
+          {:else}
+            <span class={["dot", step]} title={tip} role="img" aria-label={tip}></span>
+          {/if}
+        {/each}
+      {/if}
     </span>
   </div>
 {/snippet}
@@ -564,6 +591,36 @@
   .dot.notRun {
     border: 1px dotted var(--text-3);
     opacity: 0.6;
+  }
+
+  .dot.agent,
+  .dot.eval {
+    animation: dot-breathe var(--duration-shimmer) var(--ease-in-out) infinite;
+  }
+
+  .dot.agent {
+    background: var(--accent);
+  }
+
+  .dot.eval {
+    background: var(--accent-soft);
+  }
+
+  .dot.waiting {
+    border: 1px solid var(--border);
+  }
+
+  @keyframes dot-breathe {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dot.agent,
+    .dot.eval {
+      animation: none;
+    }
   }
 
   a.dot:focus-visible {

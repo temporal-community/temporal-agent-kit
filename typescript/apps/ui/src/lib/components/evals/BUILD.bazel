@@ -115,9 +115,11 @@ js_library(
         ":experimentFormat",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/svelte",
+        "//typescript/apps/ui/src/lib/components/chat:MarkdownMessage",
         "//typescript/apps/ui/src/lib/components/primitives:Chip",
         "//typescript/apps/ui/src/lib/components/primitives:EmptyState",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
+        "//typescript/apps/ui/src/lib/state:experimentProgress",
         "//typescript/apps/ui/src/lib/state:experimentStats",
         "//typescript/apps/ui/src/lib/state:experiments.svelte",
         "//typescript/apps/ui/src/lib/state:sessionHistory",
@@ -146,6 +148,7 @@ js_library(
         ":experimentFormat",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui/src/lib/components/primitives:DataTable",
+        "//typescript/apps/ui/src/lib/state:experimentProgress",
         "//typescript/apps/ui/src/lib/state:experimentStats",
         "//typescript/apps/ui/src/lib/state:experiments.svelte",
     ],
@@ -173,13 +176,42 @@ js_library(
     visibility = ["//typescript/apps/ui:__subpackages__"],
     deps = [
         ":ExperimentFrame",
+        ":ExperimentProgress",
         ":ExperimentSection",
+        ":StopExperimentDialog",
         ":experimentFormat",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui/src/lib/api:client",
         "//typescript/apps/ui/src/lib/components/chat:JsonReply",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
         "//typescript/apps/ui/src/lib/panes:registry",
+        "//typescript/apps/ui/src/lib/state:experimentProgress",
         "//typescript/apps/ui/src/lib/state:experimentStats",
+        "//typescript/apps/ui/src/lib/state:experiments.svelte",
+    ],
+)
+
+js_library(
+    name = "ExperimentProgress",
+    srcs = ["ExperimentProgress.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":ExperimentSection",
+        ":experimentFormat",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
+        "//typescript/apps/ui/src/lib/components/primitives:MetricStrip",
+        "//typescript/apps/ui/src/lib/state:experimentProgress",
+        "//typescript/apps/ui/src/lib/state:replayLog",
+    ],
+)
+
+js_library(
+    name = "StopExperimentDialog",
+    srcs = ["StopExperimentDialog.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [
+        ":experimentFormat",
+        "//typescript/apps/ui/src/lib/components/primitives:Chip",
     ],
 )
 
@@ -265,9 +297,11 @@ vitest_test(
         ":ExperimentDiagnosticsPane",
         ":ExperimentOverviewPane",
         ":ExperimentResultsPane",
+        ":ExperimentsPane",
         ":NewExperimentDialog",
         "//typescript/apps/ui:node_modules/svelte",
         "//typescript/apps/ui/src/lib/state:evalRuns.svelte",
+        "//typescript/apps/ui/src/lib/state:experimentProgress",
         "//typescript/apps/ui/src/lib/state:experiments.svelte",
     ],
 )

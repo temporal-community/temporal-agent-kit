@@ -14,6 +14,7 @@ import type {
   EvalRunsPage,
   EvalSuitesResponse,
   ExperimentDetail,
+  ExperimentEventFrame,
   ExperimentRun,
   ExperimentRunsPage,
   FileChunk,
@@ -25,6 +26,7 @@ import type {
   SessionsPage,
   StartEvalRunRequest,
   StartExperimentRequest,
+  StopExperimentAck,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -93,4 +95,10 @@ export interface AgentApi {
   /** One experiment with its input and result or failure; null when it is not one of this
       server's experiments. */
   getExperiment(workflowId: WorkflowId, runId?: string): Promise<ExperimentDetail | null>;
+  /** The experiment's events from `fromOffset` on: a running one's follow it until it ends, a
+      closed one's replay what was retained and end. */
+  experimentEvents(workflowId: WorkflowId, fromOffset?: number, signal?: AbortSignal): AsyncIterable<ExperimentEventFrame>;
+  /** Stop a running experiment: no further trial starts and the trials running are cancelled.
+      Rejects with `experiment_not_running` when it has already closed. */
+  stopExperiment(workflowId: WorkflowId, reason: string | null): Promise<StopExperimentAck>;
 }

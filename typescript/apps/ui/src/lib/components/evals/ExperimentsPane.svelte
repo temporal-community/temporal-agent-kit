@@ -26,6 +26,7 @@
   const STATUS: Record<ExperimentStatus, { label: string; kind: StatusKind }> = {
     running: { label: "Running", kind: "thinking" },
     completed: { label: "Completed", kind: "complete" },
+    stopped: { label: "Stopped", kind: "interrupted" },
     failed: { label: "Failed", kind: "error" }
   };
 

@@ -51,12 +51,19 @@ export const responseDone = (output: Output = []): StreamEvent => ({
       inputTokens: 11,
       outputTokens: 22,
       totalTokens: 33,
-      inputTokensDetails: { cached_tokens: 5 },
+      inputTokensDetails: inputDetails(),
+      requestUsageEntries: [
+        { inputTokens: 11, outputTokens: 22, totalTokens: 33, inputTokensDetails: inputDetails() },
+      ],
       outputTokensDetails: { reasoning_tokens: 7 },
     },
     output,
   },
 });
+
+function inputDetails(): Record<string, number> {
+  return JSON.parse('{"cached_tokens":5,"cache_write_tokens":0,"cache_write_tokens_details":{}}');
+}
 
 export const functionCallItem = (callId: string, name: string, args: string): Output[number] => ({
   type: "function_call",

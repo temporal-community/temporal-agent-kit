@@ -246,4 +246,15 @@ describe("parallel model calls", () => {
     assert.deepEqual(into("mi-parallel"), into("mi:a"), "the idle peers share the first call's sources");
     assert.ok(!edges.some((edge) => edge.source === toolId && edge.target.startsWith("mi:")), "no edge from the peer's tool");
   });
+
+  it("lead from the peer that asked for a tool, named by the tool event's parent", () => {
+    const mi = (id) => frame("model_interaction_started", { model_interaction_id: id, model: "claude", parent: null });
+    const { edges } = buildAgentGraph([
+      frame("turn_started", { user_message: "go", turn_number: 1 }),
+      mi("a"),
+      mi("b"),
+      frame("tool_requested", { ...tool, parent: { model_interaction_id: "b" } })
+    ]);
+    assert.deepEqual(edges.filter((edge) => edge.target === toolId).map((edge) => edge.source), ["mi:b"]);
+  });
 });

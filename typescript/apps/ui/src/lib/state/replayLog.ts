@@ -43,7 +43,8 @@ export type ReplayMarkerTone = "approval" | "error" | "queue";
 
 export function modelInteractionIdOf(data: unknown): string | null {
   if (!data || typeof data !== "object") return null;
-  const value = (data as { model_interaction_id?: unknown }).model_interaction_id;
+  const { model_interaction_id, parent } = data as { model_interaction_id?: unknown; parent?: unknown };
+  const value = model_interaction_id ?? (parent as { model_interaction_id?: unknown } | null)?.model_interaction_id;
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 

@@ -17,15 +17,22 @@
 
 <script lang="ts">
   /* The experiment's top-level view: what it is, the switch for the one report shown beside it,
-     and what it ran, as it was started: its run settings, each agent variant's init data with
-     what differs between them first, and each task's handler and payload. Read from the
-     experiment's input, so it is here while the experiment runs and after it fails. */
-  import { ArrowRight } from "@lucide/svelte";
+     its progress and a stop while it runs, and what it ran, as it was started: its run settings,
+     each agent variant's init data with what differs between them first, and each task's handler
+     and payload. Read from the experiment's input, so it is here while the experiment runs and
+     after it fails. */
+  import { ArrowRight, Square } from "@lucide/svelte";
   import type { AgentApi } from "$lib/api/client";
+  import type { AgentExperimentInput, ExperimentRun } from "$lib/api/types";
   import JsonReply from "$lib/components/chat/JsonReply.svelte";
-  import { variantDifferences } from "$lib/state/experimentStats";
+  import Chip from "$lib/components/primitives/Chip.svelte";
+  import { progressFigures } from "$lib/state/experimentProgress";
+  import { inputMatrix, variantDifferences } from "$lib/state/experimentStats";
+  import { experiments, statusOf } from "$lib/state/experiments.svelte";
   import ExperimentFrame from "./ExperimentFrame.svelte";
+  import ExperimentProgress from "./ExperimentProgress.svelte";
   import ExperimentSection from "./ExperimentSection.svelte";
+  import StopExperimentDialog, { type StopTarget } from "./StopExperimentDialog.svelte";
   import { count, variantHue } from "./experimentFormat";
 
   let {
@@ -34,10 +41,43 @@
     onReport,
     onNewExperiment
   }: { api?: AgentApi; report?: ExperimentReport | null; onReport?: (report: ExperimentReport) => void; onNewExperiment?: () => void } = $props();
+
+  /* The open experiment's progress while it runs, read against its input. */
+  const live = $derived.by(() => {
+    const run = experiments.current;
+    const progress = experiments.currentProgress;
+    const input = experiments.currentOpened?.detail?.input;
+    if (!run || !progress || !input || statusOf(run) !== "running") return null;
+    return { run, progress, figures: progressFigures(run, progress, inputMatrix(input), experiments.criterion, experiments.policy) };
+  });
+  const canStop = $derived(live !== null && live.progress.stopping === null && live.progress.end === null);
+
+  /* The stop being confirmed: its counts follow the stream while the dialog is open. */
+  let stopTrigger = $state<{ runId: string; element: HTMLElement | null } | null>(null);
+  const stopTarget = $derived.by((): StopTarget | null => {
+    if (!stopTrigger || !live || live.run.run_id !== stopTrigger.runId) return null;
+    const { figures } = live;
+    return {
+      workflowId: live.run.workflow_id,
+      running: figures.agentRunning + figures.evalRunning,
+      notStarted: figures.notStarted,
+      ended: figures.ended,
+      total: figures.total,
+      trigger: stopTrigger.element
+    };
+  });
+  const askStop = (element: HTMLElement) => {
+    if (live) stopTrigger = { runId: live.run.run_id, element };
+  };
+  async function stop(reason: string | null): Promise<void> {
+    if (live) await experiments.stop(live.run, reason);
+  }
+
+  const firstSection = $derived(live ? 3 : 1);
 </script>
 
-<ExperimentFrame {api} head {onNewExperiment}>
-  {#snippet setup(input)}
+<ExperimentFrame {api} head {onNewExperiment} actions={canStop ? actions : undefined}>
+  {#snippet setup(input: AgentExperimentInput)}
     {@const differences = variantDifferences(input.variants)}
     {#if onReport}
       <nav class="reports" aria-labelledby="experiment-reports">
@@ -51,7 +91,10 @@
         {/each}
       </nav>
     {/if}
-    <ExperimentSection index={1} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite}`}>
+    {#if live}
+      <ExperimentProgress run={live.run} figures={live.figures} stopping={live.progress.stopping !== null} index={1} onStop={canStop ? askStop : undefined} />
+    {/if}
+    <ExperimentSection index={firstSection} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}, scored by ${input.eval_suite}`}>
       <dl class="facts">
         <dt>Agent</dt>
         <dd><span class="mono">{input.agent}</span> <span class="muted">on <span class="mono">{input.agent_task_queue}</span></span></dd>
@@ -71,7 +114,7 @@
       </dl>
     </ExperimentSection>
 
-    <ExperimentSection index={2} label="Agent variants" title={differences.length ? `What differs between the ${count(input.variants.length, "agent variant")}, then each one's init data` : `Each agent variant's init data`} flush>
+    <ExperimentSection index={firstSection + 1} label="Agent variants" title={differences.length ? `What differs between the ${count(input.variants.length, "agent variant")}, then each one's init data` : `Each agent variant's init data`} flush>
       {#if differences.length}
         <div class="table-wrap">
           <table class="cells" aria-label="What differs between agent variants">
@@ -112,7 +155,7 @@
       {/each}
     </ExperimentSection>
 
-    <ExperimentSection index={3} label="Tasks" title={`The ${count(input.tasks.length, "message")} each trial sends the agent`} flush>
+    <ExperimentSection index={firstSection + 2} label="Tasks" title={`The ${count(input.tasks.length, "message")} each trial sends the agent`} flush>
       {#each input.tasks as task, i (task.id)}
         <div class="item">
           <h4><span class="mono">{task.id}</span> <span class="muted">sent to <span class="mono">{task.handler}</span></span></h4>
@@ -122,6 +165,15 @@
     </ExperimentSection>
   {/snippet}
 </ExperimentFrame>
+
+<StopExperimentDialog target={stopTarget} onConfirm={stop} onClose={() => (stopTrigger = null)} />
+
+{#snippet actions(_run: ExperimentRun)}
+  <Chip class="experiment-stop" size="sm" fill="quiet" tone="error" toned onclick={(event) => askStop(event.currentTarget as HTMLElement)}>
+    {#snippet lead()}<Square size={11} aria-hidden="true" />{/snippet}
+    Stop experiment
+  </Chip>
+{/snippet}
 
 <style>
   /* The reports, one shown beside this pane at a time: the one shown is marked with the

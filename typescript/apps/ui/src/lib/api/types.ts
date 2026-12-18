@@ -426,6 +426,8 @@ export interface ExperimentRun {
   closed: boolean;
   /** Null until the experiment's first workflow task records it. */
   summary: ExperimentSummary | null;
+  /** Who stopped it and why, from its memo; null unless it was stopped. */
+  stop: ExperimentStop | null;
 }
 
 export interface ExperimentRunsPage {
@@ -440,6 +442,76 @@ export interface ExperimentDetail {
   result: AgentExperimentResult | null;
   failure: EvalRunFailure | null;
 }
+
+/** How many trials a stop found running and not yet started, as the experiment acknowledged it. */
+export interface StopExperimentAck {
+  /** The experiment was already stopping; the first stop's reason stands. */
+  already_stopping: boolean;
+  in_flight: number;
+  not_started: number;
+}
+
+export interface ExperimentStarted {
+  type: "experiment_started";
+  trials: number;
+  max_concurrency: number;
+}
+
+export interface TrialAgentStarted {
+  type: "trial_agent_started";
+  trial: TrialRef;
+  agent_execution: WorkflowExecutionRef;
+}
+
+/** The trial's agent completed its turn, or failed. A stopped agent publishes none. */
+export interface TrialAgentEnded {
+  type: "trial_agent_ended";
+  trial: TrialRef;
+  /** The trial's `TrialAgentFailed.error` when the agent failed. */
+  error: string | null;
+}
+
+export interface TrialEvalStarted {
+  type: "trial_eval_started";
+  trial: TrialRef;
+  eval_execution: WorkflowExecutionRef;
+}
+
+/** A trial ended, or was stopped. A trial that never ran publishes nothing. */
+export interface TrialEnded {
+  type: "trial_ended";
+  trial: TrialRef;
+  outcome: TrialOutcome;
+}
+
+export interface ExperimentStopping {
+  type: "experiment_stopping";
+  stop: ExperimentStop;
+  in_flight: number;
+  not_started: number;
+}
+
+export interface ExperimentEnded {
+  type: "experiment_ended";
+  outcome: "completed" | "stopped";
+}
+
+export type ExperimentEventBody =
+  | ExperimentStarted
+  | TrialAgentStarted
+  | TrialAgentEnded
+  | TrialEvalStarted
+  | TrialEnded
+  | ExperimentStopping
+  | ExperimentEnded;
+
+/** One event of `GET /api/experiments/{workflow_id}/events`: the event, when the experiment
+    published it, and the offset to read from to resume after it. */
+export type ExperimentEventFrame = ExperimentEventBody & {
+  /** ISO 8601, the experiment's workflow time. */
+  timestamp: string;
+  resume_offset: number;
+};
 
 /** What `POST /api/experiments` takes: an agent and a suite by registry key. */
 export interface StartExperimentRequest {

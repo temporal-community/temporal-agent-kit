@@ -1161,7 +1161,23 @@ js_library(
     name = "experiments.svelte",
     srcs = ["experiments.svelte.ts"],
     visibility = ["//typescript/apps/ui:__subpackages__"],
-    deps = ["//typescript/apps/ui:node_modules/svelte"],
+    deps = [
+        ":experimentProgress",
+        "//typescript/apps/ui:node_modules/svelte",
+    ],
+)
+
+js_library(
+    name = "experimentProgress",
+    srcs = ["experimentProgress.ts"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = [":experimentStats"],
+)
+
+vitest_test(
+    name = "experimentProgress_test",
+    src = "experimentProgress.test.mjs",
+    deps = [":experimentProgress"],
 )
 
 js_library(

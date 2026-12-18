@@ -14,6 +14,7 @@ import type {
   EvalRunsPage,
   EvalSuitesResponse,
   ExperimentDetail,
+  ExperimentEventFrame,
   ExperimentRun,
   ExperimentRunsPage,
   FileChunk,
@@ -25,6 +26,7 @@ import type {
   SessionsPage,
   StartEvalRunRequest,
   StartExperimentRequest,
+  StopExperimentAck,
   SubmitMessageResponse,
   ToolApprovalRequest,
   ToolApprovalResponse,
@@ -127,7 +129,8 @@ async function responseError(response: Response, fallback: string): Promise<ApiE
   return errorFromBody(await response.text(), fallback, response.status);
 }
 
-async function* readSse(response: Response): AsyncIterable<AgentSseFrame> {
+/** Each frame's event name and parsed data. */
+async function* readSse(response: Response): AsyncIterable<{ event: string; data: unknown }> {
   if (!response.body) return;
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -141,10 +144,14 @@ async function* readSse(response: Response): AsyncIterable<AgentSseFrame> {
       buffer = buffer.slice(index + 2);
       const event = frame.match(/^event: (.+)$/m)?.[1];
       const data = frame.match(/^data: (.+)$/m)?.[1];
-      if (event && data) yield { event, data: JSON.parse(data) } as AgentSseFrame;
+      if (event && data) yield { event, data: JSON.parse(data) as unknown };
       index = buffer.indexOf("\n\n");
     }
   }
+}
+
+async function* readAgentSse(response: Response): AsyncIterable<AgentSseFrame> {
+  for await (const frame of readSse(response)) yield frame as AgentSseFrame;
 }
 
 export class HttpAgentApi implements AgentApi {
@@ -234,7 +241,7 @@ export class HttpAgentApi implements AgentApi {
     if (!response.ok) {
       throw await responseError(response, `Attach failed (${response.status})`);
     }
-    yield* readSse(response);
+    yield* readAgentSse(response);
   }
 
   async submitMessage(
@@ -259,7 +266,7 @@ export class HttpAgentApi implements AgentApi {
     if (!response.ok) {
       throw await responseError(response, `Chat failed (${response.status})`);
     }
-    yield* readSse(response);
+    yield* readAgentSse(response);
   }
 
   async approve(request: ToolApprovalRequest): Promise<ToolApprovalResponse> {
@@ -368,5 +375,21 @@ export class HttpAgentApi implements AgentApi {
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
     }
+  }
+
+  async *experimentEvents(workflowId: WorkflowId, fromOffset = 0, signal?: AbortSignal): AsyncIterable<ExperimentEventFrame> {
+    const response = await fetch(apiPath(`experiments/${encodeURIComponent(workflowId)}/events?from_offset=${fromOffset}`), { signal });
+    if (!response.ok) {
+      throw await responseError(response, `Reading the experiment's events failed (${response.status})`);
+    }
+    for await (const frame of readSse(response)) yield frame.data as ExperimentEventFrame;
+  }
+
+  async stopExperiment(workflowId: WorkflowId, reason: string | null): Promise<StopExperimentAck> {
+    return json<StopExperimentAck>(apiPath(`experiments/${encodeURIComponent(workflowId)}/stop`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason })
+    });
   }
 }

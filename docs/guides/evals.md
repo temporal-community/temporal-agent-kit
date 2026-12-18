@@ -493,9 +493,19 @@ counts as a pass, and whether eval errors are left out of the counts or counted 
   trial with the agent variants no other beats on both, and lists each model with the price it
   was read at.
 
+While an experiment runs, the Experiment pane follows its progress: how many trials have ended
+and how, how many are running and not started, the share passing so far, the time left at the
+rate trials have ended, and the cost so far and projected, overall and for each agent variant.
+When every trial counted so far has failed, it says so. **Stop experiment** asks first, saying how
+many running trials it cancels and how many won't start, and takes an optional reason. The
+reports fill in with the trials that have ended, and Experiment results marks the trials still
+running, each linked to its live session. A stopped experiment is listed as Stopped, with its
+reason.
+
 The console reads `GET /api/experiments` and starts experiments with `POST /api/experiments`, by
-the agent's and suite's registry keys, on the suite's task queue. See
-[the API reference](../api/README.md#run-experiments).
+the agent's and suite's registry keys, on the suite's task queue. It follows a running
+experiment with `GET /api/experiments/{workflow_id}/events` and stops it with
+`POST /api/experiments/{workflow_id}/stop`. See [the API reference](../api/README.md#run-experiments).
 
 ## Choose the events to inspect
 

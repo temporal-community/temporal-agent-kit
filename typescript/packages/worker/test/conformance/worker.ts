@@ -8,7 +8,9 @@
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { NativeConnection, Worker } from "@temporalio/worker";
-import { AgentKitPlugin, toolActivity } from "../../src/index.ts";
+import type { TurnStreamContext } from "@temporalio/agent-kit";
+import { AgentKitPlugin, toolActivity, withModelInteractionPublisher } from "../../src/index.ts";
+import type { ModelCall } from "./script.ts";
 import { add, lookup } from "./scripted-agent.ts";
 
 const { values } = parseArgs({
@@ -32,6 +34,19 @@ const worker = await Worker.create({
   namespace: values.namespace ?? process.env.TEMPORAL_NAMESPACE ?? "default",
   taskQueue,
   workflowsPath: fileURLToPath(new URL("./scripted-agent.js", import.meta.url)),
+  activities: {
+    async publishModelCall(context: TurnStreamContext, call: ModelCall) {
+      await withModelInteractionPublisher(context, { model: call.model }, (publisher) => {
+        for (const chunk of call.reply) publisher.replyDelta(chunk);
+
+        for (const request of call.tool_calls) {
+          publisher.requestTool(request.id, request.name, request.args);
+        }
+
+        if (call.usage) publisher.setUsage(call.usage);
+      });
+    },
+  },
   plugins: [
     new AgentKitPlugin({
       tools: [

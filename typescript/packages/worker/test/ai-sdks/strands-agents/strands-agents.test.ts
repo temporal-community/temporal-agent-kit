@@ -16,7 +16,6 @@ import type { AgentEvent } from "@temporalio/agent-kit/agent-protocol";
 import { AgentClient } from "../../../src/agent-client.ts";
 import { OpenAIAgentsPlugin } from "../../../src/ai-sdks/openai-agents/index.ts";
 import { StrandsPlugin } from "../../../src/ai-sdks/strands-agents/index.ts";
-import { kitObserverFactory } from "../../../src/ai-sdks/strands-agents/kit.ts";
 import { AgentKitPlugin, toolActivity } from "../../../src/index.ts";
 import { assertMatch } from "../../match.ts";
 import { collect, one, send, startServer, typesFor, type TemporalServer } from "../../support.ts";
@@ -119,7 +118,6 @@ describe("a harness Strands agent's turn on a dev server", () => {
               ]),
           },
           mcpClients: { [ECHO_MCP_SERVER]: () => new EchoMcpClient() },
-          observerFactory: kitObserverFactory,
         }),
         new OpenAIAgentsPlugin({
           modelProvider: scriptedProvider({ [OPENAI_SCRIPTED_MODEL]: weatherScript }),
@@ -199,17 +197,17 @@ describe("a harness Strands agent's turn on a dev server", () => {
     assert.deepStrictEqual(byType(events, "tool_requested"), [
       {
         type: "tool_requested",
-        model_interaction_id: weatherCall!.model_interaction_id,
         tool_id: "tu-1",
         tool_name: "get_weather",
         tool_input: { city: "Paris" },
+        parent: { model_interaction_id: weatherCall!.model_interaction_id },
       },
       {
         type: "tool_requested",
-        model_interaction_id: celsiusCall!.model_interaction_id,
         tool_id: "tu-2",
         tool_name: "convert_to_celsius",
         tool_input: { fahrenheit: 72 },
+        parent: { model_interaction_id: celsiusCall!.model_interaction_id },
       },
     ]);
     assert.deepStrictEqual(

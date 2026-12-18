@@ -9,7 +9,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ModelStreamEvent } from '@strands-agents/sdk';
 import {
   GET_MODEL_CONFIG_ACTIVITY,
   INVOKE_STATEFUL_MODEL_ACTIVITY,
@@ -24,7 +23,6 @@ import {
   type InvokeStatefulModelStreamingInput,
 } from '@temporalio/agent-kit/ai-sdks/strands-agents';
 import { ModelActivity } from './model-activity.ts';
-import type { ObserverFactory } from '../integration-helpers/stream-observer.ts';
 import {
   buildCallToolActivity,
   buildListToolsActivity,
@@ -78,8 +76,6 @@ export interface StrandsPluginOptions {
   models?: Record<string, () => Model>;
   mcpClients?: Record<string, () => McpClient>;
   mcpConnectionIdleTimeout?: Duration;
-  /** Harness: builds the live observer for model calls that carry a routing token. */
-  observerFactory?: ObserverFactory<unknown, ModelStreamEvent>;
 }
 
 /** The plugin's model activities, whose context overflows the agent recovers from. */
@@ -107,7 +103,7 @@ function packageVersion(): string {
   // Harness: this copy ships inside the harness worker package, found by walking up from this file.
   try {
     let dir = dirname(fileURLToPath(import.meta.url));
-    for (;;) {
+    for (; ;) {
       const path = join(dir, 'package.json');
       if (existsSync(path)) {
         const pkg = JSON.parse(readFileSync(path, 'utf8')) as { name?: string; version?: string };
@@ -151,7 +147,7 @@ export class StrandsPlugin extends SimplePlugin {
       }
     }
 
-    const modelActivity = new ModelActivity(modelFactories, defaultName, options.observerFactory);
+    const modelActivity = new ModelActivity(modelFactories, defaultName);
     const activities: Record<string, (...args: never[]) => unknown> = {
       invokeModel: (input: InvokeModelInput) => modelActivity.invokeModel(input),
       invokeModelStreaming: (input: InvokeModelStreamingInput) => modelActivity.invokeModelStreaming(input),
@@ -212,7 +208,7 @@ export class StrandsPlugin extends SimplePlugin {
       if (typeof other === 'function' && other !== fn && !sameSources(other, fn)) {
         throw new TypeError(
           `Duplicate registration of Activity '${name}': StrandsPlugin would replace a different Activity ` +
-            `with this name. ${REMEDY}`
+          `with this name. ${REMEDY}`
         );
       }
     }
@@ -236,7 +232,7 @@ export class StrandsPlugin extends SimplePlugin {
       await next(worker).catch(() => undefined);
       throw new TypeError(
         `Duplicate registration of Activity '${name}': a plugin applied after StrandsPlugin replaced its ` +
-          `Activity with this name. ${REMEDY}`
+        `Activity with this name. ${REMEDY}`
       );
     }
     return super.runWorker(worker, next);

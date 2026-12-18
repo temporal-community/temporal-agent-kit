@@ -185,9 +185,9 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     published = fake_publisher.events
     assert isinstance(published[0], ModelInteractionStarted)
     assert published[0].model == "gpt-5.1"
-    assert {e.model_interaction_id for e in published if hasattr(e, "model_interaction_id")} == {
-        "mi-1"
-    }
+    assert sum(isinstance(e, ModelInteractionStarted) for e in published) == 1
+    assert sum(isinstance(e, ModelInteractionEnded) for e in published) == 1
+    assert {e.model_interaction_id for e in published if not isinstance(e, ToolRequested)} == {"mi-1"}
 
     # Reply text streamed through verbatim, in order.
     replies = [e for e in published if isinstance(e, ReplyDelta)]
@@ -264,6 +264,27 @@ async def test_tool_requested_degrades_when_output_item_added_missed(
     assert requested[0].tool_input == {"x": 1}
 
 
+@pytest.mark.asyncio
+async def test_started_emitted_at_dispatch_before_any_event(fake_publisher: _FakePublisher):
+    async with h.OpenAIStreamObserver(_ctx("t-4"), model="gpt-5.1") as obs:
+        assert fake_publisher.events == [
+            ModelInteractionStarted(model_interaction_id="mi-1", model="gpt-5.1")
+        ]
+        await obs.on_event(_text_delta("hi"))
+
+    assert isinstance(fake_publisher.events[-1], ModelInteractionEnded)
+
+
+@pytest.mark.asyncio
+async def test_bracket_closes_even_with_no_content(fake_publisher: _FakePublisher):
+    await _drive([], _ctx("t-3"), model=None)
+
+    assert fake_publisher.events == [
+        ModelInteractionStarted(model_interaction_id="mi-1", model=None),
+        ModelInteractionEnded(model_interaction_id="mi-1", model=None, usage=None),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Flush cadence: the plugin's streaming_batch_interval reaches the publisher
 # ---------------------------------------------------------------------------
@@ -278,7 +299,7 @@ async def test_factory_threads_batch_interval_to_the_publisher(
     # silently do nothing on the harness path (each flush is one Signal, so this is the
     # knob that trades UI snappiness for workflow-history volume).
     ctx = _ctx("t-5")
-    token = h._KitStreamToken(context=ctx)
+    token = h._KitStreamToken(context=ctx, model="gpt-5.1")
 
     observer = h.kit_observer_factory(
         token.model_dump(mode="json"), batch_interval=timedelta(milliseconds=750)
@@ -294,7 +315,7 @@ async def test_factory_without_interval_defers_to_the_harness_default(
     fake_publisher: _FakePublisher,
 ):
     ctx = _ctx("t-6")
-    token = h._KitStreamToken(context=ctx)
+    token = h._KitStreamToken(context=ctx, model="gpt-5.1")
 
     async with h.kit_observer_factory(token):
         pass

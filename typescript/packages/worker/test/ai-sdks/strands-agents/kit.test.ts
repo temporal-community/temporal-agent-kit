@@ -1,27 +1,16 @@
-// Unit-tests the Strands live translator (StrandsStreamObserver) in isolation: replays Strands
+// Unit-tests the Strands live translator (Strands event translation) in isolation: replays Strands
 // model stream events through it with an in-memory publisher and checks the harness events it
 // emits. Also checks kitStrandsAgent's refusals, which need no worker.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { tool as strandsTool, type ModelStreamEvent } from "@strands-agents/sdk";
-import type { Duration } from "@temporalio/common";
 import { z } from "zod";
-import type {
-  AgentStreamItem,
-  TurnStreamContext,
-} from "@temporalio/agent-kit/agent-protocol";
+import type { TurnStreamContext } from "@temporalio/agent-kit/agent-protocol";
 import type { AgentWorkflowRunner } from "@temporalio/agent-kit/agent-workflow";
-import {
-  asStrandsTool,
-  kitStrandsAgent,
-} from "@temporalio/agent-kit/ai-sdks/strands-agents";
-import { observeStream } from "../../../src/ai-sdks/integration-helpers/stream-observer.ts";
-import {
-  StrandsStreamObserver,
-  kitObserverFactory,
-} from "../../../src/ai-sdks/strands-agents/kit.ts";
-import type { TurnEventPublisher } from "../../../src/agent-workflow.ts";
+import { asStrandsTool, kitStrandsAgent } from "@temporalio/agent-kit/ai-sdks/strands-agents";
+import { publishStrandsStream } from "../../../src/ai-sdks/strands-agents/kit.ts";
+import { sink } from "../../stream-sink.ts";
 
 const CONTEXT: TurnStreamContext = {
   turn_id: "t-1",
@@ -29,36 +18,18 @@ const CONTEXT: TurnStreamContext = {
   message_id: null,
   agent_id: "agent-abc",
   stream_model_deltas: true,
+  scope: { parent: null, current: { model_interaction_id: "mi-1" } },
 };
-
-/** An in-memory turn publisher, and the options each open passed. */
-function sink() {
-  const events: AgentStreamItem[] = [];
-  const opened: { batchInterval?: Duration }[] = [];
-  const openPublisher = (_context: TurnStreamContext, options: { batchInterval?: Duration }) => {
-    opened.push(options);
-    return {
-      publish: (event: AgentStreamItem) => void events.push(event),
-      [Symbol.asyncDispose]: async () => {},
-    } as unknown as TurnEventPublisher;
-  };
-  return { events, opened, openPublisher };
-}
 
 async function* from(events: ModelStreamEvent[]): AsyncIterable<ModelStreamEvent> {
   yield* events;
 }
 
-describe("StrandsStreamObserver", () => {
-  it("streams a reply and reasoning inside the model-interaction bracket, with its usage", async () => {
-    const { events, opened, openPublisher } = sink();
-    const observer = new StrandsStreamObserver(CONTEXT, {
-      model: "claude",
-      batchInterval: "50 milliseconds",
-      openPublisher,
-    });
-    await observeStream(
-      observer,
+describe("Strands event translation", () => {
+  it("streams a reply and reasoning inside the model-interaction bracket, with its usage", async (t) => {
+    const { events, opened } = sink(t);
+    await publishStrandsStream(
+      { context: CONTEXT, model: "claude" },
       from([
         { type: "modelMessageStartEvent", role: "assistant" },
         {
@@ -78,11 +49,17 @@ describe("StrandsStreamObserver", () => {
           usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17, cacheReadInputTokens: 4 },
         },
       ]),
+      "50 milliseconds",
     );
 
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "claude",
+        parent: null,
+      },
       { type: "thought_summary", model_interaction_id: mi, delta: { text: "Thinking" } },
       { type: "thought_summary", model_interaction_id: mi, delta: { signature: "sig" } },
       { type: "reply_delta", model_interaction_id: mi, text: "Hello" },
@@ -104,10 +81,10 @@ describe("StrandsStreamObserver", () => {
     assert.deepStrictEqual(opened, [{ batchInterval: "50 milliseconds" }]);
   });
 
-  it("publishes a tool call streamed in fragments as one tool_requested keyed by toolUseId", async () => {
-    const { events, openPublisher } = sink();
-    await observeStream(
-      new StrandsStreamObserver(CONTEXT, { model: "claude", openPublisher }),
+  it("publishes a tool call streamed in fragments as one tool_requested keyed by toolUseId", async (t) => {
+    const { events } = sink(t);
+    await publishStrandsStream(
+      { context: CONTEXT, model: "claude" },
       from([
         {
           type: "modelContentBlockStartEvent",
@@ -136,43 +113,47 @@ describe("StrandsStreamObserver", () => {
       [
         {
           type: "tool_requested",
-          model_interaction_id: mi,
           tool_id: "tu-1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },
+          parent: { model_interaction_id: mi },
         },
         {
           type: "tool_requested",
-          model_interaction_id: mi,
           tool_id: "tu-2",
           tool_name: "roll",
           tool_input: {},
+          parent: { model_interaction_id: mi },
         },
       ],
     );
   });
 
-  it("closes the bracket when the stream fails", async () => {
-    const { events, openPublisher } = sink();
+  it("leaves the bracket open when the stream fails", async (t) => {
+    const { events } = sink(t);
     async function* failing(): AsyncIterable<ModelStreamEvent> {
       yield { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Hel" } };
       throw new Error("provider down");
     }
     await assert.rejects(
-      observeStream(new StrandsStreamObserver(CONTEXT, { model: "claude", openPublisher }), failing()),
+      publishStrandsStream({ context: CONTEXT, model: "claude" }, failing()),
       /provider down/,
     );
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(events, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "claude" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "claude",
+        parent: null,
+      },
       { type: "reply_delta", model_interaction_id: mi, text: "Hel" },
-      { type: "model_interaction_ended", model_interaction_id: mi, model: "claude", usage: null },
     ]);
   });
 
-  it("refuses a routing token that is not an Agent Kit stream route", () => {
-    assert.throws(
-      () => kitObserverFactory("a-raw-topic", {}),
+  it("refuses a routing token that is not an Agent Kit stream route", async () => {
+    await assert.rejects(
+      publishStrandsStream("a-raw-topic", from([])),
       (e: unknown) => (e as { type?: string }).type === "KitStreamRouteMissing",
     );
   });

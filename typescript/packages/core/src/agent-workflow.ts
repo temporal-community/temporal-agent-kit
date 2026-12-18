@@ -3,9 +3,8 @@
 // callback tools, subagents, and observable state. `defineAgent` builds one per workflow run;
 // authors reach it through the `runner` handed to their `create` function.
 //
-// Ambient context (Python's contextvars) is AsyncLocalStorage: the participant's message id is
-// set once per handler task, and the in-flight tool call (runner, tool id, injections) is set by
-// `runTool` for exactly one invocation. Both are read only inside this package.
+// Ambient context (Python's contextvars) is AsyncLocalStorage: the runner is set before setup,
+// the participant's message id once per handler task.
 
 import {
   ApplicationFailure,
@@ -74,6 +73,7 @@ import {
   type ToolApprovalResult,
   type TurnStreamContext,
 } from "./agent-protocol/index.ts";
+import { currentScope, inToolScope } from "./scopes.ts";
 import { StateRef, type StateEvent } from "./state/index.ts";
 import { ClaimedSteering, type SteeringMessage } from "./steering.ts";
 import {
@@ -92,6 +92,7 @@ import type {
   CallbackEntry,
   HandlerDecl,
   HandlerImpl,
+  KitTool,
   RunnerOptions,
   SubagentInstance,
 } from "./agent-workflow/types.ts";
@@ -126,25 +127,9 @@ function acceptedTurnFromError(e: ApplicationFailure): number {
   });
 }
 
-// The workflow-local context a tool or handler reads: the runner and tool call it runs under, and
-// the message it serves.
-
-export interface ToolCall {
-  readonly runner: AgentWorkflowRunner;
-  readonly toolId: string;
-  readonly injections: Readonly<Record<string, unknown>>;
-}
-
+export { prepareModelInteraction } from "./scopes.ts";
 export const messageIdStore = new AsyncLocalStorage<string>();
-export const toolCallStore = new AsyncLocalStorage<ToolCall>();
-
-/** The in-flight tool call, or throw: tools must be invoked through `runner.runTool`. */
-export function currentToolCall(what: string): ToolCall {
-  const call = toolCallStore.getStore();
-  if (call === undefined)
-    throw new Error(`${what} must be invoked via runner.runTool(...) within an active turn`);
-  return call;
-}
+export const runnerStore = new AsyncLocalStorage<AgentWorkflowRunner>();
 
 export const AMBIENT = Symbol("ambient message id");
 
@@ -164,6 +149,17 @@ const agentInterfaceQuery = defineQuery<AcceptedFunction[]>(AGENT_INTERFACE_QUER
 const closeSignal = defineSignal(CLOSE_SIGNAL);
 
 export class AgentWorkflowRunner {
+  /** The runner whose message handler is in flight, or throw if there is none. */
+  static get(): AgentWorkflowRunner {
+    const runner = runnerStore.getStore();
+    if (runner === undefined)
+      throw new Error(
+        "no current runner — AgentWorkflowRunner.get() must be called within a message handler",
+      );
+
+    return runner;
+  }
+
   readonly agentId: string;
   readonly stream: WorkflowStream;
   readonly #events: WorkflowTopicHandle<AgentEvent>;
@@ -222,7 +218,7 @@ export class AgentWorkflowRunner {
     if (this.#evaluator !== undefined && !this.#policy.auto_mode_enabled) {
       log.warn(
         "An autoModeEvaluator is wired but the live ToolApprovalPolicy has auto_mode_enabled=False, so it " +
-          "will never be consulted and every gated call goes to the human gate.",
+        "will never be consulted and every gated call goes to the human gate.",
       );
     }
     // Before the update handler is installed, so that it is ahead of a buffered first message.
@@ -251,14 +247,22 @@ export class AgentWorkflowRunner {
   }
 
   /** The live turn context, stamped with the ambient participant's message id; null when idle. */
+  /**
+   * Carrier identifying the in-flight turn, message and scope for activity-side publishing. Read
+   * by code dispatching activities that need to publish back to the workflow's stream.
+   * `message_id` and `scope` come from the context reading it, so a carrier taken inside a
+   * handler, tool or model interaction is attributed to it.
+   */
   get currentStreamContext(): TurnStreamContext | null {
     if (this.#currentTurnId === null) return null;
+
     return {
       turn_id: this.#currentTurnId,
       turn_number: this.#currentTurn,
       message_id: messageIdStore.getStore() ?? null,
       agent_id: this.agentId,
       stream_model_deltas: this.#streamModelDeltas,
+      scope: currentScope(),
     };
   }
 
@@ -368,48 +372,43 @@ export class AgentWorkflowRunner {
   /**
    * Take all queued steering, for appending to content about to go to the model. The AI-SDK
    * adapters call this after each model tool call; call it yourself in a model loop you write.
-   * Returns `undefined`, leaving the queue untouched, while a tool call is in flight in the
-   * current context: a tool that calls other tools (a Code Mode script's host calls, for one)
-   * must not hand its result's consumer the model's steering. Otherwise returns every queued
+   * Throws inside a tool scope. From a model scope, returns every queued
    * message, oldest first, and empties the queue. `toolId` names the tool call whose result
    * carries it; leave it out when the steering goes in some other way. Synchronous on purpose, so
    * two concurrent claimants can never take the same message.
    */
   claimSteering({ toolId = null }: { toolId?: string | null } = {}): ClaimedSteering | undefined {
-    if (toolCallStore.getStore() !== undefined || this.#steering.length === 0) return undefined;
+    if (inToolScope())
+      throw new Error("claimSteering() cannot be called inside a tool scope");
+
+    if (this.#steering.length === 0) return undefined;
+
     const claimed = new ClaimedSteering(this.#steering);
     this.#steering = [];
     this.publish({ type: "steering_claimed", steering_ids: claimed.steeringIds, tool_id: toolId });
     return claimed;
   }
 
-  /**
-   * Run one tool call with its id and injections in scope; every harness tool needs this. A tool
-   * picked by a model at run time takes its (unvalidated) JSON arguments; the tool validates them.
-   */
   runTool<I, O>(
     callId: string,
-    tool: { name?: string; invoke(input: I): Promise<O> },
+    tool: KitTool<I, O>,
     input: I,
     options?: { injections?: Record<string, unknown> },
   ): Promise<O>;
   runTool<O>(
     callId: string,
-    tool: { name?: string; invoke(input: never): Promise<O> },
+    tool: KitTool<never, O>,
     input: unknown,
     options?: { injections?: Record<string, unknown> },
   ): Promise<O>;
-  runTool(
+  runTool<O>(
     callId: string,
-    tool: { name?: string; invoke(input: unknown): Promise<unknown> },
+    tool: KitTool<unknown, O>,
     input: unknown,
-    { injections = {} }: { injections?: Record<string, unknown> } = {},
-  ): Promise<unknown> {
-    return toolCallStore.run({ runner: this, toolId: callId, injections }, () =>
-      tool.invoke(input),
-    );
+    options?: { injections?: Record<string, unknown> },
+  ): Promise<O> {
+    return tool.invoke(callId, input, options);
   }
-
 
   /** Declared state: each snapshot was published at construction, then every committed mutation. */
   readonly state: Readonly<Record<string, StateRef<Record<string, unknown>>>>;
@@ -696,11 +695,8 @@ export class AgentWorkflowRunner {
       })
     )
       return;
-    const ctx = this.currentStreamContext;
-    if (ctx === null)
-      throw new Error(
-        `gated tool '${toolName}' has no active turn to publish its approval against`,
-      );
+
+    const ctx = this.currentStreamContext!;
     const used = new Set([...this.#approvals.values()].map((e) => e.short_id));
     let shortId = shortHex(APPROVAL_SHORT_ID_LENGTH);
     while (used.has(shortId)) shortId = shortHex(APPROVAL_SHORT_ID_LENGTH);
@@ -791,7 +787,7 @@ export class AgentWorkflowRunner {
       if (name !== null) {
         log.warn(
           `Auto mode skipped tool '${toolName}': the criteria set '${name}' it is assigned to is not registered ` +
-            "(or carries no rules), so the call went to the human gate.",
+          "(or carries no rules), so the call went to the human gate.",
         );
       }
       return null;

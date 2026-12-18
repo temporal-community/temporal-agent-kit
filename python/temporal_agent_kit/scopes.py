@@ -7,6 +7,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, TypeVar, cast, overload
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from temporalio import workflow
@@ -112,16 +113,26 @@ def _run_with_scope(
     return asyncio.create_task(work, context=context)
 
 
-def _prepare_tool(tool_id: str | None = None) -> None:
+def _new_model_interaction_id() -> str:
+    instance = workflow.instance()
+    stream = getattr(instance, "__agent_kit_model_interaction_random", None)
+    if stream is None:
+        stream = workflow.new_random("agent-kit.model-interaction")
+        instance.__agent_kit_model_interaction_random = stream
+
+    return str(UUID(int=stream.getrandbits(128), version=4))
+
+
+def _prepare_tool(tool_id: str) -> None:
     scope = ToolScope.get()
-    current = ToolRef(tool_id=tool_id or str(workflow.uuid4()))
+    current = ToolRef(tool_id=tool_id)
     _SCOPE.set(scope.model_copy(update={"current": current}))
 
 
 def _prepare_model_interaction(model_interaction_id: str | None = None) -> None:
     scope = ModelInteractionScope.get()
     current = ModelInteractionRef(
-        model_interaction_id=model_interaction_id or str(workflow.uuid4())
+        model_interaction_id=model_interaction_id or _new_model_interaction_id()
     )
     _SCOPE.set(scope.model_copy(update={"current": current}))
 

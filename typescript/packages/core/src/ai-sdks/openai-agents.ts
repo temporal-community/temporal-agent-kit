@@ -28,21 +28,18 @@ import {
 } from "@temporalio/openai-agents/workflow";
 import type { ModelActivityOptions } from "@temporalio/openai-agents";
 import { ApplicationFailure, AsyncLocalStorage, isCancellation, uuid4 } from "@temporalio/workflow";
-import { validate, type TurnStreamContext } from "../agent-protocol/index.ts";
+import { z } from "zod";
+import { TURN_EVENTS_TOPIC, validate, type TurnStreamContext } from "../agent-protocol/index.ts";
 import { ToolApprovalDenied, errorMessage } from "../agent-workflow/errors.ts";
 import type { AgentWorkflowRunner } from "../agent-workflow.ts";
+import { ModelInteractionScope, modelInteraction, reactLoop } from "../scopes.ts";
+import { tool } from "../agent.ts";
 import type { AnyKitTool } from "../agent-workflow/types.ts";
 
 // ---------------------------------------------------------------------------------------------
 // The streaming route: which turn a model call's events go to
 // ---------------------------------------------------------------------------------------------
 
-/**
- * What `runStreamed` hands the streamed model activity, serialized into the runner's
- * `streamingTopic` (an opaque string `@temporalio/openai-agents` forwards into the activity
- * input). The activity adds the requested model, which the activity input carries, to make
- * Python's `_KitStreamToken`.
- */
 export interface KitStreamRoute {
   context: TurnStreamContext;
 }
@@ -144,7 +141,7 @@ function requireHarnessTool(tool: AnyKitTool): void {
     return;
   throw new TypeError(
     `${String(candidate?.name ?? candidate)} is not an Agent Kit tool; declare it with tool(...), ` +
-      "activityTool(...), or use subagentToolset(...).",
+    "activityTool(...), or use subagentToolset(...).",
   );
 }
 
@@ -185,8 +182,8 @@ function strictify(node: JsonSchema, root: JsonSchema): JsonSchema {
     else if (node.additionalProperties)
       throw new TypeError(
         "additionalProperties should not be set for object types. This could be because you're " +
-          "using an older version of Pydantic, or because you configured additional properties " +
-          "to be allowed. If you really need this, set strictJsonSchema: false.",
+        "using an older version of Pydantic, or because you configured additional properties " +
+        "to be allowed. If you really need this, set strictJsonSchema: false.",
       );
   }
   const properties = node.properties;
@@ -246,7 +243,7 @@ export type RunStreamedOptions = Omit<
   /**
    * The `TemporalOpenAIRunner`'s `defaultModelParams`: model activity options written in the
    * workflow, layered over the package defaults and under the `modelParams` of a client carrying
-   * the OpenAIAgentsPlugin. `streamingTopic` is the harness's turn route and cannot be set.
+   * the OpenAIAgentsPlugin. `streamingTopic` is reserved for Agent Kit.
    */
   defaultModelParams?: Omit<ModelActivityOptions, "streamingTopic">;
 };
@@ -266,41 +263,66 @@ type AnyAgent = Agent<any, any>;
  * harness MCP factory (`statelessMcpServer`) or wrapped with `asKitMcpServer` and marked
  * durable.
  */
-export async function runStreamed<TAgent extends AnyAgent>(
+export const runStreamed = reactLoop(async function runStreamed<TAgent extends AnyAgent>(
   runner: AgentWorkflowRunner,
   agent: TAgent,
   input: string | AgentInputItem[] | RunState<AgentWorkflowRunner, TAgent>,
-  { defaultModelParams, ...options }: RunStreamedOptions = {},
+  { defaultModelParams, runConfig, ...options }: RunStreamedOptions = {},
 ): Promise<StreamedRunResult<AgentWorkflowRunner, TAgent>> {
   const context = runner.currentStreamContext;
   if (context === null)
     throw new Error("runStreamed() must be called within an active turn, from a message handler");
+
+  const route: KitStreamRoute = { context };
+
   for (const t of agent.tools) {
     if (typeof t === "function")
       throw new TypeError(
         "Provided tool is not a tool type. If using an activity, make sure to wrap it with " +
-          "activityAsTool from @temporalio/openai-agents/workflow.",
+        "activityAsTool from @temporalio/openai-agents/workflow.",
       );
   }
+
   const starting = await withMcpCallIds(agent, runner);
-  const route: KitStreamRoute = { context };
+  const modelSettings = { ...runConfig?.modelSettings, temporalAgentKit: route };
+  const summary = defaultModelParams?.summary;
+
   const temporalRunner = new TemporalOpenAIRunner({
-    defaultModelParams: { ...defaultModelParams, streamingTopic: JSON.stringify(route) },
+    defaultModelParams: {
+      ...defaultModelParams,
+      streamingTopic: TURN_EVENTS_TOPIC,
+      // TODO: Add a hook to @temporalio/openai-agents before each model Activity is scheduled
+      // and move interaction scope preparation and routing out of summary.provide.
+      summary: {
+        provide: modelInteraction((agent, instructions, input) => {
+          route.context = { ...context, scope: ModelInteractionScope.get() };
+
+          if (typeof summary === "string") return summary;
+
+          return summary?.provide(agent, instructions, input) ?? "invokeModelStreamActivity";
+        }),
+      },
+    },
   });
-  return temporalRunner.run(starting, input, { ...options, context: runner, stream: true });
-}
+
+  return temporalRunner.run(starting, input, {
+    ...options,
+    context: runner,
+    stream: true,
+    runConfig: { ...runConfig, modelSettings },
+  });
+});
 
 // ---------------------------------------------------------------------------------------------
 // MCP adapter: harness gating + tool lifecycle events for an SDK MCP server
 // ---------------------------------------------------------------------------------------------
 //
-// `asKitMcpServer` wraps the server's `callTool` so the call funnels through `runTool` exactly
-// like a harness tool: policy gate first, then tool_start -> tool_end / tool_error.
+// `asKitMcpServer` wraps the server's `callTool`: policy gate first, then tool_start -> tool_end / tool_error.
 
 const MCP_GOVERNED = Symbol.for("temporal.agent-kit/mcp-governed");
 const MCP_DURABLE = Symbol.for("temporal.agent-kit/mcp-durable");
 
-type MarkedServer = MCPServer & { [MCP_GOVERNED]?: true; [MCP_DURABLE]?: true };
+type MarkedServer = MCPServer & { [MCP_GOVERNED]?: true;[MCP_DURABLE]?: true };
 
 // agents-core hands `callTool` no call id (its meta resolver sees only the run context), so
 // `runStreamed` wraps each MCP function tool to put the model's call id in scope here.
@@ -324,6 +346,8 @@ export const isDurableMcpServer = (server: MCPServer): boolean =>
 export const isKitMcpServer = (server: MCPServer): boolean =>
   (server as MarkedServer)[MCP_GOVERNED] === true;
 
+const mcpInput = z.record(z.string(), z.unknown());
+
 export interface KitMcpOptions {
   /** Every tool on this server is safe under any input; the policy decides what that skips. */
   inherentlySafe?: boolean;
@@ -344,56 +368,36 @@ export interface KitMcpOptions {
 export function asKitMcpServer<S extends MCPServer>(
   server: S,
   runner: AgentWorkflowRunner,
-  { inherentlySafe = false, autoApprovalCriteria }: KitMcpOptions = {},
+  governance: KitMcpOptions = {},
 ): S {
   if (isKitMcpServer(server)) return server;
   const inner = server.callTool.bind(server);
   server.callTool = async (toolName, args, meta, options) => {
     const toolId = mcpCallId.getStore() ?? newToolCallId(toolName);
-    const toolInput = { ...args };
-    const invoke = async (): Promise<CallToolResultContent> => {
-      try {
-        await runner.applyApprovalPolicy(toolId, toolName, toolInput, {
-          inherentlySafe,
-          description: null,
-          autoApprovalCriteria: autoApprovalCriteria ?? null,
-        });
-      } catch (e) {
-        // The gate already published tool_approval_resolved(approved=false); the call never
-        // starts, so it gets no tool_start/tool_error bracket.
-        if (!(e instanceof ToolApprovalDenied)) throw e;
-        return mcpErrorResult(e.message);
-      }
-      runner.publish({
-        type: "tool_start",
-        tool_id: toolId,
-        tool_name: toolName,
-        tool_input: toolInput,
-      });
-      let result: CallToolResultContent;
-      try {
-        result = await inner(toolName, args, meta, options);
-      } catch (e) {
-        // Close the bracket, then let the error travel on, as the tool wrappers do.
-        runner.publish(
-          isCancellation(e)
-            ? { type: "tool_cancelled", tool_id: toolId, tool_name: toolName }
-            : { type: "tool_error", tool_id: toolId, tool_name: toolName, message: errorMessage(e) },
-        );
-        throw e;
-      }
-      // An MCP server reports a failed call in the result, not by raising.
-      const text = mcpResultText(result);
-      runner.publish(
-        result.isError
-          ? { type: "tool_error", tool_id: toolId, tool_name: toolName, message: text }
-          : { type: "tool_end", tool_id: toolId, tool_name: toolName, tool_output: text },
-      );
-      return result;
-    };
-    const result = await runner.runTool(toolId, { name: toolName, invoke }, undefined);
+    const forward = tool({
+      ...governance,
+      name: toolName,
+      description: "",
+      inputSchema: mcpInput,
+      execute: async () => inner(toolName, args, meta, options),
+      classifyResult: (result, error, end) => {
+        const text = mcpResultText(result);
+        return result.isError ? error(text) : end(text);
+      },
+    });
+
+    let result: CallToolResultContent;
+    try {
+      result = await runner.runTool(toolId, forward, { ...args });
+    } catch (e) {
+      if (!(e instanceof ToolApprovalDenied)) throw e;
+
+      result = mcpErrorResult(e.message);
+    }
+
     const steering = runner.claimSteering({ toolId });
     if (steering === undefined) return result;
+
     const withBlock = [...result, { type: "text" as const, text: steering.render() }];
     return result.isError ? Object.assign(withBlock, { isError: true }) : withBlock;
   };
@@ -465,12 +469,12 @@ async function withMcpCallIds<TAgent extends AnyAgent>(
     if (!isDurableMcpServer(s))
       throw new TypeError(
         `Unknown mcp_server '${s.name}' may not work durably. Build it with an Agent Kit ` +
-          "mcp_server factory.",
+        "mcp_server factory.",
       );
     if (!isKitMcpServer(s))
       throw new TypeError(
         `MCP server '${s.name}' was not built by an Agent Kit mcp_server factory. Build it ` +
-          "with one, or wrap it with asKitMcpServer().",
+        "with one, or wrap it with asKitMcpServer().",
       );
   }
   // Fresh tool objects on every listing, so wrapping them in place touches no shared state.

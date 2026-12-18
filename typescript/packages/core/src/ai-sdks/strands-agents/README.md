@@ -12,7 +12,7 @@ The integration has two modules:
 | Module | Runs | What |
 |---|---|---|
 | `@temporalio/agent-kit/ai-sdks/strands-agents` | workflow | `kitStrandsAgent`, `asStrandsTool(s)`, `kitStreamRoute`, and the vendored plugin's workflow half: `TemporalAgent`, `TemporalModel`, … |
-| `@temporalio/agent-kit-worker/ai-sdks/strands-agents` | worker | `kitObserverFactory`, `StrandsStreamObserver`, and the vendored plugin's worker half: `StrandsPlugin` |
+| `@temporalio/agent-kit-worker/ai-sdks/strands-agents` | worker | `StrandsPlugin` |
 
 `typescript/examples/strands_hello` is a complete agent using everything below.
 
@@ -96,7 +96,6 @@ the model's reasoning.
 import { OpenAIModel } from "@strands-agents/sdk/models/openai";
 import { AgentKitPlugin, toolActivity } from "@temporalio/agent-kit-worker";
 import { StrandsPlugin } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
-import { kitObserverFactory } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
 
 const worker = await Worker.create({
   connection,
@@ -105,7 +104,6 @@ const worker = await Worker.create({
   plugins: [
     new StrandsPlugin({
       models: { openai: () => new OpenAIModel({ modelId: "gpt-6-sol" }) },
-      observerFactory: kitObserverFactory,
     }),
     new AgentKitPlugin({ tools: [/* toolActivity(...) for each activityTool */] }),
   ],
@@ -113,13 +111,12 @@ const worker = await Worker.create({
 ```
 
 `StrandsPlugin` registers the model activities and adjusts the workflow bundle for Strands (see
-[Bundling](#bundling)). Without `observerFactory: kitObserverFactory`, model calls run but
-nothing streams onto the turn. Agent Kit's plugin goes last, as in Python.
+[Bundling](#bundling)). Model calls routed by `kitStrandsAgent` stream automatically. Agent Kit's plugin goes last, as in Python.
 
 ## Streaming
 
 `kitStrandsAgent` routes every model call to the turn in progress. Inside the model activity,
-the Agent Kit observer translates the Strands stream:
+`StrandsEventTranslator` translates the Strands stream:
 
 | Strands stream event | Turn event |
 |---|---|
@@ -127,7 +124,7 @@ the Agent Kit observer translates the Strands stream:
 | `textDelta` | `reply_delta` |
 | `reasoningContentDelta` | `thought_summary` |
 | a `toolUseStart` block (`toolUseId`, name, streamed input) | one `tool_requested`, keyed by `toolUseId` |
-| `modelMetadataEvent.usage` | the usage on `model_interaction_ended`, which is always published |
+| `modelMetadataEvent.usage` | the usage on `model_interaction_ended`, published when the stream completes successfully |
 
 ## Tools
 
@@ -169,7 +166,6 @@ agent's `tools`:
 new StrandsPlugin({
   models: { ... },
   mcpClients: { "f1-data": () => new McpClient({ transport: ... }) },
-  observerFactory: kitObserverFactory,
 });
 ```
 
@@ -244,7 +240,7 @@ style is kept (quotes, formatting) so a sync diffs cleanly. Every local change i
 - **Split:** one upstream package becomes a workflow half (core) and a worker half (worker). The
   model activity's wire types and activity names live in core; `ModelActivity` in the worker.
   `temporal-mcp-client.ts` splits the same way.
-- **The streaming seam:** `StrandsPlugin({ observerFactory })` and `ModelActivity`'s observer,
+- **The streaming seam:** `ModelActivity`'s publisher,
   `TemporalModel` / `TemporalAgent({ streamRoute })`, and a `streamTo` token on the streaming
   activity input.
 - **Bundling:** the issuer-scoped replacement above, in place of upstream's bundle-wide

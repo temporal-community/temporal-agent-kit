@@ -6,6 +6,7 @@ import type { Interactions } from "@google/genai";
 import { proxyActivities, type ActivityOptions } from "@temporalio/workflow";
 import type { TurnStreamContext } from "../../agent-protocol/index.ts";
 import type { AgentWorkflowRunner } from "../../agent-workflow.ts";
+import { modelInteraction } from "../../scopes.ts";
 import type { InteractionResult } from "./interactions-models.ts";
 
 export const GEMINI_INTERACTIONS_CREATE_STREAMED_ACTIVITY = "gemini_interactions_create_streamed";
@@ -39,33 +40,23 @@ export class TemporalAsyncInteractionStream implements AsyncIterable<Interaction
  * The client's `interactions`. Only the streaming `create` is supported; it runs in an activity
  * whose options default to a 3 minute start-to-close timeout.
  */
-export class TemporalAsyncInteractions {
-  readonly #runner: AgentWorkflowRunner | null;
-  readonly #activityConfig: ActivityOptions;
+export function temporalAsyncInteractions(
+  runner: AgentWorkflowRunner | null,
+  activityConfig: ActivityOptions = { startToCloseTimeout: "3 minutes" },
+) {
+  async function create(params: InteractionCreateParamsStreaming) {
+    if (params.stream !== true) throw new TypeError("interactions.create only supports stream: true");
 
-  constructor(runner: AgentWorkflowRunner | null, activityConfig?: ActivityOptions) {
-    this.#runner = runner;
-    this.#activityConfig = activityConfig ?? { startToCloseTimeout: "3 minutes" };
-  }
-
-  /**
-   * One streamed `interactions.create`. With a runner, the activity publishes the call's events
-   * (model_interaction_started, reply_delta, tool_requested, ...) to the runner's current turn.
-   */
-  async create(params: InteractionCreateParamsStreaming): Promise<TemporalAsyncInteractionStream> {
-    if (params.stream !== true)
-      throw new TypeError(
-        "TemporalAsyncInteractions only supports stream: true; pass stream: true or extend the " +
-          "shim for the non-streaming path.",
-      );
-    const streamContext = this.#runner === null ? null : this.#runner.currentStreamContext;
     const activities = proxyActivities<
       Record<typeof GEMINI_INTERACTIONS_CREATE_STREAMED_ACTIVITY, GeminiInteractionsActivity>
-    >({ summary: "interactions.create", ...this.#activityConfig });
+    >({ summary: "interactions.create", ...activityConfig });
     const result = await activities[GEMINI_INTERACTIONS_CREATE_STREAMED_ACTIVITY](
       params,
-      streamContext,
+      runner?.currentStreamContext ?? null,
     );
+
     return new TemporalAsyncInteractionStream(result.events);
   }
+
+  return { create: runner ? modelInteraction(create) : create };
 }

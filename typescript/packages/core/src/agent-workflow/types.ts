@@ -1,6 +1,14 @@
 import type { Duration } from "@temporalio/common";
 import type { z } from "zod";
-import type { AgentMessage, AutoApprovalCriteria, AutoModeEvaluator, MessageContext, MidTurn, Schema, ToolApprovalPolicy } from "../agent-protocol/index.ts";
+import type {
+  AgentMessage,
+  AutoApprovalCriteria,
+  AutoModeEvaluator,
+  MessageContext,
+  MidTurn,
+  Schema,
+  ToolApprovalPolicy,
+} from "../agent-protocol/index.ts";
 import type { StateDecl } from "../state/index.ts";
 
 /** One `@agent.accepts`-style handler declaration: the static half, discoverable without a run. */
@@ -104,8 +112,11 @@ export interface KitTool<I = Record<string, unknown>, O = unknown> {
   readonly injected: readonly string[];
   /** The model-facing JSON schema of the arguments (injected parameters are not in it). */
   readonly parameters: Record<string, unknown>;
-  /** Run the call. Only valid inside `runner.runTool(...)`. */
-  invoke(input: I, toolId: string): Promise<O>;
+  invoke(
+    callId: string,
+    input: I,
+    options?: { injections?: Readonly<Record<string, unknown>> },
+  ): Promise<O>;
 }
 
 export type AnyKitTool = KitTool<never, unknown>;

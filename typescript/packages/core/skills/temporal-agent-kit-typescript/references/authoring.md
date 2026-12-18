@@ -53,7 +53,7 @@ Keep conversation history inside the agent instance. The worker's `OpenAIAgentsP
 For Strands Agents, build the agent in `create` with `kitStrandsAgent(runner, ...)` from
 `@temporalio/agent-kit/ai-sdks/strands-agents`, passing tools through
 `asStrandsTool(runner, ...)` and MCP servers as `new TemporalMCPClient({ server })`. Its worker
-plugin is `StrandsPlugin({ models, observerFactory: kitObserverFactory })` from
+plugin is `StrandsPlugin({ models })` from
 `@temporalio/agent-kit-worker/ai-sdks/strands-agents`.
 Activity tool implementations are registered using `toolActivity` on the Agent Kit plugin.
 

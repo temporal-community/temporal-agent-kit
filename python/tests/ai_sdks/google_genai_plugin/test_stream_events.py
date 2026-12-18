@@ -71,7 +71,7 @@ def interaction_call(publisher: ModelInteractionPublisher) -> _InteractionCall:
     return _InteractionCall(publisher)
 
 
-def test_file_search_publishes_its_request_start_and_end(interaction_call, recorder):
+def test_built_in_tool_call_publishes_requested_start_and_end(interaction_call, recorder):
     for event in [
         StepStart.model_validate(
             {
@@ -252,7 +252,7 @@ async def _run_streamed(server: ThreadingHTTPServer, path: str) -> None:
     )
 
 
-async def test_generate_content_stream_streams_into_the_model_interaction_the_workflow_started(
+async def test_generate_content_stream_is_bracketed_as_a_model_interaction(
     server: ThreadingHTTPServer, recorder: _Recorder
 ):
     await _run_streamed(server, "models/gemini-x:streamGenerateContent?alt=sse")
@@ -269,7 +269,7 @@ async def test_generate_content_stream_streams_into_the_model_interaction_the_wo
     ]
 
 
-async def test_a_failed_generate_content_stream_fails_the_activity(
+async def test_failed_generate_content_stream_propagates_without_an_end(
     server: ThreadingHTTPServer, recorder: _Recorder
 ):
     server.fail = True  # type: ignore[attr-defined]

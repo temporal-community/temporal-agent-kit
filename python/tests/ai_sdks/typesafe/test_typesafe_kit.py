@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from datetime import timedelta
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -16,6 +17,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.typesafe import TypeSafePlugin
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
+from temporal_agent_kit.agent_protocol import ModelInteractionStarted
 from temporal_agent_kit.ai_sdks.typesafe import KitTypeSafe
 from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -96,8 +98,8 @@ async def test_native_round_trip_events_and_replay(mode):
                 history = await handle.fetch_history()
             await Replayer(workflows=[Probe], workflow_runner=UnsandboxedWorkflowRunner(),
                            data_converter=client.data_converter).replay_workflow(history)
-    assert result["events"][0]["type"] == "model_interaction_started"
-    assert result["events"][0]["model"] == "override"
+    assert result["events"][0]["model_interaction_id"]
+    assert all(event["model"] == "override" for event in result["events"])
     if mode in {"success", "retry"}:
         assert [event["type"] for event in result["events"]] == [
             "model_interaction_started", "model_interaction_ended"]
@@ -111,6 +113,33 @@ async def test_native_round_trip_events_and_replay(mode):
         assert "error" in result
     assert len(attempts) == (2 if mode in {"retry", "failure"} else 1)
     assert attempts[0]["model"] == "override"
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    monkeypatch.setattr("temporal_agent_kit.scopes._new_model_interaction_id", lambda: "mi-1")
+    runner = Mock()
+    return KitTypeSafe(runner=runner), runner
+
+
+async def test_failure_is_propagated_without_an_end(proxy):
+    client, runner = proxy
+    client._proxy.system_one = AsyncMock(side_effect=ValueError("provider failure"))
+
+    with pytest.raises(ValueError, match="provider failure"):
+        await client.system_one("state", {})
+
+    runner.publish.assert_called_once_with(ModelInteractionStarted(model_interaction_id="mi-1", model=None))
+
+
+async def test_cancellation_is_propagated_without_an_end(proxy):
+    client, runner = proxy
+    client._proxy.system_one = AsyncMock(side_effect=asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.system_one("state", {})
+
+    runner.publish.assert_called_once_with(ModelInteractionStarted(model_interaction_id="mi-1", model=None))
 
 
 async def test_typed_example_uses_real_harness_and_sandbox():

@@ -31,9 +31,11 @@ import {
   handler,
   injected,
   jevEvaluator,
+  modelInteraction,
   state,
   subagentToolset,
   type AgentWorkflowRunner,
+  type KitTool,
   type AutoApprovalContext,
   type AutoApprovalDecision,
   type AutoModeEvaluator,
@@ -125,11 +127,11 @@ function approvalProbe(runner: AgentWorkflowRunner) {
           runner,
           text === "cancel"
             ? {
-                type: "tool_cancellation_requested",
-                tool_id: "g1",
-                tool_name: "gated_activity_tool",
-                reason: "failover",
-              }
+              type: "tool_cancellation_requested",
+              tool_id: "g1",
+              tool_name: "gated_activity_tool",
+              reason: "failover",
+            }
             : null,
           () => call("g1", gatedActivityTool, "S"),
         );
@@ -372,7 +374,7 @@ export const CallbackProbeAgent = defineAgent({
     setHandler(lastReplyQuery, () => lastReply);
     const run = async (
       id: string,
-      tool: { invoke(input: { text: string }): Promise<string | { value: string }> },
+      tool: KitTool<{ text: string }, string | { value: string }>,
       text: string,
     ) => {
       const result = await runner.runTool(id, tool, { text });
@@ -581,7 +583,7 @@ export const StateProbeAgent = defineAgent({
         d.steps[0]!.done = true;
         d.scratch.note = "research finished";
       });
-      plan.mutate(() => {});
+      plan.mutate(() => { });
       plan.mutate((d) => {
         d.steps.splice(0, 1);
       });
@@ -663,7 +665,15 @@ export const SteeringProbeAgent = defineAgent({
       inherentlySafe: true,
       execute: async () => {
         await condition(() => steered);
-        return runner.claimSteering() === undefined ? "inside: nothing to claim" : "inside: claimed";
+        try {
+          runner.claimSteering();
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes("inside a tool scope")) throw error;
+
+          return "inside: nothing to claim";
+        }
+
+        return "inside: claimed";
       },
     });
     const codeTool = codeModeTool([waitForSteering], { name: "run_code" });
@@ -741,7 +751,11 @@ function deltaProbeAgent<N extends string>(name: N, streamModelDeltasDefault?: b
       const { stream_model_call } = proxyActivities<{
         stream_model_call(context: TurnStreamContext): Promise<string>;
       }>({ startToCloseTimeout: "30 seconds" });
-      return { ask: async () => ({ text: await stream_model_call(runner.currentStreamContext!) }) };
+      const callModel = modelInteraction(() => stream_model_call(runner.currentStreamContext!), {
+        newScope: true,
+      });
+
+      return { ask: async () => ({ text: await callModel() }) };
     },
   });
 }
@@ -1236,11 +1250,11 @@ export const ToolCancelProbeAgent = defineAgent({
         const request = text.endsWith("-without-request")
           ? null
           : {
-              type: "tool_cancellation_requested" as const,
-              tool_id: toolId,
-              tool_name: tool.name,
-              reason: "failover" as const,
-            };
+            type: "tool_cancellation_requested" as const,
+            tool_id: toolId,
+            tool_name: tool.name,
+            reason: "failover" as const,
+          };
 
         return {
           text: await cancelWhileRunning(runner, request, () =>

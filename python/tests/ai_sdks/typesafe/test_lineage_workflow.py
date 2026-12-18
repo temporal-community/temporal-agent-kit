@@ -15,29 +15,30 @@ from temporal_agent_kit.agent_protocol import (
     ToolRequested,
     ToolStartEvent,
 )
-from tests.ai_sdks.integration_helpers.lineage import lineage_mode, run_lineage_workflow
-from tests.ai_sdks.typesafe.lineage_workflow import YesOrNo
+from tests.ai_sdks.integration_helpers.lineage import run_lineage_workflow
+from tests.ai_sdks.typesafe.lineage_workflow import DiceGame1, DiceGame2
+from tests.dice.harness import dice_scenarios
 
 
-@lineage_mode
-async def test_lineage_workflow(live: bool) -> None:
-    replies = {"I'll be there!": "yes", "Sorry, I can't make it.": "no"}
+@dice_scenarios(DiceGame1, DiceGame2)
+async def test_lineage_workflow(live: bool, game: type) -> None:
     ready = asyncio.Barrier(2)
 
     async def respond(request):
-        answer = replies[json.loads(request.content)["state"]]
+        answer = json.loads(request.content)["state"].removeprefix("The die shows ").removesuffix(".")
         await ready.wait()
+
         return httpx2.Response(
             200,
             json={
                 "model": "jev-1.0",
                 "usage": {"input_tokens": 10, "output_tokens": 1},
                 "answers": {
-                    "accepts": {
+                    "roll": {
                         "type": "choice",
                         "choice": answer,
                         "confidence": 1.0,
-                        "probabilities": {"yes": float(answer == "yes"), "no": float(answer == "no")},
+                        "probabilities": {str(n): float(answer == str(n)) for n in range(1, 7)},
                     }
                 },
             },
@@ -46,23 +47,37 @@ async def test_lineage_workflow(live: bool) -> None:
     options = {} if live else {"api_key": "fake", "transport": httpx2.MockTransport(respond)}
     async with AsyncTypeSafeClient(retry=RetryPolicy(max_retries=0), **options) as provider:
         trace = await run_lineage_workflow(
-            YesOrNo, "ask", "\n".join(replies), plugins=[TypeSafePlugin(provider)], live=live
+            game, "play", "Roll!", plugins=[TypeSafePlugin(provider)], live=live
         )
 
     events = [item.event for item in trace]
     assert not any(isinstance(e, ToolRequested) for e in events)
-    (tool,) = [e for e in events if isinstance(e, ToolStartEvent)]
-    (result,) = [e for e in events if isinstance(e, ToolEndEvent)]
+    tools = [e for e in events if isinstance(e, ToolStartEvent)]
+    results = [e for e in events if isinstance(e, ToolEndEvent)]
     (reply,) = [e for e in events if isinstance(e, MessageHandlerEnd)]
-    assert tool.parent is None
-    assert tool.tool_id == result.tool_id == "invitation"
-    assert result.tool_output == ["yes", "no"]
-    assert TextReply.model_validate(reply.output).text == "yes, no"
+    expected = {"Red": 1, "Blue": 1} if game is DiceGame1 else {"Referee": 2}
+    assert len(tools) == len(results) == len(expected)
+    assert all(tool.parent is None for tool in tools)
+    assert {tool.tool_id: tool.tool_input["count"] for tool in tools} == expected
+    rolls = {result.tool_id: result.tool_output for result in results}
+    assert {key: len(values) for key, values in rolls.items()} == expected
+    red, blue = rolls["Red"] + rolls["Blue"] if game is DiceGame1 else rolls["Referee"]
+    assert 1 <= int(red) <= 6 and 1 <= int(blue) <= 6
+    assert TextReply.model_validate(reply.output).text.startswith(f"Red rolled {red}. Blue rolled {blue}.")
 
     starts = [e for e in events if isinstance(e, ModelInteractionStarted)]
     ends = [e for e in events if isinstance(e, ModelInteractionEnded)]
     ids = {e.model_interaction_id for e in starts}
     assert len(starts) == len(ends) == len(ids) == 2
-    assert all(e.parent == Tool(tool_id=tool.tool_id) for e in starts)
     assert {e.model_interaction_id for e in ends} == ids
-    assert events[events.index(tool) + 1 : events.index(result)] == [*starts, *ends]
+
+    for tool in tools:
+        children = [e for e in starts if e.parent == Tool(tool_id=tool.tool_id)]
+        assert len(children) == expected[tool.tool_id]
+        result = next(e for e in results if e.tool_id == tool.tool_id)
+        for child in children:
+            end = next(e for e in ends if e.model_interaction_id == child.model_interaction_id)
+            assert events.index(tool) < events.index(child) < events.index(end) < events.index(result)
+
+    if game is DiceGame2:
+        assert events[events.index(tools[0]) + 1 : events.index(results[0])] == [*starts, *ends]

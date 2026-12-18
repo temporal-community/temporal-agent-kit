@@ -5,11 +5,14 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from random import Random
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from strands import tool as strands_tool
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from temporalio import workflow
 
 from temporal_agent_kit.ai_sdks.strands_agents import _kit as h
 from temporal_agent_kit.agent_protocol import (
@@ -72,7 +75,7 @@ async def _replay(events: list[dict[str, Any]]) -> None:
             await obs.on_event(event)
 
 
-async def test_a_reply_streams_into_the_model_interaction_the_workflow_started(
+async def test_a_reply_streams_inside_the_model_interaction_bracket_with_its_usage(
     fake_publisher: _FakePublisher,
 ):
     await _replay(
@@ -145,6 +148,48 @@ async def test_a_tool_call_streamed_in_fragments_is_one_tool_requested_keyed_by_
             tool_input={},
             parent=ModelInteractionRef(model_interaction_id="mi-1"),
         ),
+    ]
+
+
+async def test_each_model_interaction_gets_its_own_id(fake_publisher: _FakePublisher, monkeypatch):
+    instance = SimpleNamespace()
+    monkeypatch.setattr(workflow, "instance", lambda: instance)
+    monkeypatch.setattr(workflow, "new_random", lambda name: Random(1))
+
+    class Runner:
+        @property
+        def current_stream_context(self):
+            return _CONTEXT.model_copy(update={"scope": ModelInteractionScope.get()})
+
+    route = h.kit_stream_route(cast(AgentWorkflowRunner, Runner()))
+    for text in ("one", "two"):
+        token = route("claude")
+        assert token is not None
+        async with h.kit_observer_factory(token.model_dump(mode="json")) as obs:
+            await obs.on_event({"contentBlockDelta": {"delta": {"text": text}}})
+
+    first, second = [e.model_interaction_id for e in fake_publisher.events if isinstance(e, ModelInteractionStarted)]
+    assert first and second and first != second
+    assert fake_publisher.events == [
+        ModelInteractionStarted(model_interaction_id=first, model="claude"),
+        ReplyDelta(model_interaction_id=first, text="one"),
+        ModelInteractionEnded(model_interaction_id=first, model="claude", usage=None),
+        ModelInteractionStarted(model_interaction_id=second, model="claude"),
+        ReplyDelta(model_interaction_id=second, text="two"),
+        ModelInteractionEnded(model_interaction_id=second, model="claude", usage=None),
+    ]
+
+
+async def test_the_stream_failure_propagates_without_an_end(fake_publisher: _FakePublisher):
+    token = h._KitStreamToken(context=_CONTEXT, model="claude")
+    with pytest.raises(RuntimeError, match="provider down"):
+        async with h.kit_observer_factory(token) as obs:
+            await obs.on_event({"contentBlockDelta": {"delta": {"text": "Hel"}}})
+            raise RuntimeError("provider down")
+
+    assert fake_publisher.events == [
+        ModelInteractionStarted(model_interaction_id="mi-1", model="claude"),
+        ReplyDelta(model_interaction_id="mi-1", text="Hel"),
     ]
 
 

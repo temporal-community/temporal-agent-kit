@@ -866,6 +866,30 @@ async def test_teardown_runs_when_the_workflow_is_cancelled(client_and_queue):
 # ---------------------------------------------------------------------------
 
 
+def test_a_tool_call_closed_after_eviction_unwinds_quietly(monkeypatch):
+    class _Park:
+        def __await__(self):
+            yield
+
+    @agent.tool_defn()
+    async def parked_tool() -> None:
+        await _Park()
+
+    runner = MagicMock()
+    runner._policy_auto_approves.return_value = True
+    monkeypatch.setattr(AgentWorkflowRunner, "get", lambda: runner)
+    create_task = MagicMock()
+    monkeypatch.setattr(asyncio, "create_task", create_task)
+
+    AgentWorkflowRunner.run_tool(runner, "t1", parked_tool)
+    (call,) = create_task.call_args.args
+    create_task.call_args.kwargs["context"].run(call.send, None)
+
+    runner.publish.reset_mock()
+    call.close()
+    runner.publish.assert_not_called()
+
+
 def test_stream_and_approval_policy_default_are_required():
     """``stream`` and ``approval_policy_default`` are required keyword-only constructor
     args, so omitting either is a call-site TypeError — no runtime ``build()`` check to

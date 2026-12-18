@@ -108,15 +108,20 @@ describe("a Gemini Interactions tool loop", () => {
         },
         { type: "turn_started" },
         { type: "message_handler_start" },
-        { type: "model_interaction_started", model_interaction_id: first, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: first,
+          model: MODEL,
+          parent: null,
+        },
         { type: "reply_delta", model_interaction_id: first, text: "Let me " },
         { type: "reply_delta", model_interaction_id: first, text: "check." },
         {
           type: "tool_requested",
-          model_interaction_id: first,
           tool_id: "call_1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },
+          parent: { model_interaction_id: first },
         },
         {
           type: "model_interaction_ended",
@@ -129,6 +134,7 @@ describe("a Gemini Interactions tool loop", () => {
           tool_id: "call_1",
           tool_name: "get_weather",
           tool_input: { city: "Paris" },
+          parent: { model_interaction_id: first },
         },
         {
           type: "tool_end",
@@ -136,7 +142,12 @@ describe("a Gemini Interactions tool loop", () => {
           tool_name: "get_weather",
           tool_output: "sunny in Paris",
         },
-        { type: "model_interaction_started", model_interaction_id: second, model: MODEL },
+        {
+          type: "model_interaction_started",
+          model_interaction_id: second,
+          model: MODEL,
+          parent: null,
+        },
         { type: "reply_delta", model_interaction_id: second, text: "It is sunny " },
         { type: "reply_delta", model_interaction_id: second, text: "in Paris." },
         {
@@ -214,7 +225,9 @@ describe("a Gemini Interactions tool loop", () => {
       });
       assert.equal(one(events, "message_handler_end").output.text, "Lisbon it is.");
       // The model's next call carried the user's answer as the function result.
-      assertMatch(gemini.requests[3]!.params.input.at(-1), {
+      const { input } = gemini.requests[3]!.params;
+      assert.ok(Array.isArray(input));
+      assertMatch(input.at(-1), {
         type: "function_result",
         call_id: "call_ask",
         result: "Lisbon",

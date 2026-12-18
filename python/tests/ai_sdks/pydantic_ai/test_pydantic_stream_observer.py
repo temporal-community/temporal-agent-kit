@@ -161,6 +161,8 @@ async def test_full_turn_translates_to_harness_vocabulary(fake_publisher: _FakeP
     published = fake_publisher.events
     assert isinstance(published[0], ModelInteractionStarted)
     assert published[0].model == "openai:gpt-5.1"
+    assert sum(isinstance(e, ModelInteractionStarted) for e in published) == 1
+    assert sum(isinstance(e, ModelInteractionEnded) for e in published) == 1
     assert {e.model_interaction_id for e in published if not isinstance(e, ToolRequested)} == {"mi-1"}
 
     # Reply text streamed through verbatim, in order: the TextPart's initial content on its
@@ -213,6 +215,27 @@ async def test_tool_requested_flushed_on_close_without_part_end(fake_publisher: 
     assert len(requested) == 1
     assert requested[0].tool_id == "call_BUF"
     assert requested[0].tool_name == "search"
+
+
+@pytest.mark.asyncio
+async def test_started_emitted_at_dispatch_before_any_event(fake_publisher: _FakePublisher):
+    async with h.PydanticAIStreamObserver(_ctx("t-4"), model="openai:gpt-5.1") as obs:
+        assert fake_publisher.events == [
+            ModelInteractionStarted(model_interaction_id="mi-1", model="openai:gpt-5.1")
+        ]
+        await obs.on_event(_text_start(0, "hi"))
+
+    assert isinstance(fake_publisher.events[-1], ModelInteractionEnded)
+
+
+@pytest.mark.asyncio
+async def test_bracket_closes_even_with_no_content(fake_publisher: _FakePublisher):
+    await _drive([], _ctx("t-3"), model=None)
+
+    assert fake_publisher.events == [
+        ModelInteractionStarted(model_interaction_id="mi-1", model=None),
+        ModelInteractionEnded(model_interaction_id="mi-1", model=None, usage=None),
+    ]
 
 
 # ---------------------------------------------------------------------------

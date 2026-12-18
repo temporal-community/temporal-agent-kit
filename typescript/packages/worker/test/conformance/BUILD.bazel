@@ -37,7 +37,9 @@ ts_project(
     declaration = True,
     tsconfig = "//typescript/packages/worker:tsconfig",
     deps = [
+        ":script",
         ":scripted-agent",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/worker",
         "//typescript/packages/worker/src:index",
     ],

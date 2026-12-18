@@ -76,6 +76,7 @@ ts_project(
         "//typescript/packages/core:node_modules/@google/genai",
         "//typescript/packages/core:node_modules/@temporalio/workflow",
         "//typescript/packages/core/src:agent-workflow",
+        "//typescript/packages/core/src:scopes",
         "//typescript/packages/core/src/agent-protocol:index",
     ],
 )

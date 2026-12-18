@@ -1,41 +1,44 @@
 import asyncio
 
 from temporalio import workflow
-from temporalio.contrib.workflow_streams import WorkflowStream
+
+from tests.dice.workflow import Referee, TwoPlayers
 
 with workflow.unsafe.imports_passed_through():
     from typesafe_sdk import Choice
 
     from temporal_agent_kit import AgentWorkflowRunner, agent
-    from temporal_agent_kit.agent_protocol import AgentConfig, TextMessage, TextReply, ToolApprovalPolicy
     from temporal_agent_kit.ai_sdks.typesafe import KitTypeSafe
 
 
 @agent.tool_defn(inherently_safe=True)
-async def ask_twice(text: str) -> list[str]:
+async def roll_dice(count: int) -> list[str]:
     client = KitTypeSafe(runner=AgentWorkflowRunner.get())
+    rolls = [workflow.random().randint(1, 6) for _ in range(count)]
     question = Choice(
-        instructions="Is the speaker accepting the invitation?",
-        criteria={"yes": "The speaker accepts.", "no": "The speaker declines."},
+        instructions="Which number was rolled?",
+        criteria={str(n): f"The die shows {n}." for n in range(1, 7)},
     )
     results = await asyncio.gather(
-        *(client.system_one(reply, {"accepts": question}) for reply in text.splitlines())
+        *(client.system_one(f"The die shows {roll}.", {"roll": question}) for roll in rolls)
     )
-    return [result.response.choices["accepts"].choice for result in results]
+    return [result.response.choices["roll"].choice for result in results]
 
 
-@agent.defn(name="YesOrNo")
-class YesOrNo:
-    @agent.init
-    def __init__(self, config: AgentConfig) -> None:
-        self._runner = AgentWorkflowRunner(
-            config,
-            stream=WorkflowStream(),
-            approval_policy_default=ToolApprovalPolicy.dangerously_skip_all(),
-        )
+@agent.defn(name="DiceGame1")
+class DiceGame1(TwoPlayers):
+    async def take_turn(self, player: str, prompt: str) -> str:
+        (roll,) = await self._runner.run_tool(player, roll_dice, 1)
+        return roll
 
-    @agent.accepts
-    async def ask(self, message: TextMessage) -> TextReply:
-        """Check two invitation replies."""
-        answers = await self._runner.run_tool("invitation", ask_twice, message.text)
-        return TextReply(text=", ".join(answers))
+
+@agent.defn(name="DiceGame2")
+class DiceGame2(Referee):
+    async def take_turn(self, player: str, prompt: str) -> str:
+        red, blue = await self._runner.run_tool(player, roll_dice, 2)
+        if red == blue:
+            outcome = "It's a tie!"
+        else:
+            outcome = "Red wins!" if int(red) > int(blue) else "Blue wins!"
+
+        return f"Red rolled {red}. Blue rolled {blue}. {outcome}"

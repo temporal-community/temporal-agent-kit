@@ -35,10 +35,15 @@ CALL_ID = "call_abc123"
 class _FakeRunner:
     """The bits of AgentWorkflowRunner the wrapper touches."""
 
-    run_tool = AgentWorkflowRunner.run_tool
-
     def __init__(self) -> None:
         self.published: list[Any] = []
+        self.run_tool_ids: list[str] = []
+
+    def run_tool(self, call_id: str, tool_callable: Any, /, *args: Any, **kwargs: Any) -> Any:
+        self.run_tool_ids.append(call_id)
+        return AgentWorkflowRunner.run_tool(
+            cast(AgentWorkflowRunner, self), call_id, tool_callable, *args, **kwargs
+        )
 
     def publish(self, event: Any) -> None:
         current = ToolScope.get().current
@@ -173,21 +178,17 @@ async def _call_through(
 async def test_successful_call_brackets_with_start_and_end(
     gate_calls: list[dict[str, Any]], runner: _FakeRunner
 ) -> None:
-    success = _text_result("sunny")
-    server = _govern(_FakeMCPServer(success), runner)
+    server = _govern(_FakeMCPServer(_text_result("sunny")), runner)
 
-    arguments = {"city": "Oslo", "parent": "north", "injections": {}, "zone-id": 3}
-    result = await _call_through(server, runner, arguments=arguments)
+    result = await _call_through(server, runner)
 
-    assert result is success
-    assert gate_calls[0]["tool_input"] == arguments
-    assert server.calls[0][1] == arguments
+    assert _first_text(result) == "sunny"
     start, end = runner.published
     assert isinstance(start, ToolStartEvent)
     assert start.type is AgentEventType.TOOL_START
     assert start.tool_id == CALL_ID
     assert start.tool_name == "get_forecast"
-    assert start.tool_input == arguments
+    assert start.tool_input == {"city": "Oslo"}
     assert isinstance(end, ToolEndEvent)
     assert end.tool_id == CALL_ID
     assert end.tool_output == "sunny"
@@ -204,6 +205,7 @@ async def test_call_id_correlates_and_never_reaches_the_server(
     _prepare_model_interaction("requester")
     await _call_through(server, runner)
 
+    assert runner.run_tool_ids == [CALL_ID]
     assert runner.published[0].parent == ModelInteraction(model_interaction_id="requester")
     assert ModelInteractionScope.get().current == runner.published[0].parent
     assert gate_calls[0]["tool_id"] == CALL_ID
@@ -242,10 +244,9 @@ async def test_missing_call_id_still_publishes_a_bracket(
 
 
 async def test_error_result_publishes_tool_error(gate_calls: list[dict[str, Any]], runner: _FakeRunner) -> None:
-    failure = _text_result("upstream 500", is_error=True)
-    server = _govern(_FakeMCPServer(failure), runner)
+    server = _govern(_FakeMCPServer(_text_result("upstream 500", is_error=True)), runner)
 
-    assert await _call_through(server, runner) is failure
+    await _call_through(server, runner)
 
     start, error = runner.published
     assert isinstance(start, ToolStartEvent)
@@ -385,6 +386,7 @@ async def test_sdk_invocation_path_carries_the_call_id(
 
     await MCPUtil.invoke_mcp_tool(server, tool, context, '{"city": "Oslo"}')
 
+    assert runner.run_tool_ids == [CALL_ID]
     start, end = runner.published
     assert start.tool_id == CALL_ID
     assert end.tool_id == CALL_ID

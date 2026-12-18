@@ -2,25 +2,20 @@
 // `invokeModelStreamActivity` (Python's openai_agents/_invoke_model_activity.py, streaming half).
 // It runs the model call as the official one does (same name, input and return value, so the
 // official workflow-side model stub drives it unchanged) but hands each stream event to a per-call
-// observer that publishes harness turn events, instead of publishing raw events to a topic.
+// publisher that publishes harness turn events, instead of publishing raw events to a topic.
 // Adapted from @temporalio/openai-agents 1.24.0 src/worker/activities.ts and heartbeat.ts (MIT).
 
 import type {
   AgentInputItem,
   ModelProvider,
   ModelRequest,
-  StreamEvent,
 } from "@openai/agents-core";
 import { APIError } from "openai";
 import { activityInfo, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure, type Duration } from "@temporalio/common";
 import { z } from "zod";
-import { TurnStreamContextSchema } from "@temporalio/agent-kit/agent-protocol";
-import {
-  observeStream,
-  type ObserverFactory,
-} from "../integration-helpers/stream-observer.ts";
-import type { KitStreamToken } from "./kit.ts";
+import { TurnStreamContextSchema, type TurnStreamContext } from "@temporalio/agent-kit/agent-protocol";
+import { publishOpenAIStream } from "./kit.ts";
 
 /** The activity name the official workflow-side model stub schedules for a streamed call. */
 export const INVOKE_MODEL_STREAM_ACTIVITY = "invokeModelStreamActivity";
@@ -28,7 +23,6 @@ export const INVOKE_MODEL_STREAM_ACTIVITY = "invokeModelStreamActivity";
 /** Python's `ModelActivityParameters.streaming_batch_interval` default. */
 export const DEFAULT_STREAMING_BATCH_INTERVAL: Duration = "100 milliseconds";
 
-/** The routing token `runStreamed` serializes into the run's `streamingTopic`. */
 const HarnessStreamRouteSchema = z.object({ context: TurnStreamContextSchema });
 
 // The wire shapes of `@temporalio/openai-agents`' common/serialized-model.ts, which it does not
@@ -38,7 +32,7 @@ type JsonValue = null | string | number | boolean | JsonValue[] | { [k: string]:
 interface SerializedModelRequest {
   systemInstructions?: string;
   input: JsonValue;
-  modelSettings: ModelRequest["modelSettings"];
+  modelSettings: ModelRequest["modelSettings"] & { temporalAgentKit?: unknown };
   tools: ModelRequest["tools"];
   toolsExplicitlyProvided?: boolean;
   outputType: ModelRequest["outputType"];
@@ -53,10 +47,9 @@ interface SerializedModelRequest {
 export interface InvokeModelStreamActivityInput {
   modelName: string;
   request: SerializedModelRequest;
-  /** The serialized harness route; see `runStreamed`. */
   streamingTopic: string;
   /** Stream publisher flush interval, as a Duration string. */
-  streamingBatchInterval?: string;
+  streamingBatchInterval?: Duration;
 }
 
 /** Each StreamEvent as JSON, which it is by construction. */
@@ -79,24 +72,14 @@ function fromSerializedModelRequest(wire: SerializedModelRequest): ModelRequest 
   };
 }
 
-/** The harness route out of `streamingTopic`, or a non-retryable failure naming the mistake. */
-function routeOf(streamingTopic: string): KitStreamToken["context"] {
-  let json: unknown;
-  try {
-    json = JSON.parse(streamingTopic);
-  } catch {
-    json = undefined;
-  }
-  const route = HarnessStreamRouteSchema.safeParse(json);
+function routeOf(temporalAgentKit: unknown): TurnStreamContext {
+  const route = HarnessStreamRouteSchema.safeParse(temporalAgentKit);
   if (route.success) return route.data.context;
+
   throw ApplicationFailure.create({
     type: "KitStreamRouteMissing",
     nonRetryable: true,
-    message:
-      `The streamed model call's streamingTopic (${JSON.stringify(streamingTopic)}) is not an ` +
-      "Agent Kit stream route. Run the agent with runStreamed() from " +
-      "@temporalio/agent-kit/ai-sdks/openai-agents, and leave the plugin's " +
-      "modelParams.streamingTopic unset.",
+    message: "Missing Agent Kit stream route. Run the agent with runStreamed().",
   });
 }
 
@@ -123,9 +106,9 @@ export function toModelInvocationFailure(error: unknown): ApplicationFailure {
         : shouldRetry === "false"
           ? true
           : !(
-              status !== undefined &&
-              (status === 408 || status === 409 || status === 429 || status >= 500)
-            );
+            status !== undefined &&
+            (status === 408 || status === 409 || status === 429 || status >= 500)
+          );
     let type = "ModelInvocationError";
     if (status === 429) type = "ModelInvocationError.RateLimit";
     else if (status === 401 || status === 403) type = "ModelInvocationError.Authentication";
@@ -157,7 +140,7 @@ export function toModelInvocationFailure(error: unknown): ApplicationFailure {
  */
 function startAdaptiveHeartbeat(): () => void {
   const timeout = activityInfo().heartbeatTimeoutMs;
-  if (!timeout || timeout <= 0) return () => {};
+  if (!timeout || timeout <= 0) return () => { };
   const beat = () => {
     try {
       heartbeat();
@@ -170,34 +153,30 @@ function startAdaptiveHeartbeat(): () => void {
   return () => clearInterval(timer);
 }
 
-/**
- * The harness's `invokeModelStreamActivity`: resolves the model, streams the call through a fresh
- * observer from `observerFactory` (built from the run's harness route and the requested model),
- * and returns every event for the workflow-side stub to replay into the agent loop.
- */
 export function createInvokeModelStreamActivity(
   modelProvider: ModelProvider,
-  observerFactory: ObserverFactory<KitStreamToken, StreamEvent>,
 ): (input: InvokeModelStreamActivityInput) => Promise<SerializedStreamEvent[]> {
   return async function invokeModelStreamActivity(input) {
-    const context = routeOf(input.streamingTopic);
+    const { temporalAgentKit, ...modelSettings } = input.request.modelSettings;
+    const context = routeOf(temporalAgentKit);
     const stopHeartbeat = startAdaptiveHeartbeat();
     try {
-      const request = fromSerializedModelRequest(input.request);
-      const events: SerializedStreamEvent[] = [];
+      const request = fromSerializedModelRequest({ ...input.request, modelSettings });
       try {
         const model = await modelProvider.getModel(input.modelName);
-        const observer = observerFactory(
-          { context, model: input.modelName },
-          { batchInterval: input.streamingBatchInterval ?? DEFAULT_STREAMING_BATCH_INTERVAL },
+        const events = await publishOpenAIStream(
+          context,
+          {
+            model: input.modelName,
+            batchInterval: input.streamingBatchInterval ?? DEFAULT_STREAMING_BATCH_INTERVAL,
+          },
+          model.getStreamedResponse(request),
         );
-        await observeStream(observer, model.getStreamedResponse(request), (event) =>
-          events.push(event as unknown as SerializedStreamEvent),
-        );
+
+        return events as unknown as SerializedStreamEvent[];
       } catch (error) {
         throw toModelInvocationFailure(error);
       }
-      return events;
     } finally {
       stopHeartbeat();
     }

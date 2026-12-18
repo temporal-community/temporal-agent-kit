@@ -5,11 +5,7 @@
 export { translateGeminiError, translateGeminiErrors } from "./errors.ts";
 export { GoogleGenAIPlugin } from "./google-genai-plugin.ts";
 export {
-  InteractionsStreamObserver,
-  StreamEventPublisher,
-  interactionsObserver,
   makeGeminiInteractionsCreateStreamed,
   toTokenUsage,
   type GeminiInteractionsClient,
-  type InteractionsStreamToken,
 } from "./interactions-activity.ts";

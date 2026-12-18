@@ -4,6 +4,49 @@ load("//bazel:js_test.bzl", "agent_kit_js_test")
 
 # One target per test file and support module, depending on the files it imports.
 ts_project(
+    name = "dice-workflow",
+    testonly = True,
+    srcs = ["dice-workflow.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    visibility = ["//typescript/packages/worker/test:__subpackages__"],
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/zod",
+    ],
+)
+
+ts_project(
+    name = "lineage",
+    testonly = True,
+    srcs = ["lineage.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    visibility = ["//typescript/packages/worker/test:__subpackages__"],
+    deps = [
+        ":support",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/client",
+        "//typescript/packages/worker:node_modules/@temporalio/worker",
+        "//typescript/packages/worker/src:plugin",
+    ],
+)
+
+ts_project(
+    name = "stream-sink",
+    testonly = True,
+    srcs = ["stream-sink.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    visibility = ["//typescript/packages/worker/test:__subpackages__"],
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/common",
+        "//typescript/packages/worker:node_modules/@temporalio/workflow-streams",
+    ],
+)
+
+ts_project(
     name = "match",
     testonly = True,
     srcs = ["match.ts"],
@@ -28,6 +71,50 @@ ts_project(
         "//typescript/packages/worker/src:index",
         "//typescript/packages/worker/src:plugin",
         "//typescript/packages/worker/test/fixtures:workflows",
+    ],
+)
+
+ts_project(
+    name = "scopes-activities",
+    testonly = True,
+    srcs = ["scopes-activities.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/activity",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker/src:index",
+    ],
+)
+
+ts_project(
+    name = "scopes-fixtures",
+    testonly = True,
+    srcs = ["scopes-fixtures.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        ":scopes-activities",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker:node_modules/@temporalio/workflow",
+        "//typescript/packages/worker:node_modules/zod",
+    ],
+)
+
+ts_project(
+    name = "scopes.test",
+    testonly = True,
+    srcs = ["scopes.test.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        ":scopes-activities",
+        ":scopes-fixtures",
+        ":support",
+        "//typescript/packages/worker:node_modules/@temporalio/client",
+        "//typescript/packages/worker:node_modules/@temporalio/worker",
+        "//typescript/packages/worker/src:agent-client",
+        "//typescript/packages/worker/src:index",
     ],
 )
 
@@ -57,6 +144,12 @@ agent_kit_js_test(
     name = "plugin_test",
     data = [":plugin.test"],
     entry_point = "plugin.test.js",
+)
+
+agent_kit_js_test(
+    name = "scopes_test",
+    data = [":scopes.test"],
+    entry_point = "scopes.test.js",
 )
 
 js_test(

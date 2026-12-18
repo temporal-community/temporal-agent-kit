@@ -196,12 +196,14 @@ describe("the turn loop", () => {
     tool_id: "outer",
     tool_name: "run_inner_tool",
     tool_input: { text: "ping" },
+    parent: null,
   };
   const innerStart = {
     type: "tool_start",
     tool_id: "inner",
     tool_name: "wait_forever",
     tool_input: { text: "ping" },
+    parent: { tool_id: "outer" },
   };
   const innerCancelled = {
     type: "tool_cancelled",
@@ -244,6 +246,7 @@ describe("the turn loop", () => {
     tool_id: "call",
     tool_name: "until_cancelled_tool",
     tool_input: { text: "ping" },
+    parent: null,
   };
   const activityCancelled = {
     type: "tool_cancelled",

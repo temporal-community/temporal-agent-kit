@@ -23,8 +23,7 @@ The worker is an ordinary Temporal worker, so it can host other workflows and ac
 Register it after your model integration's plugin, such as `OpenAIAgentsPlugin`,
 `GoogleGenAIPlugin` or `StrandsPlugin`. The OpenAI plugin must be imported from this package's
 `/ai-sdks/openai-agents` entry point to enable Agent Kit streaming. `StrandsPlugin` comes from
-`/ai-sdks/strands-agents`; pass it `observerFactory: kitObserverFactory` from
-`/ai-sdks/strands-agents` to stream onto the turn.
+`/ai-sdks/strands-agents` and automatically streams calls routed by `kitStrandsAgent`.
 
 Keep the underlying Temporal SDK packages at the version required by the model integration.
 The `@temporalio/agent-kit*` packages have their own, separate version. The quickstart

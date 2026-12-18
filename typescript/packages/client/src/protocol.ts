@@ -524,7 +524,7 @@ export interface ModelInteractionStarted {
    */
   model: string | null;
   /**
-   * The tool that started this model call, or None for a model call made outside any tool. Set by the runner's `prepare_model_interaction`.
+   * The tool that started this model call, or None for a model call made outside any tool.
    */
   parent: Tool | null;
 }
@@ -1012,7 +1012,7 @@ export interface ToolStartEvent {
     [k: string]: unknown | undefined;
   };
   /**
-   * The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call. Set by `run_tool`.
+   * The model interaction that requested this tool call, or the tool that invoked it. None for a standalone call.
    */
   parent: ModelInteraction | Tool | null;
 }

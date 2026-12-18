@@ -26,7 +26,6 @@ import {
   type AgentConfig,
   type InferInput,
   type InferOutput,
-  type JsonValue,
   type Schema,
   type AutoApprovalCriteria,
   type AutoModeEvaluator,
@@ -34,10 +33,12 @@ import {
 } from "./agent-protocol/index.ts";
 import {
   AgentWorkflowRunner,
-  currentToolCall,
+  runnerStore,
   type HandlerDecl,
   type HandlerImpl,
 } from "./agent-workflow.ts";
+import { toolExecution, type ClassifyResult } from "./tool-execution.ts";
+import { ToolScope, prepareTool, runWithScope } from "./scopes.ts";
 import { errorMessage, errorText } from "./agent-workflow/errors.ts";
 import type { StateDecl, StateRef } from "./state/index.ts";
 import type { AnyKitTool, KitTool, ObjectSchema } from "./agent-workflow/types.ts";
@@ -93,63 +94,7 @@ export interface InlineToolCall {
   tool_id: string;
 }
 
-/** The context an activity tool's body runs with: which call it is, and where to publish. */
-export interface AgentToolContext {
-  stream_context: TurnStreamContext;
-  tool_id: string;
-}
-
-/**
- * `tool_end`'s `tool_output`: the result as JSON. A tool that returns nothing gives `null`, an
- * object's `toJSON` is honored (a `Date` is its ISO string), and an object property that is
- * `undefined` is absent, as the payload converter encodes them.
- *
- * Where `JSON.stringify` would lose data silently, the call fails instead: a `Map`, `Set` or other
- * built-in object with no JSON form, a function, symbol or bigint, a number that is not finite, an
- * `undefined` array item, or a cycle. The protocol carries tool results as JSON, and a value that
- * reaches readers changed would mean something other than what the tool returned.
- */
-export function toolOutputJson(toolName: string, result: unknown): JsonValue {
-  if (result === undefined) return null;
-  const notJson = (path: string, what: string) =>
-    ApplicationFailure.create({
-      type: "ToolOutputNotJson",
-      nonRetryable: true,
-      message: `tool '${toolName}' returned a value with no JSON form at ${path}: ${what}`,
-    });
-  const ancestors = new Set<object>();
-  const encode = (value: unknown, path: string, key: string): JsonValue => {
-    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) throw notJson(path, String(value));
-      return value;
-    }
-    if (typeof value !== "object") throw notJson(path, `a ${typeof value}`);
-    const toJSON = (value as { toJSON?: unknown }).toJSON;
-    if (typeof toJSON === "function") return encode(toJSON.call(value, key), path, key);
-    if (ancestors.has(value)) throw notJson(path, "a cycle");
-    ancestors.add(value);
-    try {
-      if (Array.isArray(value))
-        return value.map((item, i) => {
-          if (item === undefined) throw notJson(`${path}[${i}]`, "undefined");
-          return encode(item, `${path}[${i}]`, String(i));
-        });
-      // Plain objects and class instances tag as `Object`; Map, Set, RegExp, Error, typed
-      // arrays and the like have no own fields for JSON to carry.
-      const tag = Object.prototype.toString.call(value).slice(8, -1);
-      if (tag !== "Object") throw notJson(path, `a ${tag}`);
-      const out: { [k: string]: JsonValue } = {};
-      for (const [k, v] of Object.entries(value)) {
-        if (v !== undefined) out[k] = encode(v, `${path}.${k}`, k);
-      }
-      return out;
-    } finally {
-      ancestors.delete(value);
-    }
-  };
-  return encode(result, "$", "");
-}
+export { toolOutputJson } from "./tool-execution.ts";
 
 function injectedValues(
   name: string,
@@ -162,13 +107,15 @@ function injectedValues(
       throw ApplicationFailure.create({
         type: "MissingInjection",
         nonRetryable: true,
-        message: `tool '${name}' requires injected argument '${n}', but runTool was called without it`,
+        message: `tool '${name}' requires injected argument '${n}', but invoke was called without it`,
       });
     }
     values[n] = available[n];
   }
   return values;
 }
+
+const defaultClassifyResult: ClassifyResult<unknown> = (result, _error, end) => end(result);
 
 function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
   kind: KitTool["kind"],
@@ -179,7 +126,7 @@ function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
     toolId: string,
     runner: AgentWorkflowRunner,
   ) => Promise<unknown>,
-  publishLifecycle: boolean,
+  classifyResult: ClassifyResult<unknown> = defaultClassifyResult,
 ): KitTool<InferInput<I>, Output<O>> {
   const injectedNames = Object.keys(options.injected ?? {});
   const description = options.description;
@@ -193,63 +140,53 @@ function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
     autoApprovalCriteria: options.autoApprovalCriteria ?? null,
     injected: injectedNames,
     parameters: toJsonSchema(options.inputSchema),
-    async invoke(raw) {
-      const { runner, toolId, injections } = currentToolCall(`tool '${options.name}'`);
-      const ctx = runner.currentStreamContext;
-      if (ctx === null)
-        throw new Error(`tool '${options.name}' must be invoked within an active turn`);
-      const values = injectedValues(options.name, injectedNames, injections);
-      const parsed = validate(options.inputSchema, raw);
-      if (!parsed.ok) {
-        throw ApplicationFailure.create({
-          type: "InvalidToolInput",
-          nonRetryable: true,
-          message: `Payload for tool '${options.name}' does not match its schema: ${parsed.message}`,
-        });
-      }
-      const input = parsed.value as InferOutput<I>;
-      const toolInput = input as Record<string, unknown>;
-      await runner.applyApprovalPolicy(toolId, options.name, toolInput, {
-        inherentlySafe: options.inherentlySafe ?? false,
-        description,
-        autoApprovalCriteria: options.autoApprovalCriteria ?? null,
-      });
-      if (!publishLifecycle) return (await body(input, values, toolId, runner)) as Output<O>;
-      runner.pub(ctx.turn_id, ctx.turn_number, {
-        type: "tool_start",
-        tool_id: toolId,
-        tool_name: options.name,
-        tool_input: toolInput,
-      });
-      let result: unknown;
-      let toolOutput: JsonValue;
-      try {
-        result = await body(input, values, toolId, runner);
-        toolOutput = toolOutputJson(options.name, result);
-      } catch (e) {
-        if (isCancellation(e))
-          runner.pub(ctx.turn_id, ctx.turn_number, {
-            type: "tool_cancelled",
-            tool_id: toolId,
-            tool_name: options.name,
-          });
-        else
-          runner.pub(ctx.turn_id, ctx.turn_number, {
-            type: "tool_error",
-            tool_id: toolId,
-            tool_name: options.name,
-            message: errorMessage(e),
-          });
+    invoke(toolId, raw, { injections = {} } = {}) {
+      return runWithScope(ToolScope, async () => {
+        const runner = AgentWorkflowRunner.get();
+        if (runner.currentStreamContext === null)
+          throw new Error(`tool '${options.name}' must be invoked within an active turn`);
 
-        throw e;
-      }
-      runner.pub(ctx.turn_id, ctx.turn_number, {
-        type: "tool_end",
-        tool_id: toolId,
-        tool_name: options.name,
-        tool_output: toolOutput,
+        const values = injectedValues(options.name, injectedNames, injections);
+        const parsed = validate(options.inputSchema, raw);
+        if (!parsed.ok) {
+          throw ApplicationFailure.create({
+            type: "InvalidToolInput",
+            nonRetryable: true,
+            message: `Payload for tool '${options.name}' does not match its schema: ${parsed.message}`,
+          });
+        }
+
+        const input = parsed.value as InferOutput<I>;
+        const toolInput = input as Record<string, unknown>;
+        await runner.applyApprovalPolicy(toolId, options.name, toolInput, {
+          inherentlySafe: options.inherentlySafe ?? false,
+          description: description || null,
+          autoApprovalCriteria: options.autoApprovalCriteria ?? null,
+        });
+
+        prepareTool(toolId);
+
+        if (kind === "activity") return (await body(input, values, toolId, runner)) as Output<O>;
+
+        const execution = toolExecution(ToolScope.get(), options.name, toolInput);
+        runner.publish(execution.start());
+        try {
+          const result = await body(input, values, toolId, runner);
+          runner.publish(classifyResult(result, execution.error, execution.end));
+          return result as Output<O>;
+        } catch (e) {
+          // Close the bracket, then let the error travel on, as the tool wrappers do.
+          if (isCancellation(e))
+            runner.publish({
+              type: "tool_cancelled",
+              tool_id: toolId,
+              tool_name: options.name,
+            });
+          else runner.publish(execution.error(errorMessage(e)));
+
+          throw e;
+        }
       });
-      return result as Output<O>;
     },
   };
 }
@@ -260,15 +197,21 @@ function baseTool<I extends ObjectSchema, O extends Schema | undefined, J>(
  * via the `provide_callback_result` update, validated against the required `outputSchema`.
  * `execute` gets the call's `tool_id` third, to key the side effects of activities it starts on.
  */
-export function tool<I extends ObjectSchema, O extends Schema | undefined = undefined, J = {}>(
+export function tool<
+  I extends ObjectSchema,
+  O extends Schema | undefined = undefined,
+  J = {},
+  Result extends Output<O> = Output<O>,
+>(
   options: ToolOptions<I, O, J> & {
     execute: (
       input: InferOutput<I>,
       injected: InjectedValues<J>,
       call: InlineToolCall,
-    ) => Promise<Output<O>>;
+    ) => Promise<Result>;
+    classifyResult?: ClassifyResult<NoInfer<Result>>;
   },
-): KitTool<InferInput<I>, Output<O>>;
+): KitTool<InferInput<I>, Result>;
 export function tool<I extends ObjectSchema, O extends Schema, J = {}>(
   options: ToolOptions<I, O, J> & {
     outputSchema: O;
@@ -283,6 +226,7 @@ export function tool(
       injected: never,
       call: InlineToolCall,
     ) => Promise<unknown>;
+    classifyResult?: ClassifyResult<unknown>;
     timeout?: string | number;
   },
 ): KitTool<Record<string, unknown>, unknown> {
@@ -292,7 +236,7 @@ export function tool(
       "inline",
       options,
       (input, values, toolId) => execute(input, values as never, { tool_id: toolId }),
-      true,
+      options.classifyResult,
     );
   const output = options.outputSchema;
   if (output === undefined)
@@ -312,7 +256,6 @@ export function tool(
         outputSchema,
         timeout: options.timeout,
       }),
-    true,
   );
 }
 
@@ -325,7 +268,7 @@ export function tool(
  *
  * Runs with a 30 s start-to-close timeout and the default retry policy unless `activityOptions`
  * replaces them (its `summary` defaults to "tool_call"). The body runs at least once and may run
- * again after a crash or timeout, so make side effects idempotent (key them on `ctx.tool_id`).
+ * again after a crash or timeout, so key side effects on `ctx.scope.current.tool_id`.
  */
 export function activityTool<
   I extends ObjectSchema,
@@ -344,13 +287,12 @@ export function activityTool<
     "activity",
     options,
     async (input, values, toolId, runner) => {
-      const ctx: AgentToolContext = {
-        stream_context: runner.currentStreamContext!,
-        tool_id: toolId,
-      };
+      const ctx = runner.currentStreamContext;
+      if (!ctx) throw new Error(`activity tool '${options.name}' needs a running turn`);
+
       const activities =
         proxyActivities<Record<string, (...args: unknown[]) => Promise<unknown>>>(activityOptions);
-      const { turn_id, turn_number, message_id } = ctx.stream_context;
+      const { turn_id, turn_number, message_id } = ctx;
       try {
         return await activities[options.name]!(input, values, ctx);
       } catch (e) {
@@ -372,7 +314,6 @@ export function activityTool<
         throw e;
       }
     },
-    false,
   );
 }
 
@@ -384,8 +325,8 @@ type States = Record<string, StateDecl<z.ZodType<Record<string, unknown>>>>;
 type StateRefs<S extends States> = { [K in keyof S]: StateRef<z.output<S[K]["schema"]>> };
 type InitData<D> = D extends { schema: infer Z extends z.ZodType; required: infer R }
   ? R extends true
-    ? z.output<Z>
-    : z.output<Z> | null
+  ? z.output<Z>
+  : z.output<Z> | null
   : undefined;
 
 /** An agent's init data: what its workflow takes after its config, and whether it must be sent. */
@@ -512,20 +453,22 @@ export function defineAgent<
           `${definition.name}.create() returned no implementation for handler '${name}'`,
         );
     }
-    await impl.setup?.();
-    try {
-      await runner.run(impl as Record<string, HandlerImpl<HandlerDecl>>);
-    } catch (e) {
-      if (isCancellation(e)) {
-        await CancellationScope.nonCancellable(async () => {
-          await impl.teardown?.();
-          await runner.finish();
-        });
+    await runnerStore.run(runner, async () => {
+      await impl.setup?.();
+      try {
+        await runner.run(impl as Record<string, HandlerImpl<HandlerDecl>>);
+      } catch (e) {
+        if (isCancellation(e)) {
+          await CancellationScope.nonCancellable(async () => {
+            await impl.teardown?.();
+            await runner.finish();
+          });
+        }
+        throw e;
       }
-      throw e;
-    }
-    await impl.teardown?.();
-    await runner.finish();
+      await impl.teardown?.();
+      await runner.finish();
+    });
   };
   Object.defineProperty(workflow, "name", { value: definition.name });
   return Object.assign(workflow, { definition });

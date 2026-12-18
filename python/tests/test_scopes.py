@@ -129,8 +129,7 @@ async def test_tool_id_survives_activity_retry():
 
     tool_ids = [event.tool_id for event in events if isinstance(event, ToolStartEvent)]
 
-    assert len(tool_ids) == 2
-    assert tool_ids[0] == tool_ids[1]
+    assert tool_ids == ["tool-1", "tool-1"]
 
 
 async def test_react_loop_parents_each_tool_to_its_model_interaction():

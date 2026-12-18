@@ -13,6 +13,7 @@ js_library(
         ":AutoFitView",
         ":FitGraphButton",
         ":StateFlowEmpty",
+        ":WrapEdge",
         "//typescript/apps/ui:node_modules/@lucide/svelte",
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
         "//typescript/apps/ui:node_modules/svelte",
@@ -69,6 +70,13 @@ js_library(
         "//typescript/apps/ui:node_modules/@xyflow/svelte",
         "//typescript/apps/ui/src/lib/components/primitives:StatusChip",
     ],
+)
+
+js_library(
+    name = "WrapEdge",
+    srcs = ["WrapEdge.svelte"],
+    visibility = ["//typescript/apps/ui:__subpackages__"],
+    deps = ["//typescript/apps/ui:node_modules/@xyflow/svelte"],
 )
 
 js_library(

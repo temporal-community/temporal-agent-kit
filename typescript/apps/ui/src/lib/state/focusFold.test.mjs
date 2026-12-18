@@ -1,7 +1,7 @@
-// ABOUTME: Asserts the graph's focus view folds what has finished and keeps what has not.
-// Settled tools leave for one "finished tool calls" card that counts them, so the filter reads as
-// collapsed rather than as missing work, while a tool still running, still queued, or sitting at a
-// human approval gate keeps its card. The fold splices runtimeNodeOrder in place and every edge is
+// ABOUTME: Asserts the graph's focus view drops what has finished and keeps what has not.
+// Tools that settled without failing leave the canvas, counted in the runtime's header, while a
+// failure, or a tool still running, still queued, or sitting at a human approval gate, keeps its
+// card. The fold splices runtimeNodeOrder in place and every edge is
 // derived from what survives, so the failure this guards hardest against is an edge pointing at a
 // card that is no longer drawn.
 
@@ -73,40 +73,34 @@ describe("focus view removes the tools that have finished", () => {
     assert.deepEqual(
       cards.map((node) => node.id),
       ["tool:c"],
-      "the settled pair leaves the canvas for the folded card"
+      "the settled pair leaves the canvas"
+    );
+    assert.ok(
+      graphOf(mixedTurn, { focus: true }).nodes.every((node) => !node.id.startsWith("tool-finished") && !node.id.startsWith("group:")),
+      "with no card standing in for it: the runtime's header counts it"
     );
   });
 
-  /* Dropped with nothing standing in, the filter on and off read alike: work was simply
-     missing. The fold says how much it holds, like a collapsed Subagent activity. */
-  it("folds the settled tools into one card that counts them", () => {
-    const fold = graphOf(mixedTurn, { focus: true }).nodes.find((node) => node.id === "tool-finished");
-    assert.ok(fold, "the settled pair has a card standing in for it");
-    assert.equal(fold.data.title, "hub_write", "one shared name titles the card");
-    assert.equal(fold.data.statusCounts.reduce((sum, entry) => sum + entry.count, 0), 2);
-    assert.deepEqual(fold.data.runs.flatMap((run) => run.ids), ["a", "b"]);
-    assert.equal(fold.data.state, "done");
-    assert.equal(
-      graphOf(mixedTurn).nodes.find((node) => node.id === "tool-finished"),
-      undefined,
-      "with the filter off every tool keeps its own card"
-    );
-  });
-
-  /* One failure in many painted the whole card red and FAILED, the loudest card on the canvas
-     for 232 successes. It is a red count and a red strip segment instead; the card fails only when
-     nothing in it succeeded. A settled fold also drops its legend to its strip and drill-in. */
-  it("keeps a mostly-done fold neutral and compact, failing it only when every call failed", () => {
+  /* A failure is what a reader looks for. Folded into a summary of successes it was a red count
+     on the quietest card; it keeps its own card, as it does with the filter off. */
+  it("keeps a failed call's card while the done ones leave", () => {
     const failedTool = (id) => [
       frame("tool_requested", { tool_id: id, tool_name: "hub_write", tool_input: { id } }),
       frame("tool_error", { tool_id: id, tool_name: "hub_write", message: "boom" })
     ];
-    const foldOf = (frames) => graphOf(frames, { focus: true }).nodes.find((node) => node.id === "tool-finished");
-    const mostlyDone = foldOf([started, modelStarted, ...settledTool("a"), ...settledTool("b"), ...failedTool("c")]);
-    assert.equal(mostlyDone.data.state, "done");
-    assert.deepEqual(mostlyDone.data.statusCounts.map((entry) => entry.status), ["failed", "done"]);
-    assert.equal(mostlyDone.data.compact, true, "a settled fold shows its status and strip only");
-    assert.equal(foldOf([started, modelStarted, ...failedTool("a"), ...failedTool("b")]).data.state, "failed");
+    const graph = graphOf([started, modelStarted, ...failedTool("a"), ...settledTool("b"), ...failedTool("c")], { focus: true });
+    assert.deepEqual(
+      toolCards(graph).map((node) => [node.id, node.data.state]),
+      [["tool:a", "failed"], ["tool:c", "failed"]]
+    );
+    /* The done call between them left the canvas, so a link by order would say one led to the other. */
+    assert.ok(
+      !graph.edges.some((edge) => edge.source.startsWith("tool:") && edge.target.startsWith("tool:")),
+      "the failures are not linked to each other"
+    );
+    for (const id of ["tool:a", "tool:c"]) {
+      assert.ok(graph.edges.some((edge) => edge.source === "model" && edge.target === id), `the model that asked still leads to ${id}`);
+    }
   });
 
   /* The runtime header counts what ran, not what the filter shows. */

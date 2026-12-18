@@ -1,3 +1,12 @@
+<script lang="ts" module>
+  import type { EdgeTypes } from "@xyflow/svelte";
+  import WrapEdge from "./WrapEdge.svelte";
+
+  /* xyflow's built-in "smoothstep" draws with its defaults whatever the edge asks for, so a wrap's
+     square corners and the bend placed in the gap above its target never drew. */
+  export const edgeTypes: EdgeTypes = { smoothstep: WrapEdge };
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import { Funnel, ListFilter, Map as MapIcon, Minus, X } from "@lucide/svelte";
@@ -387,6 +396,7 @@
     bind:nodes
     bind:edges
     {nodeTypes}
+    {edgeTypes}
     {defaultEdgeOptions}
     {fitViewOptions}
     {minZoom}

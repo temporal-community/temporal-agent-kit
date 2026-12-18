@@ -1,5 +1,5 @@
 // ABOUTME: The State Flow's minimap starts hidden, is shown and hidden from its own corner, and the
-// choice survives a reload.
+// choice survives a reload. A wrapping link draws the bend its edge asks for.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { render } from "svelte/server";
 import { describe, it, vi } from "vitest";
 
 import { stripComments } from "../../../../tests/support/controllerHarness.mjs";
-import AgentStateFlow from "./AgentStateFlow.svelte";
+import AgentStateFlow, { edgeTypes } from "./AgentStateFlow.svelte";
 
 let storedPrefs = {};
 vi.mock("../../state/agentRunStorage.ts", () => ({
@@ -63,5 +63,18 @@ describe("the State Flow minimap toggle", () => {
     const controls = flow({ flowMinimap: true }).match(/svelte-flow__controls[\s\S]*?<\/div>/)?.[0] ?? "";
     assert.ok(controls, "the controls render");
     assert.doesNotMatch(controls, /minimap/i);
+  });
+});
+
+/* xyflow's built-in "smoothstep" drew with its defaults, and its edge wrapper never passes an edge's
+   `pathOptions`: a link that skipped a row bent midway, through that row. The props here are the
+   ones the wrapper passes, `data` among them. */
+describe("a wrapping link", () => {
+  it("draws the bend and square corners flowProjection asks for", () => {
+    const props = { id: "e", source: "a", target: "b", sourceX: 300, sourceY: 0, targetX: 0, targetY: 200, sourcePosition: "bottom", targetPosition: "top" };
+    const data = { pathOptions: { borderRadius: 0, stepPosition: 0.9 } };
+    const path = render(edgeTypes.smoothstep, { props: { ...props, data } }).body;
+    /* Between the 20px stubs at each end: 20 + 0.9 × 160. */
+    assert.match(path, / d="M300 0L300 20L 300,164Q 300,164 300,164L 0,164Q 0,164 0,164L0 180L0 200"/);
   });
 });

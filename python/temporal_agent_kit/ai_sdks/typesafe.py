@@ -82,7 +82,7 @@ class KitTypeSafe:
         """
         requested = model or self._model
         scope = ModelInteractionScope.get()
-        assert scope.current is not None
+        assert scope is not None and scope.current is not None
 
         # TODO: Move model interaction start and end publishing into the TypeSafe activity.
         self._runner.publish(

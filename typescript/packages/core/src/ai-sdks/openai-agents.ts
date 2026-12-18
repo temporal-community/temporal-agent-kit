@@ -31,8 +31,8 @@ import { ApplicationFailure, AsyncLocalStorage, isCancellation, uuid4 } from "@t
 import { z } from "zod";
 import { TURN_EVENTS_TOPIC, validate, type TurnStreamContext } from "../agent-protocol/index.ts";
 import { ToolApprovalDenied, errorMessage } from "../agent-workflow/errors.ts";
-import type { AgentWorkflowRunner } from "../agent-workflow.ts";
-import { ModelInteractionScope, modelInteraction, reactLoop } from "../scopes.ts";
+import { AgentWorkflowRunner } from "../agent-workflow.ts";
+import { prepareModelInteraction, reactLoop } from "../scopes.ts";
 import { tool } from "../agent.ts";
 import type { AnyKitTool } from "../agent-workflow/types.ts";
 
@@ -267,7 +267,7 @@ export const runStreamed = reactLoop(async function runStreamed<TAgent extends A
   runner: AgentWorkflowRunner,
   agent: TAgent,
   input: string | AgentInputItem[] | RunState<AgentWorkflowRunner, TAgent>,
-  { defaultModelParams, runConfig, ...options }: RunStreamedOptions = {},
+  { defaultModelParams, runConfig, callModelInputFilter, ...options }: RunStreamedOptions = {},
 ): Promise<StreamedRunResult<AgentWorkflowRunner, TAgent>> {
   const context = runner.currentStreamContext;
   if (context === null)
@@ -285,30 +285,24 @@ export const runStreamed = reactLoop(async function runStreamed<TAgent extends A
 
   const starting = await withMcpCallIds(agent, runner);
   const modelSettings = { ...runConfig?.modelSettings, temporalAgentKit: route };
-  const summary = defaultModelParams?.summary;
-
   const temporalRunner = new TemporalOpenAIRunner({
-    defaultModelParams: {
-      ...defaultModelParams,
-      streamingTopic: TURN_EVENTS_TOPIC,
-      // TODO: Add a hook to @temporalio/openai-agents before each model Activity is scheduled
-      // and move interaction scope preparation and routing out of summary.provide.
-      summary: {
-        provide: modelInteraction((agent, instructions, input) => {
-          route.context = { ...context, scope: ModelInteractionScope.get() };
-
-          if (typeof summary === "string") return summary;
-
-          return summary?.provide(agent, instructions, input) ?? "invokeModelStreamActivity";
-        }),
-      },
-    },
+    defaultModelParams: { ...defaultModelParams, streamingTopic: TURN_EVENTS_TOPIC },
   });
 
   return temporalRunner.run(starting, input, {
     ...options,
     context: runner,
     stream: true,
+    async callModelInputFilter(args) {
+      const data = callModelInputFilter ? await callModelInputFilter(args) : args.modelData;
+
+      if (!(args.context instanceof AgentWorkflowRunner))
+        throw new Error("Model request requires an AgentWorkflowRunner");
+
+      prepareModelInteraction();
+      route.context = args.context.currentStreamContext!;
+      return data;
+    },
     runConfig: { ...runConfig, modelSettings },
   });
 });

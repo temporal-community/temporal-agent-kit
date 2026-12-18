@@ -122,9 +122,7 @@ from temporal_agent_kit.agent_protocol import (
     TurnEnded,
     TurnStarted,
     AgentMessageReply,
-    ModelInteraction as ModelInteractionRef,
     title_from_message,
-    Tool as ToolRef,
 )
 
 # TurnStreamContext (the activity-side stream-publishing carrier this runner builds + consumes)
@@ -502,6 +500,10 @@ async def _apply_approval_policy(
         return  # the serializable policy approves — dispatch, ungated and unpublished.
 
     ctx = runner.current_stream_context
+    if ctx is None:
+        raise RuntimeError(
+            f"gated tool {tool_name!r} has no active turn to publish its approval against"
+        )
 
     # ``ctx`` is the runner's stream context, which already resolved the ambient message_id
     # of the participant this tool call belongs to — so the entry records who to attribute the
@@ -3468,8 +3470,9 @@ class AgentWorkflowRunner:
         :meth:`ClaimedSteering.render` to its result. Call it yourself in a model loop you
         write: when building a tool result (pass its ``tool_id``), or before sending other input.
 
-        Call it in a model loop, not directly inside a tool. Returns every
-        queued message, oldest first, and empties the queue — or ``None`` if nothing is queued.
+        Only the outer model loop drains the queue, oldest first. A model loop inside a
+        tool leaves steering for the outer loop and returns ``None``, as does an empty queue.
+        Calling directly inside a tool raises ``RuntimeError``.
 
         ``tool_id`` names the tool call whose result will carry the steering, published on
         ``steering_claimed``; leave it ``None`` when the steering goes in some other way.
@@ -3477,8 +3480,8 @@ class AgentWorkflowRunner:
         Synchronous on purpose: with no ``await`` between reading and clearing the queue, two
         concurrent claimants on the workflow's event loop can never take the same message.
         """
-        ModelInteractionScope.get()
-        if not self._steering:
+        scope = ModelInteractionScope.get()
+        if not self._steering or (scope is not None and scope.parent is not None):
             return None
 
         claimed = ClaimedSteering(messages=tuple(self._steering))
@@ -3495,7 +3498,6 @@ class AgentWorkflowRunner:
         /,
         *args: Any,
         injections: Mapping[str, Any] | None = None,
-        parent: ToolRef | ModelInteractionRef | None = None,
         **kwargs: Any,
     ) -> asyncio.Task[_R]:
         """Invoke one tool call, forwarding the per-call tool id for its lifecycle events.
@@ -3527,7 +3529,7 @@ class AgentWorkflowRunner:
         itself neither dispatches activities nor publishes — that lives in the tool
         object so ``tool_start`` means "now executing."
         """
-        return tool_callable(call_id, *args, injections=injections or {}, parent=parent, **kwargs)
+        return tool_callable(call_id, *args, injections=injections or {}, **kwargs)
 
     # -- Internal -----------------------------------------------------------
 
@@ -3630,12 +3632,25 @@ class _ToolSig:
     """
 
     user_sig: inspect.Signature
+    wrapper_sig: inspect.Signature
     model_sig: inspect.Signature
     model_annotations: dict[str, Any]
     user_params: list[inspect.Parameter]
     inject_names: tuple[str, ...]
     has_self: bool
     return_type: Any  # the tool's declared return type, or None if unannotated
+
+    def model_args(self, args: tuple[Any, ...]) -> tuple[Any, ...]:
+        return args[1:] if self.has_self else args
+
+    def wrap_dispatch(self, dispatch: Callable[..., _R]) -> Callable[..., _R]:
+        if not self.has_self:
+            return dispatch
+
+        def method(receiver: Any, tool_id: str, /, *args: Any, **kwargs: Any) -> _R:
+            return dispatch(tool_id, receiver, *args, **kwargs)
+
+        return method
 
 
 def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
@@ -3644,6 +3659,8 @@ def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
     inject_names = _injected_param_names(user_fn)
     has_self = bool(user_params) and user_params[0].name == "self"
     hidden = set(inject_names) | ({"self"} if has_self else set())
+
+    wrapper_sig = user_sig.replace(parameters=[p for p in user_params if p.name not in inject_names])
     model_sig = user_sig.replace(parameters=[p for p in user_params if p.name not in hidden])
     model_annotations = {
         k: v for k, v in getattr(user_fn, "__annotations__", {}).items() if k not in hidden
@@ -3659,6 +3676,7 @@ def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
         return_type = None if ret is inspect.Signature.empty else ret
     return _ToolSig(
         user_sig=user_sig,
+        wrapper_sig=wrapper_sig,
         model_sig=model_sig,
         model_annotations=model_annotations,
         user_params=user_params,
@@ -3681,7 +3699,7 @@ def _apply_model_facing_views(
     wrapper.__qualname__ = tool_name
     wrapper.__doc__ = user_fn.__doc__
     wrapper.__module__ = user_fn.__module__
-    wrapper.__signature__ = sig.model_sig
+    wrapper.__signature__ = sig.wrapper_sig
     wrapper.__annotations__ = sig.model_annotations
 
 
@@ -3798,11 +3816,10 @@ def activity_tool_defn(
             /,
             *args: Any,
             injections: Mapping[str, Any] = {},
-            parent: ToolRef | ModelInteractionRef | None = None,
             **kwargs: Any,
         ) -> asyncio.Task[_R]:
             async def _run() -> _R:
-                bound = sig.model_sig.bind(*args, **kwargs)
+                bound = sig.model_sig.bind(*sig.model_args(args), **kwargs)
                 bound.apply_defaults()
                 model_input = dict(bound.arguments)
 
@@ -3835,7 +3852,11 @@ def activity_tool_defn(
 
                 runner = AgentWorkflowRunner.get()
                 _prepare_tool(tool_id)
-                activity_args.append(runner.current_stream_context)
+                context = runner.current_stream_context
+                if context is None:
+                    raise RuntimeError(f"activity tool {tool_name!r} has no active turn")
+
+                activity_args.append(context)
 
                 # Dispatch by activity NAME, so pass result_type explicitly — otherwise a
                 # model/dataclass return comes back as a raw dict (Temporal can't infer the
@@ -3861,12 +3882,13 @@ def activity_tool_defn(
 
                     raise
 
-            return _run_with_scope(_run(), options=ToolScopeOptions(parent=parent))
+            return _run_with_scope(_run(), options=ToolScopeOptions())
 
-        _apply_model_facing_views(dispatch, user_fn, sig, tool_name)
-        dispatch.activity = the_activity  # type: ignore[attr-defined]
-        dispatch.__agent_activity_tool__ = True  # type: ignore[attr-defined]
-        return cast("Callable[_P, asyncio.Task[_R]]", dispatch)
+        wrapper = sig.wrap_dispatch(dispatch)
+        _apply_model_facing_views(wrapper, user_fn, sig, tool_name)
+        wrapper.activity = the_activity  # type: ignore[attr-defined]
+        wrapper.__agent_activity_tool__ = True  # type: ignore[attr-defined]
+        return cast("Callable[_P, asyncio.Task[_R]]", wrapper)
 
     return decorator
 
@@ -3892,6 +3914,10 @@ def tool_activity(tool: Callable[..., Any]) -> Callable[..., Any]:
             f"register; tool_activity() requires a tool defined with "
             f"@agent.activity_tool_defn (got {type(tool).__name__})."
         )
+
+    if inspect.ismethod(tool):
+        return activity_fn.__get__(tool.__self__)
+
     return cast("Callable[..., Any]", activity_fn)
 
 
@@ -3942,17 +3968,22 @@ def tool_defn(
         # what the tool actually DOES, not just what it is named.
         tool_description = inspect.getdoc(user_fn)
 
-        def wrapper(
+        def dispatch(
             tool_id: str,
             /,
             *args: Any,
             injections: Mapping[str, Any] = {},
-            parent: ToolRef | ModelInteractionRef | None = None,
             **kwargs: Any,
         ) -> asyncio.Task[_R]:
-            if kwargs_only and len(args) == 1 and isinstance(args[0], Mapping) and not kwargs:
-                kwargs = dict(args[0])
-                args = ()
+            model_args = sig.model_args(args)
+            if (
+                kwargs_only
+                and len(model_args) == 1
+                and isinstance(model_args[0], Mapping)
+                and not kwargs
+            ):
+                kwargs = dict(model_args[0])
+                args = args[:-1]
 
             async def run() -> _R:
                 runner = AgentWorkflowRunner.get()
@@ -3964,7 +3995,9 @@ def tool_defn(
                         f"but run_tool was called without it in injections="
                     ) from None
 
-                model_input = kwargs if kwargs_only else _tool_input(sig.model_sig, args, kwargs)
+                model_input = (
+                    kwargs if kwargs_only else _tool_input(sig.model_sig, model_args, kwargs)
+                )
                 await _apply_approval_policy(
                     tool_id,
                     tool_name,
@@ -3990,8 +4023,9 @@ def tool_defn(
 
                     raise
 
-            return _run_with_scope(run(), options=ToolScopeOptions(parent=parent))
+            return _run_with_scope(run(), options=ToolScopeOptions())
 
+        wrapper = sig.wrap_dispatch(dispatch)
         _apply_model_facing_views(wrapper, user_fn, sig, tool_name)
         wrapper.__agent_tool__ = True  # type: ignore[attr-defined]
         return cast("Callable[_P, asyncio.Task[_R]]", wrapper)

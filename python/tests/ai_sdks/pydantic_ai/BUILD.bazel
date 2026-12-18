@@ -60,6 +60,7 @@ py_library(
         "//python/temporal_agent_kit:agent",
         "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
         "//python/tests/dice:workflow",
+        "@pypi//openai",  # keep
         "@pypi//pydantic_ai_slim",
     ],
 )

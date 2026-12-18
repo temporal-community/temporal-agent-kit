@@ -333,24 +333,16 @@ async def test_tool_raises_loudly_when_no_runner_on_deps():
         await tool.function(ctx, city="Paris")
 
 
-def test_harness_deps_snapshots_stream_context_from_runner():
-    # Ergonomics: pass just the runner; KitDeps captures the in-flight turn's stream context
-    # from it (resolved workflow-side, since the model-activity handler that consumes it can't reach
-    # the runner). The runner stays a live attribute but is excluded from serialization.
+def test_kit_deps_defers_stream_context_until_model_request():
     ctx = TurnStreamContext(
         turn_id="t-9", turn_number=3, agent_id="agent-abc", scope=ModelInteractionScope()
     )
     runner = _FakeRunner(stream_context=ctx)
 
     deps = h.KitDeps(runner=runner)
-    assert deps.kit_stream_context == ctx
-    assert deps.runner is runner
-    # Serialized form drops the runner and keeps the snapshotted context.
-    assert "runner" not in deps.model_dump()
-    assert deps.model_dump()["kit_stream_context"]["turn_id"] == "t-9"
+    assert deps.kit_stream_context is None
 
-    # An explicit context overrides the snapshot rather than being clobbered.
-    other = TurnStreamContext(
-        turn_id="t-override", turn_number=1, agent_id="agent-abc", scope=ModelInteractionScope()
-    )
-    assert h.KitDeps(runner=runner, kit_stream_context=other).kit_stream_context == other
+    deps.kit_stream_context = ctx
+    activity_deps = h.KitDeps.model_validate_json(deps.model_dump_json())
+    assert activity_deps.runner is None
+    assert activity_deps.kit_stream_context == ctx

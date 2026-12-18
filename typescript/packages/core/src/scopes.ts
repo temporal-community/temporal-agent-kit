@@ -11,7 +11,7 @@ import {
 export class ToolScope {
   scope: ToolScopeData;
 
-  constructor(parent: ToolRef | ModelInteractionRef | null) {
+  constructor(parent = currentScope()?.current ?? null) {
     this.scope = { parent, current: null };
   }
 
@@ -23,7 +23,10 @@ export class ToolScope {
 export class ModelInteractionScope {
   scope: ModelInteractionScopeData;
 
-  constructor(parent: ToolRef | null) {
+  constructor(parent = currentScope()?.current ?? null) {
+    if (parent !== null && !isToolRef(parent))
+      throw new Error("a model loop's scope cannot open inside a model interaction");
+
     this.scope = { parent, current: null };
   }
 
@@ -43,16 +46,11 @@ export function inToolScope(): boolean {
 }
 
 export function runWithScope<T>(
-  scopeType: typeof ToolScope | typeof ModelInteractionScope,
+  ScopeType: typeof ToolScope | typeof ModelInteractionScope,
   work: () => T,
-  parent = currentScope()?.current ?? null,
+  parent?: ToolRef | ModelInteractionRef | null,
 ): T {
-  if (scopeType === ToolScope) return scopeStore.run(new ToolScope(parent), work);
-
-  if (parent !== null && !isToolRef(parent))
-    throw new Error("a model loop's scope cannot open inside a model interaction");
-
-  return scopeStore.run(new ModelInteractionScope(parent), work);
+  return scopeStore.run(new ScopeType(parent), work);
 }
 
 function activeToolScope(): ToolScope {
@@ -66,7 +64,7 @@ function activeToolScope(): ToolScope {
 function activeModelInteractionScope(): ModelInteractionScope {
   const state = scopeStore.getStore();
   if (!(state instanceof ModelInteractionScope))
-    throw new Error("no current model interaction scope — use reactLoop() inside a tool");
+    throw new Error("no current model interaction scope — use reactLoop()");
 
   return state;
 }

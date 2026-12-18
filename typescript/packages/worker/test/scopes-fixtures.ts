@@ -43,6 +43,14 @@ export const ScopeAgent = defineAgent({
       retryModel(runner.currentStreamContext!, failFirst),
     );
 
+    const outerTool = tool({
+      name: "outer_tool",
+      description: "Call the probe tool directly.",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      execute: () => runner.runTool("inner", probeTool, { failFirst: false }),
+    });
+
     const loop = reactLoop(async () => {
       for (const toolId of ["tool-1", "tool-2"]) {
         await callModel();
@@ -66,6 +74,7 @@ export const ScopeAgent = defineAgent({
         if (text === "model_retry") await reactLoop(callModel)(true);
         else if (text === "tool_retry")
           await runner.runTool("tool-1", probeTool, { failFirst: true });
+        else if (text === "nested_tools") await runner.runTool("outer", outerTool, {});
         else if (text === "react_loop") await loop();
         else if (text === "standalone_tool") await runner.runTool("outer", standaloneTool, {});
 

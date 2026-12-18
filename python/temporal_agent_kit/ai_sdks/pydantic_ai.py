@@ -56,7 +56,7 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import to_jsonable_python
 
 _INSTALL_MESSAGE = (
@@ -300,34 +300,14 @@ class KitDeps(BaseModel):
 
         await temporal_agent.run(message.text, deps=KitDeps(runner=self._runner))
 
-    You pass only ``runner``; the initializer snapshots ``kit_stream_context`` from
-    ``runner.current_stream_context`` for you. Both are needed because they are consumed in different
-    places: the ``runner`` stays a live in-workflow reference the harness tools read off ``ctx.deps``,
-    while ``kit_stream_context`` must be resolved workflow-side and carried across into the model
-    activity — that is where the streaming handler runs, and the (non-serializable) runner cannot
-    follow it there. So the snapshot has to happen here, on the workflow side.
-
-    ``runner`` is ``Field(exclude=True)``: it is dropped when ``deps`` is serialized into the model
-    activity, so a non-serializable runtime object never crosses the activity boundary (the handler
-    there only needs the already-snapshotted context). Subclass to add your own dependencies; the
-    harness only reads these two attributes. Pass ``kit_stream_context`` explicitly to override
-    the snapshot (e.g. in tests).
+    Before each streaming request, ``before_model_request`` copies the runner's current
+    stream context into ``kit_stream_context``. The runner stays in the workflow.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     runner: AgentWorkflowRunner | None = Field(default=None, exclude=True, repr=False)
     kit_stream_context: TurnStreamContext | None = None
-
-    @model_validator(mode="after")
-    def _snapshot_stream_context(self) -> KitDeps:
-        # Convenience: given just a runner, capture the in-flight turn's stream context here, on the
-        # workflow side, where the runner is live. Skipped when the caller already supplied a context
-        # (explicit override), and a no-op on deserialization inside the activity (runner is dropped
-        # by exclude=True, so it is None there while kit_stream_context is already populated).
-        if self.runner is not None and self.kit_stream_context is None:
-            self.kit_stream_context = self.runner.current_stream_context
-        return self
 
 
 def _resolve_stream_context(ctx: RunContext[Any]) -> TurnStreamContext | None:

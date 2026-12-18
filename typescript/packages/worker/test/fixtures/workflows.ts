@@ -32,6 +32,7 @@ import {
   injected,
   jevEvaluator,
   modelInteraction,
+  reactLoop,
   state,
   subagentToolset,
   type AgentWorkflowRunner,
@@ -648,6 +649,7 @@ export const SteeringProbeAgent = defineAgent({
       output: TextReply,
       midTurn: MidTurn.ENQUEUE,
     }),
+    outer_loop: act,
     run_code: handler({
       description: "Run a Code Mode script.",
       input: TextMessage,
@@ -676,6 +678,17 @@ export const SteeringProbeAgent = defineAgent({
         return "inside: claimed";
       },
     });
+    const innerLoop = tool({
+      name: "inner_loop",
+      description: "Try to claim steering after the inner tool returns.",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      execute: reactLoop(async () => {
+        await runner.runTool("wait_for_steering", waitForSteering, {});
+        const claimed = runner.claimSteering({ toolId: "wait_for_steering" });
+        return claimed ? "inner claimed" : "inner skipped";
+      }),
+    });
     const codeTool = codeModeTool([waitForSteering], { name: "run_code" });
     return {
       async steer({ text }) {
@@ -689,6 +702,11 @@ export const SteeringProbeAgent = defineAgent({
         if (text !== "claim") return { text: "held" };
         return { text: runner.claimSteering()?.appendTo("model input") ?? "nothing" };
       },
+      outer_loop: reactLoop(async () => {
+        await runner.runTool("inner_loop", innerLoop, {});
+        const claimed = runner.claimSteering({ toolId: "inner_loop" });
+        return { text: claimed ? "outer claimed" : "outer skipped" };
+      }),
       async run_code({ text }) {
         const output = await runner.runTool("code-1", codeTool, { script: text });
         return { text: runner.claimSteering({ toolId: "code-1" })?.appendTo(output) ?? output };
@@ -1139,11 +1157,23 @@ const recordNothing = tool({
   execute: async () => undefined,
 });
 
+const folder = tool({
+  name: "folder",
+  description: "Return the parent folder.",
+  inputSchema: z.object({ parent: z.string() }),
+  outputSchema: z.string(),
+  inherentlySafe: true,
+  execute: async ({ parent }) => parent,
+});
+
 export const ToolOutputAgent = defineAgent({
   name: "ToolOutputAgent",
   approvalPolicyDefault: ToolApprovalPolicy.allowInherentlySafe(),
-  handlers: { act },
+  handlers: { act, lookup: act },
   create: ({ runner }) => ({
+    async lookup({ text }) {
+      return { text: await runner.runTool("lookup", folder, { parent: text }) };
+    },
     async act({ text }) {
       await runner.runTool("receipt", issueReceipt, { text });
       await runner.runTool("nothing", recordNothing, { text });

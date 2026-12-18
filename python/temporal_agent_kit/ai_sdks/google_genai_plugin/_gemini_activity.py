@@ -117,16 +117,18 @@ class _ModelCall:
         self.pub.reply_delta(text)
 
     def _tool_call(self, tool_id: str | None, tool_name: str, tool_input: dict[str, Any]) -> None:
-        assert self.pub is not None
-        assert tool_id
+        if not tool_id:
+            return
 
+        assert self.pub is not None
         self.pub.request_tool(tool_id, tool_name, tool_input)
         self.pub.start_tool(tool_id, tool_name, tool_input)
 
     def _tool_end(self, tool_id: str | None, tool_name: str, tool_output: Any) -> None:
-        assert self.pub is not None
-        assert tool_id
+        if not tool_id:
+            return
 
+        assert self.pub is not None
         self.pub.end_tool(tool_id, tool_name, tool_output)
 
 

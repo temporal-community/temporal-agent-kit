@@ -34,7 +34,7 @@ class TurnStreamContext(BaseModel):
         "threads it without knowing it exists. ``None`` when the work belongs to no single "
         "message.",
     )
-    scope: Scope = Field(
+    scope: Scope | None = Field(
         description="The scope the carrier was built in, read workflow-side.",
     )
     agent_id: str = Field(

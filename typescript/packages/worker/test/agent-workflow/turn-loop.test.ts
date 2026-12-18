@@ -108,6 +108,18 @@ describe("the turn loop", () => {
     assert.deepStrictEqual(Object.keys(midTurn.steer!.parameters.properties as object), ["text"]);
   });
 
+  it("runTool forwards parent as tool input without changing lineage", async () => {
+    const h = await env.start("ToolOutputAgent");
+    await send(h, "lookup", { text: "folder" });
+
+    const events = await collect(env.client, h.workflowId);
+    const toolStart = one(events, "tool_start");
+
+    assert.deepStrictEqual(toolStart.tool_input, { parent: "folder" });
+    assert.equal(toolStart.parent, null);
+    assert.equal(replyText(events), "folder");
+  });
+
   it("the reply is the handler's return value", async () => {
     const h = await env.start("TypedProbeAgent");
     await send(h, "greet", { name: "Ada" });

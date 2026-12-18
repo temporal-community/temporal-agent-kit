@@ -35,6 +35,7 @@ class GeminiHelloAgentWorkflow:
         self._conversation = InteractionConversation()
 
     @agent.accepts(mid_turn=MidTurn.ENQUEUE)
+    @agent.react_loop()
     async def ask(self, message: TextMessage) -> TextReply:
         """Say hello or ask Gemini a question."""
         self._conversation.add_user_text(message.text)

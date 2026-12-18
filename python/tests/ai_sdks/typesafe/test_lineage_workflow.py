@@ -23,10 +23,15 @@ from tests.dice.harness import dice_scenarios
 @dice_scenarios(DiceGame1, DiceGame2)
 async def test_lineage_workflow(live: bool, game: type) -> None:
     ready = asyncio.Barrier(2)
+    faces = ("1", "2", "3", "4", "5", "6")
+    requests = []
 
     async def respond(request):
-        answer = json.loads(request.content)["state"].removeprefix("The die shows ").removesuffix(".")
-        await ready.wait()
+        requests.append(json.loads(request.content))
+        answer, confidence, probabilities = (
+            ("5", 0.60, {"1": 0.10, "2": 0.05, "3": 0.10, "4": 0.05, "5": 0.60, "6": 0.10}),
+            ("3", 0.75, {"1": 0.05, "2": 0.05, "3": 0.75, "4": 0.05, "5": 0.05, "6": 0.05}),
+        )[await ready.wait()]
 
         return httpx2.Response(
             200,
@@ -37,14 +42,18 @@ async def test_lineage_workflow(live: bool, game: type) -> None:
                     "roll": {
                         "type": "choice",
                         "choice": answer,
-                        "confidence": 1.0,
-                        "probabilities": {str(n): float(answer == str(n)) for n in range(1, 7)},
+                        "confidence": confidence,
+                        "probabilities": probabilities,
                     }
                 },
             },
         )
 
-    options = {} if live else {"api_key": "fake", "transport": httpx2.MockTransport(respond)}
+    options = {} if live else {
+        "api_key": "fake",
+        "model": "jev-latest",
+        "transport": httpx2.MockTransport(respond),
+    }
     async with AsyncTypeSafeClient(retry=RetryPolicy(max_retries=0), **options) as provider:
         trace = await run_lineage_workflow(
             game, "play", "Roll!", plugins=[TypeSafePlugin(provider)], live=live
@@ -57,13 +66,24 @@ async def test_lineage_workflow(live: bool, game: type) -> None:
     (reply,) = [e for e in events if isinstance(e, MessageHandlerEnd)]
     expected = {"Red": 1, "Blue": 1} if game is DiceGame1 else {"Referee": 2}
     assert len(tools) == len(results) == len(expected)
-    assert all(tool.parent is None for tool in tools)
+    assert all(tool.tool_name == "roll_dice" and tool.parent is None for tool in tools)
     assert {tool.tool_id: tool.tool_input["count"] for tool in tools} == expected
     rolls = {result.tool_id: result.tool_output for result in results}
     assert {key: len(values) for key, values in rolls.items()} == expected
     red, blue = rolls["Red"] + rolls["Blue"] if game is DiceGame1 else rolls["Referee"]
-    assert 1 <= int(red) <= 6 and 1 <= int(blue) <= 6
     assert TextReply.model_validate(reply.output).text.startswith(f"Red rolled {red}. Blue rolled {blue}.")
+
+    assert red in faces and blue in faces
+    if not live:
+        assert {red, blue} == {"5", "3"}
+        assert len(requests) == 2
+        for body in requests:
+            assert body["model"] == "jev-latest"
+            assert body["state"] == "Roll!"
+            assert body["questions"].keys() == {"roll"}
+            roll = body["questions"]["roll"]
+            assert roll["type"] == "choice"
+            assert roll["criteria"] == dict.fromkeys(faces)
 
     starts = [e for e in events if isinstance(e, ModelInteractionStarted)]
     ends = [e for e in events if isinstance(e, ModelInteractionEnded)]

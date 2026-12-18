@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, TypeVar, cast, overload
@@ -12,10 +13,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 from temporalio import workflow
 
-from temporal_agent_kit.agent_protocol.events import (
-    ModelInteraction as ModelInteractionRef,
-    Tool as ToolRef,
-)
+from temporal_agent_kit.agent_protocol.events import ModelInteraction as ModelInteractionRef
+from temporal_agent_kit.agent_protocol.events import Tool as ToolRef
 
 
 class ToolScope(BaseModel):
@@ -43,22 +42,27 @@ class ModelInteractionScope(BaseModel):
     current: ModelInteractionRef | None = None
 
     @classmethod
-    def get(cls) -> ModelInteractionScope:
+    def get(cls) -> ModelInteractionScope | None:
         """The scope of the in-flight model calls, or raise if a tool call is in flight."""
         scope = _SCOPE.get()
-        if not isinstance(scope, cls):
-            raise RuntimeError(
-                "no current model interaction scope — use @react_loop() inside a tool"
-            )
+        if isinstance(scope, ToolScope):
+            raise RuntimeError("no current model interaction scope — use @react_loop() inside a tool")
 
         return scope
+
+    @classmethod
+    @contextmanager
+    def use(cls, interaction: ModelInteractionRef) -> Iterator[None]:
+        token = _SCOPE.set(cls(current=interaction))
+        try:
+            yield
+        finally:
+            _SCOPE.reset(token)
 
 
 Scope = ModelInteractionScope | ToolScope
 
-_SCOPE: contextvars.ContextVar[Scope] = contextvars.ContextVar(
-    "agent_scope", default=ModelInteractionScope()  # noqa: B039 -- frozen
-)
+_SCOPE: contextvars.ContextVar[Scope | None] = contextvars.ContextVar("agent_scope", default=None)
 
 _R = TypeVar("_R")
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -95,7 +99,8 @@ def _run_with_scope(
     *,
     options: ToolScopeOptions | ModelInteractionScopeOptions,
 ) -> asyncio.Task[_R] | _R:
-    parent = options.parent or _SCOPE.get().current
+    active = _SCOPE.get()
+    parent = options.parent or (active.current if active is not None else None)
 
     child: Scope
     if isinstance(options, ToolScopeOptions):
@@ -131,6 +136,9 @@ def _prepare_tool(tool_id: str) -> None:
 
 def _prepare_model_interaction(model_interaction_id: str | None = None) -> None:
     scope = ModelInteractionScope.get()
+    if scope is None:
+        raise RuntimeError("no current model interaction scope — use @react_loop()")
+
     current = ModelInteractionRef(
         model_interaction_id=model_interaction_id or _new_model_interaction_id()
     )

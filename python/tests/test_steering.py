@@ -130,6 +130,21 @@ class SteeringProbeAgent:
         claimed = self.runner.claim_steering()
         return TextReply(text=claimed.append_to("model input") if claimed else "nothing")
 
+    @agent.tool_defn(inherently_safe=True)
+    @agent.react_loop()
+    async def inner_loop(self) -> str:
+        await self.runner.run_tool("wait_for_steering", wait_for_steering)
+        claimed = self.runner.claim_steering(tool_id="wait_for_steering")
+        return "inner claimed" if claimed else "inner skipped"
+
+    @agent.accepts(mid_turn=MidTurn.ENQUEUE)
+    @agent.react_loop()
+    async def outer_loop(self, message: TextMessage) -> TextReply:
+        """Claim steering after the nested loop returns."""
+        await self.runner.run_tool("inner_loop", self.inner_loop)
+        claimed = self.runner.claim_steering(tool_id="inner_loop")
+        return TextReply(text="outer claimed" if claimed else "outer skipped")
+
     @agent.accepts(mid_turn=MidTurn.ENQUEUE)
     async def call_tool(self, message: TextMessage) -> TextReply:
         """Invoke the named tool through the OpenAI Agents adapter, as the SDK does."""
@@ -265,6 +280,15 @@ async def test_a_hand_written_loop_claims_steering_and_the_events_name_both_mess
     assert claimed.event.steering_ids == _steering_ids(events, steerer)
     assert claimed.event.tool_id is None
     assert not _of(events, AgentEventType.STEERING_DROPPED)
+
+
+async def test_only_the_outer_loop_claims_steering_after_nested_tools(client_and_queue):
+    client, task_queue = client_and_queue
+    events, opener, _ = await _steer_one_turn(client, task_queue, "outer_loop", "run")
+    tool_outputs = {e.event.tool_id: e.event.tool_output for e in _of(events, AgentEventType.TOOL_END)}
+
+    assert tool_outputs["inner_loop"] == "inner skipped"
+    assert _reply(events, opener) == "outer claimed"
 
 
 async def test_unclaimed_steering_is_dropped_at_turn_end_and_never_reaches_the_next_turn(

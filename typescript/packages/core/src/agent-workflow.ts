@@ -372,8 +372,8 @@ export class AgentWorkflowRunner {
   /**
    * Take all queued steering, for appending to content about to go to the model. The AI-SDK
    * adapters call this after each model tool call; call it yourself in a model loop you write.
-   * Throws inside a tool scope. From a model scope, returns every queued
-   * message, oldest first, and empties the queue. `toolId` names the tool call whose result
+   * Throws inside a tool scope. A model loop inside a tool returns `undefined` and leaves
+   * steering for the outer loop, which drains the queue oldest first. `toolId` names the tool call whose result
    * carries it; leave it out when the steering goes in some other way. Synchronous on purpose, so
    * two concurrent claimants can never take the same message.
    */
@@ -381,7 +381,7 @@ export class AgentWorkflowRunner {
     if (inToolScope())
       throw new Error("claimSteering() cannot be called inside a tool scope");
 
-    if (this.#steering.length === 0) return undefined;
+    if (this.#steering.length === 0 || currentScope()?.parent) return undefined;
 
     const claimed = new ClaimedSteering(this.#steering);
     this.#steering = [];

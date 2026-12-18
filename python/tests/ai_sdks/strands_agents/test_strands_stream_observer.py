@@ -27,7 +27,7 @@ from temporal_agent_kit.agent_protocol import (
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
-from temporal_agent_kit.scopes import ModelInteractionScope
+from temporal_agent_kit.scopes import react_loop, ModelInteractionScope
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
@@ -151,6 +151,7 @@ async def test_a_tool_call_streamed_in_fragments_is_one_tool_requested_keyed_by_
     ]
 
 
+@react_loop()
 async def test_each_model_interaction_gets_its_own_id(fake_publisher: _FakePublisher, monkeypatch):
     instance = SimpleNamespace()
     monkeypatch.setattr(workflow, "instance", lambda: instance)

@@ -14,13 +14,13 @@ with workflow.unsafe.imports_passed_through():
 @agent.tool_defn(inherently_safe=True)
 async def roll_dice(count: int) -> list[str]:
     client = KitTypeSafe(runner=AgentWorkflowRunner.get())
-    rolls = [workflow.random().randint(1, 6) for _ in range(count)]
     question = Choice(
-        instructions="Which number was rolled?",
-        criteria={str(n): f"The die shows {n}." for n in range(1, 7)},
+        instructions="Pick 1, 2, 3, 4, 5, or 6 for this roll.",
+        criteria={str(face): None for face in range(1, 7)},
     )
+
     results = await asyncio.gather(
-        *(client.system_one(f"The die shows {roll}.", {"roll": question}) for roll in rolls)
+        *(client.system_one("Roll!", {"roll": question}) for _ in range(count))
     )
     return [result.response.choices["roll"].choice for result in results]
 

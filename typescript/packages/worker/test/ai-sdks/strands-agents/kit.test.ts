@@ -49,7 +49,7 @@ describe("Strands event translation", () => {
           usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17, cacheReadInputTokens: 4 },
         },
       ]),
-      "50 milliseconds",
+      "750 milliseconds",
     );
 
     const mi = (events[0] as { model_interaction_id: string }).model_interaction_id;
@@ -78,7 +78,7 @@ describe("Strands event translation", () => {
         },
       },
     ]);
-    assert.deepStrictEqual(opened, [{ batchInterval: "50 milliseconds" }]);
+    assert.deepStrictEqual(opened, [{ batchInterval: "750 milliseconds" }]);
   });
 
   it("publishes a tool call streamed in fragments as one tool_requested keyed by toolUseId", async (t) => {

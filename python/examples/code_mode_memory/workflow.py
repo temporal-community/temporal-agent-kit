@@ -147,6 +147,7 @@ class CodeModeMemoryAgentWorkflow:
         )
 
     @agent.accepts(mid_turn=MidTurn.ACCEPT)
+    @agent.react_loop()
     async def ask(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
         """Chat with the assistant. Tell it something to remember, or ask about something you told
         it before, in this session or another one sharing its memory. Sent while it is working, the

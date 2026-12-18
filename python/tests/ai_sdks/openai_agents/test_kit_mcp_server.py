@@ -28,7 +28,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolStartEvent,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, ToolApprovalDenied
-from temporal_agent_kit.scopes import ModelInteractionScope, ToolScope, _prepare_model_interaction
+from temporal_agent_kit.scopes import react_loop, ModelInteractionScope, ToolScope, _prepare_model_interaction
 
 CALL_ID = "call_abc123"
 
@@ -194,6 +194,7 @@ async def test_successful_call_brackets_with_start_and_end(
     assert end.tool_output == "sunny"
 
 
+@react_loop()
 async def test_call_id_correlates_and_never_reaches_the_server(
     gate_calls: list[dict[str, Any]], runner: _FakeRunner
 ) -> None:

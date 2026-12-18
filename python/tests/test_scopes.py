@@ -57,10 +57,20 @@ class ScopeAgent:
         )
 
     @agent.model_interaction()
-    async def call_model(self, fail_first: bool = False) -> None:
+    async def call_model(self) -> None:
         await workflow.execute_activity(
-            model, args=[self.runner.current_stream_context, fail_first], **_RETRY
+            model, args=[self.runner.current_stream_context, False], **_RETRY
         )
+
+    @agent.model_interaction(new_scope=True)
+    async def call_standalone_model(self) -> None:
+        await workflow.execute_activity(
+            model, args=[self.runner.current_stream_context, True], **_RETRY
+        )
+
+    @agent.tool_defn()
+    async def outer_tool(self) -> str:
+        return await self.runner.run_tool("inner", tool)
 
     @agent.react_loop()
     async def react_loop(self) -> None:
@@ -76,13 +86,15 @@ class ScopeAgent:
     async def probe(self, message: TextMessage) -> TextReply:
         """Run a model retry, a tool retry, a ReAct loop, or a standalone tool."""
         if message.text == "model_retry":
-            await self.call_model(fail_first=True)
+            await self.call_standalone_model()
         elif message.text == "tool_retry":
             await self.runner.run_tool("tool-1", tool, fail_first=True)
+        elif message.text == "nested_tools":
+            await self.runner.run_tool("outer", self.outer_tool)
         elif message.text == "react_loop":
             await self.react_loop()
         elif message.text == "standalone_tool":
-            await self.runner.run_tool("outer", ScopeAgent.standalone_tool, self)
+            await self.runner.run_tool("outer", self.standalone_tool)
 
         return TextReply(text="ok")
 
@@ -130,6 +142,15 @@ async def test_tool_id_survives_activity_retry():
     tool_ids = [event.tool_id for event in events if isinstance(event, ToolStartEvent)]
 
     assert tool_ids == ["tool-1", "tool-1"]
+
+
+async def test_standalone_tool_parents_the_tool_it_calls_directly():
+    events = await probe("nested_tools")
+
+    outer, inner = [event for event in events if isinstance(event, ToolStartEvent)]
+
+    assert outer.parent is None
+    assert inner.parent == Tool(tool_id=outer.tool_id)
 
 
 async def test_react_loop_parents_each_tool_to_its_model_interaction():

@@ -18,6 +18,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolCancellationRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
+from temporal_agent_kit.scopes import ModelInteractionScope
 
 _HARNESS_TOOL_ATTRS = ("__agent_tool__", "__agent_activity_tool__")
 
@@ -75,13 +76,14 @@ class AgentKitMcpServer(Server):
 
             self._in_flight_tools[tool_use_id] = params.name
             try:
-                run = self._runner.run_tool(
-                    tool_use_id,
-                    tool,
-                    injections=self._injections,
-                    parent=self._tool_parents[tool_use_id],
-                    **(params.arguments or {}),
-                )
+                with ModelInteractionScope.use(self._tool_parents[tool_use_id]):
+                    run = self._runner.run_tool(
+                        tool_use_id,
+                        tool,
+                        injections=self._injections,
+                        **(params.arguments or {}),
+                    )
+
                 result = await asyncio.shield(run)
             except asyncio.CancelledError:
                 if tool_use_id in self._in_flight_tools:

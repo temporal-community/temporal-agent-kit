@@ -9,7 +9,7 @@ import { after, before, describe, it } from "node:test";
 import type { CallToolResultContent, MCPServer } from "@openai/agents-core";
 import { Context } from "@temporalio/activity";
 import { Client, Connection } from "@temporalio/client";
-import { ApplicationFailure } from "@temporalio/common";
+import { ApplicationFailure, defaultPayloadConverter } from "@temporalio/common";
 import {
   StatelessMCPServerProvider,
   OpenAIAgentsPlugin as TemporalOpenAIAgentsPlugin,
@@ -412,7 +412,11 @@ describe("an Agents SDK turn on a dev server", () => {
       plugins: [
         new OpenAIAgentsPlugin({
           modelProvider,
-          modelParams: { startToCloseTimeout: "41 seconds" },
+          modelParams: {
+            startToCloseTimeout: "41 seconds",
+            summary: "Check the weather",
+            retry: { maximumAttempts: 1 },
+          },
         }),
       ],
     });
@@ -422,6 +426,20 @@ describe("an Agents SDK turn on a dev server", () => {
 
     assert.equal(events.at(-2)?.event.type, "message_handler_end");
     assert.deepStrictEqual(modelTimeouts, [41_000, 41_000]);
+
+    const history = await handle.fetchHistory();
+    assert.ok(history.events);
+    const summaries: string[] = [];
+    for (const event of history.events) {
+      const activity = event.activityTaskScheduledEventAttributes;
+      if (activity?.activityType?.name !== INVOKE_MODEL_STREAM_ACTIVITY) continue;
+
+      const summary = event.userMetadata?.summary;
+      assert.ok(summary);
+      summaries.push(defaultPayloadConverter.fromPayload<string>(summary));
+    }
+
+    assert.deepStrictEqual(summaries, ["Check the weather", "Check the weather"]);
   });
 
   it(

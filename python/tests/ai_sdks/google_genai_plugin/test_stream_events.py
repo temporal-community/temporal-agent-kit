@@ -159,8 +159,12 @@ def test_code_execution_publishes_its_code_and_result(interaction_call, recorder
     ]
 
 
+_CODE = {"code": "1+1", "language": "PYTHON"}
+_RESULT = {"outcome": "OUTCOME_OK", "output": "2"}
 _CHUNKS = [
     {"candidates": [{"content": {"role": "model", "parts": [{"text": "Hel"}]}}]},
+    {"candidates": [{"content": {"parts": [{"executableCode": _CODE}]}}]},
+    {"candidates": [{"content": {"parts": [{"codeExecutionResult": _RESULT}]}}]},
     {
         "candidates": [
             {

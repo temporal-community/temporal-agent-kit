@@ -71,6 +71,15 @@ it("tool ID survives an activity retry", async () => {
   assert.equal(ids[0], ids[1]);
 });
 
+it("a standalone tool parents the tool it calls directly", async () => {
+  const events = await probe("nested_tools");
+  const [outer, inner] = events.filter((event) => event.type === "tool_start");
+
+  assert.ok(outer && inner);
+  assert.equal(outer.parent, null);
+  assert.deepEqual(inner.parent, { tool_id: outer.tool_id });
+});
+
 it("a ReAct loop parents each tool to its model interaction", async () => {
   const events = await probe("react_loop");
   const models = events.filter((event) => event.type === "model_interaction_started");

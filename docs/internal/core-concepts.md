@@ -31,7 +31,8 @@ exist to express.
   brackets are unconstructible. Queued messages each get their own turn, one at a time.
 - Nested spans inside a turn: `model_interaction_started/ended` pairs (one per model call, with
   `TokenUsage`) and `tool_*` brackets (one per tool call). A model call and its `reply_delta`,
-  `thought_summary` and `text_annotation` deltas share a `model_interaction_id`.
+  `thought_summary` and `text_annotation` deltas share a `model_interaction_id`. Use it to
+  tell concurrent model calls apart, even within one `message_id`.
 - Parent: `tool_requested`, `tool_start` and `model_interaction_started` carry a `parent`, the
   call that started them, or `null` when nothing did:
   - `tool_requested`: `parent.model_interaction_id` identifies the model call that asked for the tool.

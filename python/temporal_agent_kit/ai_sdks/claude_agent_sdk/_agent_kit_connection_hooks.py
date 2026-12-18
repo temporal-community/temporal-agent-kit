@@ -38,7 +38,8 @@ def _model_interaction_parent(parent_tool_use_id: str | None, query_context: Any
     if query_context is None:
         return None
 
-    current = TurnStreamContext.model_validate(query_context).scope.current
+    scope = TurnStreamContext.model_validate(query_context).scope
+    current = scope.current if scope is not None else None
     assert current is None or isinstance(current, Tool)
     return current
 

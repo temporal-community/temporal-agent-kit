@@ -147,7 +147,7 @@ async def publisher_from_activity(
 
 
 class ToolExecution:
-    def __init__(self, scope: Scope, tool_name: str, tool_input: dict[str, Any]) -> None:
+    def __init__(self, scope: Scope | None, tool_name: str, tool_input: dict[str, Any]) -> None:
         if not isinstance(scope, ToolScope) or scope.current is None:
             raise RuntimeError("no current tool — ToolExecution requires a prepared tool scope")
 

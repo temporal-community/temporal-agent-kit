@@ -25,6 +25,7 @@ import {
   ToolApprovalPolicy,
   codeModeTool,
   defineAgent,
+  reactLoop,
   handler,
   state,
   type AgentWorkflowRunner,
@@ -217,7 +218,7 @@ tool result.`,
      * Run one conversational turn: stream the model, dispatch any tool calls, feed results back,
      * and loop until the model replies with no further calls.
      */
-    async function handleChatTurn(userText: string): Promise<string> {
+    const handleChatTurn = reactLoop(async (userText: string): Promise<string> => {
       const tools = [...toolsByName.values()].map(functionParam);
       conversation.addUserText(userText);
       while (true) {
@@ -236,7 +237,7 @@ tool result.`,
           ),
         );
       }
-    }
+    });
 
     return {
       ask: async ({ text }, ctx) => {

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from examples.terminal_bench import docker, evaluators, run
-from temporal_agent_kit.evals import ExperimentTask, TrialScored
+from temporal_agent_kit.evals import ExperimentTask, TaskInput, TrialScored
 from temporalio import activity
 from temporalio.claude_agent_sdk import ConnectActivityInput
 from temporalio.client import WorkflowExecutionStatus
@@ -117,10 +117,7 @@ async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
         monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-api-key")
         experiment_task = ExperimentTask(
             id=task_id,
-            input={
-                "environment": {"id": task_id, "revision": run.REVISION},
-                "instructions": "Write the flight plan.",
-            },
+            input=TaskInput(instructions="Write the flight plan."),
         )
         request = run.build_experiment([experiment_task], ["claude-test-model"])
         images = docker.TaskImages(
@@ -164,21 +161,25 @@ def test_bundled_task_can_be_loaded_into_an_experiment():
     tasks = run.load_tasks(run.DATASET_DIR, task_ids)
     request = run.build_experiment(tasks, list(run.MODELS))
 
+    [source_task] = tasks
+    assert source_task.input is not None
+    assert "A cargo airline's flight dispatch planner" in source_task.input.instructions
+
     [task] = request.dataset.tasks
     assert task.id == "cargo-flight-dispatch"
-    assert "A cargo airline's flight dispatch planner" in task.input["instructions"]
+    assert task.input is None
+    assert task.message is not None
+    assert task.message.type == "solve"
+    assert task.message.payload == {
+        "instructions": source_task.input.instructions,
+        "workspace_id": "cargo-flight-dispatch",
+    }
 
 
 def test_experiment_reserves_time_for_verification():
     task = ExperimentTask(
         id="cargo-flight-dispatch",
-        input={
-            "environment": {
-                "id": "cargo-flight-dispatch",
-                "revision": run.REVISION,
-            },
-            "instructions": "Write the flight plan.",
-        },
+        input=TaskInput(instructions="Write the flight plan."),
     )
     request = run.build_experiment([task], ["test-model"])
 

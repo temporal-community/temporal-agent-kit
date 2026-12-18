@@ -1,11 +1,10 @@
 # Terminal-Bench agent experiment
 
 Compare two Claude model variants on Cargo Flight Dispatch from Terminal-Bench v4.1.0.
-The [loader](run.py) reads the task's `instruction.md` into a reusable
-experiment task. The [runner](run.py) adds the task to a dataset and supplies
-`to_coding_message` as the experiment's `task_adapter`. The adapter sends the
-instructions and the workspace ID to the [coding agent's](workflow.py) `solve`
-handler. The [Claude SDK connector](docker.py) starts Claude Code and its built-in
+The [loader](run.py) reads the task's `instruction.md` into the shared
+`TaskInput` model. When building the experiment, the runner constructs a typed
+`CodingTask` from the instructions and task ID, then gives the dataset a message
+for the [coding agent's](workflow.py) `solve` handler. The [Claude SDK connector](docker.py) starts Claude Code and its built-in
 tools inside the published task container. The runner downloads a pinned Linux
 Claude Code executable once per experiment and bind-mounts it read-only into
 each trial container. Claude Code calls the Anthropic API from the container.

@@ -32,6 +32,7 @@ from temporal_agent_kit.evals import (
     AgentVariant,
     ExperimentDataset,
     ExperimentTask,
+    TaskInput,
 )
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporalio.testing import WorkflowEnvironment
@@ -69,42 +70,37 @@ def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
     return [
         ExperimentTask(
             id=task_id,
-            input={
-                "environment": {"id": task_id, "revision": REVISION},
-                "instructions": (
-                    dataset / "tasks" / task_id / "instruction.md"
-                ).read_text(encoding="utf-8"),
-            },
+            input=TaskInput(
+                instructions=(dataset / "tasks" / task_id / "instruction.md").read_text(
+                    encoding="utf-8"
+                )
+            ),
         )
         for task_id in task_ids
     ]
-
-
-def to_coding_message(task: ExperimentTask) -> AgentMessage:
-    if task.input is None:
-        raise ValueError(f"Missing Terminal-Bench input: {task.id}")
-    environment = task.input.get("environment")
-    if not isinstance(environment, dict) or environment.get("revision") != REVISION:
-        raise ValueError(f"Unpinned Terminal-Bench environment: {task.id}")
-    request = CodingTask.model_validate(
-        {
-            "instructions": task.input.get("instructions"),
-            "workspace_id": environment.get("id"),
-        }
-    )
-    return AgentMessage(type="solve", payload=request.model_dump(mode="json"))
 
 
 def build_experiment(
     tasks: list[ExperimentTask],
     models: list[str],
 ) -> AgentExperimentInput:
+    prepared_tasks = []
+    for task in tasks:
+        if task.input is None:
+            raise ValueError(f"Missing Terminal-Bench input: {task.id}")
+        payload = CodingTask(instructions=task.input.instructions, workspace_id=task.id)
+        message = AgentMessage(type="solve", payload=payload.model_dump(mode="json"))
+        prepared_tasks.append(
+            task.model_copy(update={"input": None, "message": message})
+        )
+
     return AgentExperimentInput(
         agent="CodingAgent",
         agent_task_queue=TASK_QUEUE,
         default_eval_suite="TerminalBenchEvals",
-        dataset=ExperimentDataset(id=f"terminal-bench@{REVISION}", tasks=tasks),
-        task_adapter=to_coding_message,
+        dataset=ExperimentDataset(
+            id=f"terminal-bench@{REVISION}", tasks=prepared_tasks
+        ),
         variants=[
             AgentVariant(id=model, start_data={"model": model}) for model in models
         ],

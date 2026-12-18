@@ -1017,6 +1017,89 @@ func (m CloseSessionOutput) MarshalJSON() ([]byte, error) {
 }
 
 
+// MessageSender Who sent the message, when the caller knows: a chat connector sets it
+// from the platform's verified sender, a person or a bot. The agent's handler and tools
+// read it from MessageContext; it never enters the handler's payload, so the model
+// cannot set it. Agent Kit does not authenticate it, so it is as trustworthy as the
+// callers allowed to reach this endpoint.
+type MessageSender struct {
+	// Platform The system the IDs belong to, e.g. slack, teams, linear
+	Platform string `json:"platform"`
+	// UserID A person: the one who sent the message, or, with botId, the one the bot says
+	// it sent the message for. Never a bot's own account. With botId, the platform
+	// verifies only the bot, so this is the bot's claim
+	UserID *string `json:"userId,omitempty"`
+	// BotID The bot or app that sent the message, when one did
+	BotID *string `json:"botId,omitempty"`
+}
+
+// Validate checks m against every constraint and returns a PayloadValidationError
+// listing any violations.
+func (m MessageSender) Validate() error {
+	var errs []Violation
+	if len(errs) > 0 {
+		return newPayloadValidationError(errs)
+	}
+	return nil
+}
+
+// UnmarshalJSON parses data into m and validates it, returning a
+// PayloadValidationError listing any violations.
+func (m *MessageSender) UnmarshalJSON(data []byte) error {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	var errs []Violation
+	for k := range all {
+		switch k {
+		case "platform", "userId", "botId":
+		default:
+			errs = append(errs, Violation{memberPath(k), "unknown field"})
+		}
+	}
+	get := func(k string) *json.RawMessage {
+		if v, ok := all[k]; ok {
+			return &v
+		}
+		return nil
+	}
+	_ = get
+	if v, ok := parseStringField(get("platform"), "platform", true, false, &errs); ok {
+		m.Platform = v
+	}
+	if v, ok := parseStringField(get("userId"), "userId", false, false, &errs); ok {
+		m.UserID = &v
+	}
+	if v, ok := parseStringField(get("botId"), "botId", false, false, &errs); ok {
+		m.BotID = &v
+	}
+	if len(errs) > 0 {
+		return newPayloadValidationError(errs)
+	}
+	return nil
+}
+
+// MarshalJSON validates m, then serializes it to JSON, returning a
+// PayloadValidationError if validation fails.
+func (m MessageSender) MarshalJSON() ([]byte, error) {
+	var errs []Violation
+	addViolations(&errs, m.Validate())
+	out := map[string]json.RawMessage{}
+	marshalField(out, "platform", m.Platform, &errs)
+	if m.UserID != nil {
+		marshalField(out, "userId", *m.UserID, &errs)
+	}
+	if m.BotID != nil {
+		marshalField(out, "botId", *m.BotID, &errs)
+	}
+	if len(errs) > 0 {
+		return nil, newPayloadValidationError(errs)
+	}
+	return json.Marshal(out)
+}
+
+
 // PendingApproval A gated tool call awaiting a human decision (mirrors the harness's
 // PendingApproval)
 type PendingApproval struct {
@@ -1912,6 +1995,8 @@ type SendAgentMessageInput struct {
 	StartConfig *StartConfig `json:"startConfig,omitempty"`
 	// StartData corresponds to the "startData" JSON property.
 	StartData *SendAgentMessageInputStartData `json:"startData,omitempty"`
+	// Sender corresponds to the "sender" JSON property.
+	Sender *MessageSender `json:"sender,omitempty"`
 }
 
 // Validate checks m against every constraint and returns a PayloadValidationError
@@ -1924,6 +2009,9 @@ func (m SendAgentMessageInput) Validate() error {
 	}
 	if m.StartData != nil {
 		mergeNested(&errs, "startData", m.StartData.Validate())
+	}
+	if m.Sender != nil {
+		mergeNested(&errs, "sender", m.Sender.Validate())
 	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
@@ -1941,7 +2029,7 @@ func (m *SendAgentMessageInput) UnmarshalJSON(data []byte) error {
 	var errs []Violation
 	for k := range all {
 		switch k {
-		case "sessionId", "msgType", "payload", "startConfig", "startData":
+		case "sessionId", "msgType", "payload", "startConfig", "startData", "sender":
 		default:
 			errs = append(errs, Violation{memberPath(k), "unknown field"})
 		}
@@ -1988,6 +2076,17 @@ func (m *SendAgentMessageInput) UnmarshalJSON(data []byte) error {
 			m.StartData = &tmp
 		}
 	}
+	if raw := get("sender"); raw == nil {
+	} else if isNull(*raw) {
+		errs = append(errs, Violation{"sender", "explicit null not allowed"})
+	} else {
+		var tmp MessageSender
+		if err := json.Unmarshal(*raw, &tmp); err != nil {
+			mergeNested(&errs, "sender", err)
+		} else {
+			m.Sender = &tmp
+		}
+	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
 	}
@@ -2008,6 +2107,9 @@ func (m SendAgentMessageInput) MarshalJSON() ([]byte, error) {
 	}
 	if m.StartData != nil {
 		marshalField(out, "startData", *m.StartData, &errs)
+	}
+	if m.Sender != nil {
+		marshalField(out, "sender", *m.Sender, &errs)
 	}
 	if len(errs) > 0 {
 		return nil, newPayloadValidationError(errs)

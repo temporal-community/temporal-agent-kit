@@ -11,11 +11,31 @@ type Request struct {
 	Call      *HandlerCall      `json:"call,omitempty"`
 	OpenForm  *FormRequest      `json:"openForm,omitempty"`
 	Approval  *ApprovalDecision `json:"approval,omitempty"`
+	// Sender is who made the request, a person or a bot. An inbound driver sets it only from a
+	// platform request it has verified, and leaves it nil otherwise. The backend passes
+	// it to the agent beside the handler payload, never inside it.
+	Sender *Sender `json:"sender,omitempty"`
+}
+
+// Sender identifies who sent a request on a chat platform: a person or a bot.
+type Sender struct {
+	// Platform names the system the IDs belong to: "slack", "linear", ...
+	Platform string `json:"platform"`
+	// UserID is always a person, never a bot's own user account. Without BotID, it is the
+	// person who sent the request. With BotID, it is the person the bot says it acts for:
+	// the platform verifies only the bot, so this is the bot's claim.
+	UserID string `json:"userId,omitempty"`
+	// BotID is the bot or app that sent the request, when one did.
+	BotID string `json:"botId,omitempty"`
 }
 
 // Message is a chat message from a user.
 type Message struct {
-	Text   string `json:"text"`
+	Text string `json:"text"`
+	// Sender is the platform's user ID, unverified for some platforms.
+	//
+	// Deprecated: Use Request.Sender, which is set for every request type and only
+	// from a verified platform request.
 	Sender string `json:"sender"`
 	// RequiresExistingSession permits delivery only to an existing session.
 	RequiresExistingSession bool `json:"requiresExistingSession,omitempty"`

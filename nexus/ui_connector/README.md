@@ -26,6 +26,17 @@ handle format. Each platform owns its address and outbound state formats:
    with the state returned by the last call.
 4. The router calls `Outbound.Done` at the end.
 
+### Sender, and upgrade order
+
+The Slack and Linear inbound webhooks set `Request.Sender` from the verified
+platform request, and the agent backend sends it to the agent as `sender` on
+`sendAgentMessage` (see [Who sent the message](../../docs/guides/messages.md#who-sent-the-message)).
+
+**Upgrade the agent before the connector.** An agent's Nexus adapter from before
+`sender` was added rejects the unknown field, so every Slack and Linear message
+to it fails until the agent is upgraded. An upgraded agent accepts messages from
+an older connector, which sends no sender.
+
 ## Slack use and setup
 
 Mention the bot to chat. Each thread uses its own agent session:

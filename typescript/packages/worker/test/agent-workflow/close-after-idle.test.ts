@@ -75,6 +75,13 @@ describe("close after idle", () => {
 
   it("runs no idle clock while a turn is open, and starts it again when the turn ends", BOUNDED, async () => {
     const h = await env.start("IdleProbeAgent", [{ close_after_idle: 30 }]);
+    // Let the agent sit idle first: a message delivered with the workflow's first task would
+    // leave it never idle, so no clock would start.
+    const idle = await eventually(async () => {
+      const started = await timers(h);
+      return started.length ? started : null;
+    });
+    assert.deepStrictEqual(idle, [30_000]);
     const { turn_number } = await send(h, "work", {});
     await collect(env.client, h.workflowId, {
       until: (e) => e.event.type === "message_handler_start",

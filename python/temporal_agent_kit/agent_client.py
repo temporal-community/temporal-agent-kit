@@ -33,6 +33,7 @@ from temporal_agent_kit.agent_protocol import (
     AgentStatus,
     CallbackResult,
     MessageDisposition,
+    MessageSender,
     CallbackResultAck,
     PendingApproval,
     PendingCallback,
@@ -303,6 +304,7 @@ class AgentClient:
         payload: dict[str, Any],
         *,
         update_id: str | None = None,
+        sender: MessageSender | None = None,
     ) -> AgentMessageReply:
         """Submit one message to the agent's front door, WITHOUT streaming the turn.
 
@@ -327,7 +329,7 @@ class AgentClient:
         try:
             return await handle.execute_update(
                 SEND_AGENT_MESSAGE_UPDATE,
-                AgentMessage(type=msg_type, payload=payload),
+                AgentMessage(type=msg_type, payload=payload, sender=sender),
                 id=update_id,
                 result_type=AgentMessageReply,
             )
@@ -344,6 +346,7 @@ class AgentClient:
         payload: dict[str, Any],
         *,
         update_id: str | None = None,
+        sender: MessageSender | None = None,
     ) -> AgentMessageReply:
         """Submit one message to the agent without streaming the accepted turn.
 
@@ -363,8 +366,13 @@ class AgentClient:
         those repeats (the platform's own event id). A re-issued send then gets the original
         acceptance back instead of dispatching the message a second time. Left ``None``,
         Temporal mints one and every delivery is a fresh dispatch.
+
+        ``sender`` is who the message is from, for a caller that knows (a chat connector, from
+        the platform's verified user). The handler and its tools read it from
+        :class:`MessageContext`; it never enters ``payload``. See :class:`MessageSender` for
+        how far to trust it.
         """
-        return await self._submit_message(msg_type, payload, update_id=update_id)
+        return await self._submit_message(msg_type, payload, update_id=update_id, sender=sender)
 
     async def start_and_submit_message(
         self,
@@ -376,6 +384,7 @@ class AgentClient:
         start_config: AgentConfig,
         start_data: BaseModel | dict[str, Any] | None = None,
         update_id: str | None = None,
+        sender: MessageSender | None = None,
     ) -> AgentMessageReply:
         """Like :meth:`_submit_message`, but starts the workflow first if it isn't already
         running — for callers that can't assume it exists (e.g. Nexus's
@@ -386,7 +395,7 @@ class AgentClient:
         ``start_data`` is the agent's init data, passed as its second workflow argument when the
         workflow is started (ignored when it is already running).
 
-        ``update_id`` — see :meth:`approve_tool`'s note.
+        ``update_id`` — see :meth:`approve_tool`'s note. ``sender`` — see :meth:`submit_message`.
 
         Raises:
             MidTurnRejectedError: The handler refuses mid-turn arrival and a turn is open.
@@ -401,7 +410,7 @@ class AgentClient:
         try:
             return await self._temporal.execute_update_with_start_workflow(
                 SEND_AGENT_MESSAGE_UPDATE,
-                AgentMessage(type=msg_type, payload=payload),
+                AgentMessage(type=msg_type, payload=payload, sender=sender),
                 start_workflow_operation=start_op,
                 id=update_id,
                 result_type=AgentMessageReply,
@@ -422,6 +431,7 @@ class AgentClient:
         timeout: float | None = DEFAULT_TURN_TIMEOUT,
         subagent_stall_grace_seconds: float = DEFAULT_STALL_GRACE_SECONDS,
         update_id: str | None = None,
+        sender: MessageSender | None = None,
     ) -> AsyncIterator[T]:
         """Send a message and stream the resulting turn — including any subagents — as ONE stream.
 
@@ -466,6 +476,7 @@ class AgentClient:
                 repeated (a redelivered chat-platform webhook). A repeat gets the original
                 acceptance back — and therefore streams the ORIGINAL turn — rather than
                 dispatching the message twice. See :meth:`submit_message`.
+            sender: Who the message is from, when the caller knows. See :meth:`submit_message`.
 
         Returns:
             An async iterator of ``T``.
@@ -475,7 +486,9 @@ class AgentClient:
             JoinedTurnError: The message was accepted, but it joined an open turn — it is
                 running, and there is no per-turn stream for it (see the precondition above).
         """
-        reply = await self._submit_message(msg_type, payload, update_id=update_id)
+        reply = await self._submit_message(
+            msg_type, payload, update_id=update_id, sender=sender
+        )
         if reply.disposition is MessageDisposition.JOINED:
             raise JoinedTurnError(
                 f"message {reply.message_id} joined open turn {reply.turn_number} and is "

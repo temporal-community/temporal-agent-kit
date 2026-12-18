@@ -56,6 +56,7 @@ from temporal_agent_kit.agent_protocol import (
     MessageContext,
     MessageDisposition,
     MessageHandlerEnd,
+    MessageSender,
     MidTurn,
     SubagentReplyReceived,
     TextMessage,
@@ -310,6 +311,49 @@ class LifecycleProbeAgent:
         return self._events
 
 
+def _ambient_sender() -> dict[str, str] | None:
+    """What a tool sees: the ambient context, read without the handler passing anything."""
+    ctx = agent.current_message_context()
+    return None if ctx is None or ctx.sender is None else ctx.sender.model_dump()
+
+
+async def _ambient_sender_in_a_task() -> dict[str, str] | None:
+    return _ambient_sender()
+
+
+@agent.defn
+class SenderProbeAgent:
+    """Reports the sender as its handler is given it and as code it runs reads it ambiently."""
+
+    @agent.init
+    def __init__(self, config: AgentConfig) -> None:
+        self._runner = AgentWorkflowRunner(
+            config,
+            stream=WorkflowStream(),
+            approval_policy_default=ToolApprovalPolicy.dangerously_skip_all(),
+        )
+        self._seen: list[dict[str, Any]] = []
+
+    @agent.accepts(mid_turn=MidTurn.ENQUEUE)
+    async def whoami(self, message: TextMessage, ctx: Injected[MessageContext]) -> TextReply:
+        """Record the sender, both injected and read ambiently."""
+        # A child task, as a tool an AI SDK integration dispatches may run in.
+        child = await asyncio.ensure_future(_ambient_sender_in_a_task())
+        self._seen.append(
+            {
+                "injected": None if ctx.sender is None else ctx.sender.model_dump(),
+                "ambient": _ambient_sender(),
+                "child_task": child,
+                "same_context": agent.current_message_context() == ctx,
+            }
+        )
+        return TextReply(text=message.text)
+
+    @workflow.query
+    def seen(self) -> list[dict[str, Any]]:
+        return self._seen
+
+
 @pytest_asyncio.fixture
 async def client_and_queue():
     """A time-skipping env (pydantic converter) with a worker hosting the probe."""
@@ -325,6 +369,7 @@ async def client_and_queue():
             MidTurnProbeAgent,
             NoEvaluatorProbeAgent,
             LifecycleProbeAgent,
+            SenderProbeAgent,
         ],
         # Unsandboxed so the test module's imports (pydantic, harness, pytest) don't
         # trip the workflow sandbox; the runner logic under test is unaffected.
@@ -1986,3 +2031,78 @@ async def test_resend_under_the_same_update_id_is_one_message(client_and_queue):
     assert await _wait_for_seen(handle, 2) == ["greet:Ada", "greet:Ada"]
     status = await handle.query(AGENT_STATUS_QUERY, result_type=AgentStatus)
     assert status.current_turn == 2 and status.pending_turns == []
+
+
+# ---------------------------------------------------------------------------
+# Sender: beside the payload, injected and ambient
+# ---------------------------------------------------------------------------
+
+
+async def _wait_for_sender_seen(handle: WorkflowHandle) -> list[dict[str, Any]]:
+    for _ in range(200):
+        seen = await handle.query("seen", result_type=list[dict[str, Any]])
+        if seen:
+            return seen
+        await asyncio.sleep(0.05)
+    raise AssertionError("the handler never ran")
+
+
+async def test_the_sender_reaches_the_handler_and_the_code_it_runs(client_and_queue):
+    client, task_queue = client_and_queue
+    handle = await _start(client, task_queue, SenderProbeAgent)
+    sender = MessageSender(platform="slack", user_id="U123")
+
+    await AgentClient(client, handle.id).submit_message("whoami", {"text": "hi"}, sender=sender)
+
+    expected = {"platform": "slack", "user_id": "U123", "bot_id": None}
+    assert await _wait_for_sender_seen(handle) == [
+        {"injected": expected, "ambient": expected, "child_task": expected, "same_context": True}
+    ]
+
+
+async def test_a_message_without_a_sender_has_none(client_and_queue):
+    client, task_queue = client_and_queue
+    handle = await _start(client, task_queue, SenderProbeAgent)
+
+    await _send(handle, "whoami", {"text": "hi"})
+
+    assert await _wait_for_sender_seen(handle) == [
+        {"injected": None, "ambient": None, "child_task": None, "same_context": True}
+    ]
+
+
+async def test_the_sender_stays_out_of_the_payload_and_the_handler_schema(client_and_queue):
+    """The model sees handler schemas and the stream carries payloads; neither may hold it."""
+    client, task_queue = client_and_queue
+    handle = await _start(client, task_queue, SenderProbeAgent)
+    agent_client = AgentClient(client, handle.id)
+
+    await agent_client.submit_message(
+        "whoami", {"text": "hi"}, sender=MessageSender(platform="slack", user_id="U123")
+    )
+    events = await _collect_until_turn_end(client, handle.id)
+
+    accepted = next(e.event for e in events if e.event.type == AgentEventType.MESSAGE_ACCEPTED)
+    assert accepted.payload == {"text": "hi"}
+    (whoami,) = [f for f in await agent_client.get_agent_interface() if f.name == "whoami"]
+    assert "sender" not in whoami.parameters.get("properties", {})
+
+
+def test_there_is_no_message_context_outside_a_handler():
+    assert agent.current_message_context() is None
+
+
+def test_an_envelope_from_an_older_caller_has_no_sender():
+    assert AgentMessage.model_validate({"type": "ask", "payload": {"text": "hi"}}).sender is None
+
+
+def test_both_sender_ids_are_optional():
+    def sender(raw: dict[str, str]) -> MessageSender | None:
+        return AgentMessage.model_validate({"type": "ask", "sender": raw}).sender
+
+    assert sender({"platform": "slack", "user_id": "U1"}) == MessageSender(
+        platform="slack", user_id="U1"
+    )
+    bot = sender({"platform": "slack", "bot_id": "B1"})
+    assert bot is not None and (bot.user_id, bot.bot_id) == (None, "B1")
+    assert sender({"platform": "slack"}) == MessageSender(platform="slack")

@@ -169,6 +169,50 @@ func expectInput(tc *mocks.Client, wfID string) *router.Input {
 	return &got
 }
 
+// A user's message carries the user as its sender. An allowed bot's carries the bot's ID,
+// and the person it names in on_behalf_of metadata: never the bot's own user account,
+// which the event also names, so a user ID is only ever a person.
+func TestHandleEventsSetsTheSenderToTheUserOrTheBot(t *testing.T) {
+	onBehalfOf := func(userID string) string {
+		return `,"metadata":{"event_type":"on_behalf_of","event_payload":{"user_id":"` + userID + `"}}`
+	}
+	cases := map[string]struct {
+		botID    string
+		metadata string
+		want     *protocol.Sender
+	}{
+		"user":        {"", "", &protocol.Sender{Platform: "slack", UserID: "U1"}},
+		"allowed bot": {"HCBOT1", "", &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
+		"allowed bot on behalf of a user": {
+			"HCBOT1", onBehalfOf("U7"), &protocol.Sender{Platform: "slack", UserID: "U7", BotID: "HCBOT1"},
+		},
+		"allowed bot naming its own user": {"HCBOT1", onBehalfOf("U1"), &protocol.Sender{Platform: "slack", BotID: "HCBOT1"}},
+		"allowed bot with other metadata": {
+			"HCBOT1", `,"metadata":{"event_type":"task_created","event_payload":{"user_id":"U7"}}`,
+			&protocol.Sender{Platform: "slack", BotID: "HCBOT1"},
+		},
+		"allowed bot with a non-string user": {
+			"HCBOT1", `,"metadata":{"event_type":"on_behalf_of","event_payload":{"user_id":7}}`,
+			&protocol.Sender{Platform: "slack", BotID: "HCBOT1"},
+		},
+		"user with on_behalf_of metadata": {"", onBehalfOf("U7"), &protocol.Sender{Platform: "slack", UserID: "U1"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			mockClient := mocks.NewClient(t)
+			got := expectInput(mockClient, "connector-default-slack:C1:100.000-100.000")
+			server := NewServer(mockClient, "task-queue", "", Options{BotUserID: testBotUserID, AllowedBotIDs: []string{"HCBOT1"}})
+
+			postEvent(t, server, `{
+				"type":"event_callback",
+				"event":{"type":"message","channel":"C1","user":"U1","bot_id":"`+c.botID+`","ts":"100.000","text":"<@BOT123> hi"`+c.metadata+`}
+			}`)
+
+			assert.Equal(t, c.want, got.Request.Sender)
+		})
+	}
+}
+
 func TestHandleEventsStripsTheBotMention(t *testing.T) {
 	mockClient := mocks.NewClient(t)
 	got := expectInput(mockClient, "connector-default-slack:C1:100.000-100.000")
@@ -242,6 +286,7 @@ func TestHandleInteractionsApprovalClick(t *testing.T) {
 	})
 
 	require.NotNil(t, got.Request.Approval)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.Equal(t, protocol.ApprovalDecision{
 		ToolID: "t1", ToolName: "search", Approved: true, Remember: true,
 		Reason: "Always allowed by <@U9> in Slack.",
@@ -268,6 +313,7 @@ func TestHandleInteractionsFormClick(t *testing.T) {
 
 	require.NotNil(t, got.Request.OpenForm)
 	assert.Equal(t, protocol.FormRequest{Handler: "set_model"}, *got.Request.OpenForm)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.JSONEq(t, `{"sessionId":"slack:C1:1.0","channel":"C1","threadTs":"1.0","userId":"U9","triggerId":"trig"}`, string(got.Address))
 }
 
@@ -329,6 +375,7 @@ func TestHandleInteractionsFormSubmission(t *testing.T) {
 	assert.Empty(t, response.Body.String(), "an empty 200 closes the modal")
 	require.NotNil(t, got.Request.Call)
 	assert.Equal(t, protocol.HandlerCall{Name: "configure", Payload: `{"count":3}`}, *got.Request.Call)
+	assert.Equal(t, &protocol.Sender{Platform: "slack", UserID: "U9"}, got.Request.Sender)
 	assert.JSONEq(t, `{"sessionId":"slack:C1:1.0","channel":"C1","threadTs":"1.0","userId":"U9"}`, string(got.Address))
 }
 

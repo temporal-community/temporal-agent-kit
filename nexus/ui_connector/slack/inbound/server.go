@@ -146,12 +146,13 @@ func (s *webhookServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if ev, ok := evt.InnerEvent.Data.(*slackevents.MessageEvent); ok {
 			// Return HTTP 200 for ignored events to prevent Slack retries.
 			if ev.BotID == "" || s.isAllowedBot(ev.BotID) {
+				sender := messageSender(ev, body)
 				mentioned := s.isMentioned(ev)
 				switch {
 				case mentioned:
-					s.signalIncomingMessage(r.Context(), ev, mentioned, s.isFirstContact(r.Context(), ev))
+					s.signalIncomingMessage(r.Context(), ev, sender, mentioned, s.isFirstContact(r.Context(), ev))
 				case ev.ThreadTimeStamp != "" && s.threadHasBotSession(r.Context(), ev.Channel, ev.ThreadTimeStamp):
-					s.signalIncomingMessage(r.Context(), ev, mentioned, false)
+					s.signalIncomingMessage(r.Context(), ev, sender, mentioned, false)
 				}
 			}
 		}
@@ -205,7 +206,7 @@ func (s *webhookServer) threadHasBotSession(ctx context.Context, channel, thread
 	return len(resp.GetExecutions()) > 0
 }
 
-func (s *webhookServer) signalIncomingMessage(ctx context.Context, ev *slackevents.MessageEvent, mentioned, firstContact bool) {
+func (s *webhookServer) signalIncomingMessage(ctx context.Context, ev *slackevents.MessageEvent, sender *protocol.Sender, mentioned, firstContact bool) {
 	threadRoot := ev.ThreadTimeStamp
 	if threadRoot == "" {
 		threadRoot = ev.TimeStamp
@@ -216,9 +217,62 @@ func (s *webhookServer) signalIncomingMessage(ctx context.Context, ev *slackeven
 		Sender:                  ev.User,
 		RequiresExistingSession: !mentioned,
 		FirstContact:            firstContact,
-	}}
+	}, Sender: sender}
 	addr := slack.Address{SessionID: sessionID, Channel: ev.Channel, ThreadTS: threadRoot, UserID: ev.User}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, sessionID, ev.TimeStamp), req, addr)
+}
+
+// OnBehalfOfEventType is the Slack message metadata event_type an allowed bot sets to name
+// the person it acts for: event_payload {"user_id": "U..."}. The bot posts it with
+// chat.postMessage's metadata argument.
+const OnBehalfOfEventType = "on_behalf_of"
+
+// messageSender returns the sender of a message event from a person or an allowed bot.
+// body is the event request, whose signature ServeHTTP has verified.
+//
+// A person's message carries the person's user ID. An allowed bot's carries its bot ID,
+// and the person the bot names in OnBehalfOfEventType metadata, if any. Slack verifies
+// only that the bot posted the message, not whom it acts for, so that user ID is the
+// bot's word. The event also names the bot's own user account; that is never used as
+// the user ID, so the user ID is only ever a person.
+func messageSender(ev *slackevents.MessageEvent, body []byte) *protocol.Sender {
+	if ev.BotID == "" {
+		return slackSender(ev.User)
+	}
+	sender := &protocol.Sender{Platform: "slack", BotID: ev.BotID}
+	if userID := onBehalfOf(body); userID != "" && userID != ev.User {
+		sender.UserID = userID
+	}
+	return sender
+}
+
+// onBehalfOf returns the user ID in a message event's OnBehalfOfEventType metadata, or
+// "" when there is none. slackevents.MessageEvent does not carry metadata, so it reads
+// the event body.
+func onBehalfOf(body []byte) string {
+	var envelope struct {
+		Event struct {
+			Metadata *slackapi.SlackMetadata `json:"metadata"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+	m := envelope.Event.Metadata
+	if m == nil || m.EventType != OnBehalfOfEventType {
+		return ""
+	}
+	userID, _ := m.EventPayload["user_id"].(string)
+	return strings.TrimSpace(userID)
+}
+
+// slackSender returns the user who sent a Slack request, or nil without a user ID. Call it
+// only with a user ID read from a request whose signature ServeHTTP has verified.
+func slackSender(userID string) *protocol.Sender {
+	if userID == "" {
+		return nil
+	}
+	return &protocol.Sender{Platform: "slack", UserID: userID}
 }
 
 func (s *webhookServer) startWorkflow(ctx context.Context, wfID string, req protocol.Request, addr slack.Address) {
@@ -318,7 +372,7 @@ func (s *webhookServer) handleApprovalClick(ctx context.Context, payload slackap
 		Approved: val.Approved,
 		Remember: val.Remember,
 		Reason:   reason,
-	}}
+	}, Sender: slackSender(payload.User.ID)}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, val.SessionID, "approval-"+val.ToolID), req, sessionAddress(val.SessionID))
 }
 
@@ -376,7 +430,11 @@ func (s *webhookServer) handleFormClick(ctx context.Context, payload slackapi.In
 	}
 	addr.UserID = payload.User.ID
 	addr.TriggerID = payload.TriggerID
-	req := protocol.Request{SessionID: val.SessionID, OpenForm: &protocol.FormRequest{Handler: val.Handler}}
+	req := protocol.Request{
+		SessionID: val.SessionID,
+		OpenForm:  &protocol.FormRequest{Handler: val.Handler},
+		Sender:    slackSender(payload.User.ID),
+	}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, val.SessionID, "form-"+payload.TriggerID), req, addr)
 }
 
@@ -402,7 +460,11 @@ func (s *webhookServer) handleFormSubmission(w http.ResponseWriter, ctx context.
 	addr := sessionAddress(meta.SessionID)
 	addr.ThreadTS = meta.ThreadID
 	addr.UserID = payload.User.ID
-	req := protocol.Request{SessionID: meta.SessionID, Call: &protocol.HandlerCall{Name: meta.Handler, Payload: body}}
+	req := protocol.Request{
+		SessionID: meta.SessionID,
+		Call:      &protocol.HandlerCall{Name: meta.Handler, Payload: body},
+		Sender:    slackSender(payload.User.ID),
+	}
 	s.startWorkflow(ctx, router.RouterWorkflowID(s.identity, meta.SessionID, "call-"+payload.View.ID), req, addr)
 	w.WriteHeader(http.StatusOK)
 }

@@ -28,6 +28,7 @@ from temporal_agent_kit.agent_protocol import (
     TURN_EVENTS_TOPIC,
     AgentConfig,
     AutoApprovalCriteria,
+    MessageSender,
     PendingApproval,
     PendingCallback,
     PendingTurn,
@@ -213,6 +214,15 @@ class AgentServiceHandler:
         start_data = (
             None if input.start_data is None else input.start_data.additional_properties
         )
+        sender = (
+            None
+            if input.sender is None
+            else MessageSender(
+                platform=input.sender.platform,
+                user_id=input.sender.user_id,
+                bot_id=input.sender.bot_id,
+            )
+        )
         try:
             # The Nexus request ID is the idempotency key: a retried operation re-issues the
             # same update and gets the original acceptance back rather than a second dispatch.
@@ -224,6 +234,7 @@ class AgentServiceHandler:
                 start_config=start_config,
                 start_data=start_data,
                 update_id=f"send-{ctx.request_id}",
+                sender=sender,
             )
         except MidTurnRejectedError as e:
             # The contract promises callers this cause's type, so they can tell a busy agent

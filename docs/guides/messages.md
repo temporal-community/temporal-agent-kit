@@ -97,6 +97,58 @@ async def user_text(self, msg: UserText, ctx: agent.Injected[MessageContext]) ->
         return await self._prompt(msg.text)
 ```
 
+#### Who sent the message
+
+A caller can say who a message is from by setting `sender` beside the payload:
+`AgentClient.submit_message(..., sender=MessageSender(platform="slack", user_id="U123"))`,
+or `sender` on the Nexus `sendAgentMessage` input. The Slack and Linear connectors
+set it from the platform's verified request. It never enters the payload, so it is
+not in any handler's schema and the model cannot set it.
+
+`user_id` is always a person, and `bot_id` is set when a bot or app sent the
+message:
+
+| `user_id` | `bot_id` | Meaning |
+| --- | --- | --- |
+| set | unset | A person sent it. |
+| unset | set | A bot sent it on its own account. |
+| set | set | A bot sent it on behalf of that person. |
+
+A bot's own user account is never recorded as `user_id`. When both are set, the
+platform verified only the bot: the person is whoever the bot says prompted it, so
+it is as trustworthy as the bot.
+
+The Slack connector accepts bot messages only from `AllowedBotIDs`, and sends one
+with the bot's `B…` ID. To name the person it acts for, the allowed bot posts the
+message with [message metadata](https://docs.slack.dev/messaging/message-metadata):
+
+```json
+{"event_type": "on_behalf_of", "event_payload": {"user_id": "U123"}}
+```
+
+The connector reads it only from an allowed bot's message, and ignores it when it
+names the bot's own user.
+
+The handler reads it as `ctx.sender`. A tool the model calls during the turn
+reads the same context with `agent.current_message_context()`:
+
+```python
+@agent.tool_defn()
+async def file_ticket(summary: str) -> str:
+    ctx = agent.current_message_context()
+    requester = ctx.sender.user_id if ctx and ctx.sender else None
+    ...
+```
+
+An agent whose Nexus adapter predates `sender` rejects it as an unknown field, so
+upgrade the agent before a caller that sets it, such as the Slack or Linear
+connector. An upgraded agent accepts messages without it.
+
+`sender` is `None` when the caller did not set it. Agent Kit does not check it:
+it is as trustworthy as whoever may send messages to the agent's workflow. The
+context is available only in workflow code. An activity sees `None`, so pass
+what it needs as an argument.
+
 ### Discovery
 
 The `agent_interface` query returns **every** handler — name, docstring, the

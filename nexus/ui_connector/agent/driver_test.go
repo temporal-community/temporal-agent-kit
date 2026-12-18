@@ -360,6 +360,34 @@ func TestStart_CallSendsPayloadVerbatim(t *testing.T) {
 	assert.NotNil(t, result.Handle)
 }
 
+// The sender goes beside the payload on every path that sends a message, and is absent
+// when the request has none.
+func TestStart_ForwardsTheSenderOutsideThePayload(t *testing.T) {
+	sender := &protocol.Sender{Platform: "slack", UserID: "U9"}
+	cases := map[string]protocol.Request{
+		"plain text":        {SessionID: "slack:C1:1.0", Sender: sender, Message: &protocol.Message{Text: "hi"}},
+		"handler from text": {SessionID: "slack:C1:1.0", Sender: sender, Message: &protocol.Message{Text: "/set_model model=smart"}},
+		"form call":         {SessionID: "slack:C1:1.0", Sender: sender, Call: &protocol.HandlerCall{Name: "set_model", Payload: `{"model":"fast"}`}},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			var got harnessgen.SendAgentMessageInput
+			start(t, agentService(sendOp(&got), interfaceOp(false)), req)
+			assert.Equal(t, &harnessgen.MessageSender{Platform: "slack", UserID: ptr("U9")}, got.Sender)
+			assert.NotContains(t, payloadJSON(t, got.Payload), "U9")
+		})
+	}
+
+	var got harnessgen.SendAgentMessageInput
+	start(t, agentService(sendOp(&got)), message("hi"))
+	assert.Nil(t, got.Sender)
+
+	bot := message("hi")
+	bot.Sender = &protocol.Sender{Platform: "slack", BotID: "B1"}
+	start(t, agentService(sendOp(&got)), bot)
+	assert.Equal(t, &harnessgen.MessageSender{Platform: "slack", BotID: ptr("B1")}, got.Sender)
+}
+
 func TestStart_OpenFormReturnsTheHandler(t *testing.T) {
 	result := start(t, agentService(interfaceOp(false)), protocol.Request{
 		SessionID: "slack:C1:1.0", OpenForm: &protocol.FormRequest{Handler: "set_model"},

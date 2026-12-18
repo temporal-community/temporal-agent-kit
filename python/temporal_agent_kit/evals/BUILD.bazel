@@ -12,6 +12,7 @@ py_library(
         ":eval_workflow",
         ":evaluators",
         ":experiment_builder",
+        ":suite_params",
         ":trajectory_activities",
         ":trial_usage",
     ],
@@ -36,6 +37,7 @@ py_library(
     deps = [
         ":agent_events",
         ":evaluators",
+        ":suite_params",
         ":trajectory_activities",
         ":trial_usage",
         "//python/temporal_agent_kit/agent_protocol:__init__",
@@ -123,7 +125,16 @@ py_library(
     deps = [
         ":agent_experiment",
         ":eval_workflow",
+        ":suite_params",
         "@pypi//pydantic",
         "@pypi//typing_extensions",
     ],
+)
+
+py_library(
+    name = "suite_params",
+    srcs = ["suite_params.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = ["@pypi//pydantic"],
 )

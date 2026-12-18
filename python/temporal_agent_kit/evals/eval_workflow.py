@@ -12,8 +12,7 @@ from inspect import Parameter, iscoroutinefunction, signature
 from math import isfinite
 from typing import Annotated, Any, ClassVar, Generic, Literal, cast, get_args, get_origin, overload
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, TypeAdapter
-from pydantic._internal._model_construction import ModelMetaclass
+from pydantic import BaseModel, Field, JsonValue, StrictFloat, StrictInt, TypeAdapter
 from pydantic_core import to_jsonable_python
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -31,6 +30,13 @@ from temporal_agent_kit.evals.evaluators import (
     EvaluatorInput,
     EvaluatorResult,
     _get_evaluator_name,
+)
+from temporal_agent_kit.evals.suite_params import (
+    EvalSuiteParams,
+    NoParams,
+    _ParamRef,
+    _decode_params,
+    _encode_params,
 )
 from temporal_agent_kit.evals.trajectory_activities import (
     AgentTurn,
@@ -50,8 +56,6 @@ __all__ = [
     "CustomCriterion",
     "EvalSuite",
     "EvalSuiteInput",
-    "EvalSuiteParams",
-    "NoParams",
     "Equals",
     "EvalSuiteResult",
     "eval_suite_defn",
@@ -72,39 +76,6 @@ _SUITE_DECLARATION = "__agent_kit_eval_suite__"
 
 _RETRY = RetryPolicy(maximum_attempts=3)
 _SuiteVerdict = Literal["pass", "fail", "incomplete", "unscored"]
-
-
-class _ParamsMeta(ModelMetaclass):
-    def __getattr__(cls, name: str) -> Any:
-        # Pydantic looks up inherited defaults before it installs the subclass's own fields.
-        if name in cls.__dict__.get("__pydantic_fields__", {}):
-            return _ParamRef(cls, name)
-        return super().__getattr__(name)
-
-
-class EvalSuiteParams(BaseModel, metaclass=_ParamsMeta):
-    """Read-only, typed parameters published by an eval suite."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        super().__pydantic_init_subclass__(**kwargs)
-        if cls.model_config.get("extra") != "forbid" or not cls.model_config.get("frozen"):
-            raise TypeError(f"{cls.__name__} must be frozen and forbid extra suite params")
-
-
-@dataclass(frozen=True)
-class _ParamRef:
-    model: type[EvalSuiteParams]
-    name: str
-
-    def __bool__(self) -> bool:
-        raise TypeError("Suite parameter references can only be used in a criterion")
-
-
-class NoParams(EvalSuiteParams):
-    """The parameter model for a suite with no tunable values."""
 
 
 _P = TypeVar("_P", bound=EvalSuiteParams, default=NoParams)
@@ -203,16 +174,6 @@ class CheckResult(BaseModel):
     error: str | None = None
 
 
-def _encode_params(params: EvalSuiteParams) -> dict[str, JsonValue]:
-    return params.model_dump(mode="json", round_trip=True, by_alias=True, exclude_unset=True)
-
-
-def _decode_params(
-    params_type: type[EvalSuiteParams], data: dict[str, JsonValue] | None
-) -> EvalSuiteParams:
-    return params_type.model_validate_json(json.dumps(data if data is not None else {}))
-
-
 class EvalSuiteInput(BaseModel):
     """The turn to score and any suite parameters supplied by the caller."""
 
@@ -279,8 +240,7 @@ def eval_suite_defn(
             raise TypeError(f"{suite.__name__} requires at least one check or observation")
 
         named_evaluators: dict[str, Evaluator[Any]] = {}
-        named_checks: dict[str, AtMost | Equals | Custom[Any, Any]] = {}
-        custom_with_params: set[str] = set()
+        named_checks: dict[str, _DeclaredCriterion] = {}
         for index, check in enumerate(checks):
             evaluator = getattr(check, "evaluator", None)
             evaluator_name = _get_evaluator_name(evaluator)
@@ -292,14 +252,13 @@ def eval_suite_defn(
             criterion = getattr(check, "criterion", None)
             if not isinstance(criterion, (AtMost, Equals, Custom)):
                 raise TypeError(f"{suite.__name__}: check {evaluator_name!r} requires a criterion")
-            if _check_criterion(criterion, params_type, evaluator_name):
-                custom_with_params.add(evaluator_name)
+            declared = _declare_criterion(criterion, params_type, evaluator_name)
             if evaluator_name in named_checks:
                 raise ValueError(
                     f"{suite.__name__}: evaluator {evaluator_name!r} is listed twice in checks"
                 )
             named_evaluators[evaluator_name] = cast(Evaluator[Any], evaluator)
-            named_checks[evaluator_name] = criterion
+            named_checks[evaluator_name] = declared
 
         for index, evaluator in enumerate(observations):
             evaluator_name = _get_evaluator_name(evaluator)
@@ -322,7 +281,6 @@ def eval_suite_defn(
             params=params_type,
             checks=named_checks,
             observations=tuple(name for name in named_evaluators if name not in named_checks),
-            custom_with_params=frozenset(custom_with_params),
         )
         suite.evaluators = tuple(named_evaluators.values())  # type: ignore[attr-defined]
         setattr(suite, _SUITE_DECLARATION, declaration)
@@ -333,11 +291,16 @@ def eval_suite_defn(
 
 
 @dataclass(frozen=True)
+class _DeclaredCriterion:
+    rule: AtMost | Equals | Custom[Any, Any]
+    takes_params: bool = False
+
+
+@dataclass(frozen=True)
 class _SuiteDeclaration:
     params: type[EvalSuiteParams]
-    checks: dict[str, AtMost | Equals | Custom[Any, Any]]
+    checks: dict[str, _DeclaredCriterion]
     observations: tuple[str, ...]
-    custom_with_params: frozenset[str]
 
 
 def is_eval_suite(cls: type) -> bool:
@@ -401,11 +364,11 @@ def _suite_spec(suite: type) -> tuple[str, _SuiteDeclaration]:
     return definition.name, declaration
 
 
-def _check_criterion(
+def _declare_criterion(
     criterion: AtMost | Equals | Custom[Any, Any],
     params_type: type[EvalSuiteParams],
     name: str,
-) -> bool:
+) -> _DeclaredCriterion:
     if isinstance(criterion, Custom):
         if not callable(criterion.fn) or iscoroutinefunction(criterion.fn):
             raise TypeError(f"Check {name!r} requires a synchronous custom criterion")
@@ -419,25 +382,24 @@ def _check_criterion(
             )
         if len(parameters) == 2 and params_type is NoParams:
             raise TypeError(f"Check {name!r} takes params but the suite has no params model")
-        return len(parameters) == 2
+        return _DeclaredCriterion(criterion, takes_params=len(parameters) == 2)
     ref = criterion.value
     if isinstance(ref, _ParamRef) and (
         not issubclass(params_type, ref.model) or ref.name not in params_type.model_fields
     ):
         raise TypeError(f"Check {name!r} references a field outside {params_type.__name__}")
-    return False
+    return _DeclaredCriterion(criterion)
 
 
 def _resolve_criterion(
-    criterion: AtMost | Equals | Custom[Any, Any],
-    params: EvalSuiteParams,
-    with_params: bool,
+    declared: _DeclaredCriterion, params: EvalSuiteParams
 ) -> tuple[Callable[[Any], object], Criterion]:
+    criterion = declared.rule
     if isinstance(criterion, Custom):
         fn = criterion.fn
         label = getattr(fn, "__qualname__", type(fn).__qualname__)
         record = CustomCriterion(operator="custom", name=label, description=criterion.description)
-        if with_params:
+        if declared.takes_params:
             fn_with_params = cast(Callable[[Any, Any], bool], fn)
             return lambda value: fn_with_params(value, params), record
         return cast(Callable[[Any], bool], fn), record
@@ -452,9 +414,7 @@ def _resolve_suite_checks(
     resolved = {}
     for name, criterion in declaration.checks.items():
         try:
-            resolved[name] = _resolve_criterion(
-                criterion, params, name in declaration.custom_with_params
-            )
+            resolved[name] = _resolve_criterion(criterion, params)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Check {name!r}: {exc}") from exc
     return resolved

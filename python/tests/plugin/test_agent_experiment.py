@@ -136,6 +136,11 @@ class ExperimentTestEvals(EvalSuite):
     observations = (reply_text,)
 
 
+@agent.eval_suite_defn(name="ExperimentTestEvals")
+class AlternateEvals(EvalSuite):
+    checks = (Check(count_replies, criterion=AtMost(0)),)
+
+
 @agent.evaluator_defn
 async def slow_reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
     """Hold the suite for a minute, long enough to stop the experiment while it scores."""
@@ -780,6 +785,38 @@ def test_builder_rejects_params_incompatible_with_a_criterion():
     with pytest.raises(
         ValueError, match="Task 'alpha': Check 'count_replies': AtMost requires a numeric threshold"
     ):
+        builder.build()
+
+
+@pytest.mark.parametrize("use_default", [True, False], ids=["default-and-override", "overrides-only"])
+def test_builder_rejects_distinct_suites_with_the_same_workflow_type(use_default):
+    builder = ExperimentBuilder(
+        agent="ExperimentTestAgent",
+        agent_task_queue="experiment-agents",
+        default_eval_suite=ExperimentTestEvals if use_default else None,
+    ).variant(AgentVariant(id="default"))
+    if use_default:
+        builder.task("alpha", handler="reply", payload={})
+    else:
+        builder.task("alpha", handler="reply", payload={}, eval_suite=ExperimentTestEvals)
+    builder.task("beta", handler="reply", payload={}, eval_suite=AlternateEvals)
+
+    with pytest.raises(
+        ValueError, match="Task 'beta': Workflow Type 'ExperimentTestEvals'.*AlternateEvals"
+    ):
+        builder.build()
+
+
+def test_builder_reports_all_tasks_missing_a_suite():
+    builder = (
+        ExperimentBuilder(agent="ExperimentTestAgent", agent_task_queue="experiment-agents")
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={})
+        .task("scored", handler="reply", payload={}, eval_suite=ExperimentTestEvals)
+        .task("beta", handler="reply", payload={})
+    )
+
+    with pytest.raises(ValidationError, match="tasks missing an eval suite: alpha, beta"):
         builder.build()
 
 

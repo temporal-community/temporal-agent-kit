@@ -9,14 +9,12 @@ from pydantic import JsonValue, ValidationError
 from typing_extensions import TypeVar
 
 from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, AgentVariant, ExperimentTask
-from temporal_agent_kit.evals.eval_workflow import (
-    EvalSuite,
+from temporal_agent_kit.evals.eval_workflow import EvalSuite, _resolve_suite_checks, _suite_spec
+from temporal_agent_kit.evals.suite_params import (
     EvalSuiteParams,
     NoParams,
     _decode_params,
     _encode_params,
-    _resolve_suite_checks,
-    _suite_spec,
 )
 
 _D = TypeVar("_D", bound=EvalSuiteParams, default=NoParams)
@@ -83,10 +81,9 @@ class ExperimentBuilder(Generic[_D]):
         eval_suite: type[EvalSuite[Any]] | None = None,
         eval_params: EvalSuiteParams | None = None,
     ) -> Self:
-        suite_name = _suite_spec(eval_suite)[0] if eval_suite is not None else None
         self._tasks.append(
             _Task(
-                ExperimentTask(id=id, handler=handler, payload=payload, eval_suite=suite_name),
+                ExperimentTask(id=id, handler=handler, payload=payload),
                 eval_suite,
                 eval_params,
             )
@@ -95,36 +92,56 @@ class ExperimentBuilder(Generic[_D]):
 
     def build(self) -> AgentExperimentInput:
         default = self._default_suite
-        default_name = _suite_spec(default)[0] if default is not None else None
-        request = AgentExperimentInput(
+        default_spec = _suite_spec(default) if default is not None else None
+        suites_by_name: dict[str, type[EvalSuite[Any]]] = {}
+        tasks: list[ExperimentTask] = []
+        for task in self._tasks:
+            suite = task.suite or default
+            if suite is None:
+                # The matrix validator reports all tasks missing a suite together.
+                tasks.append(task.data.model_copy())
+                continue
+            name, declaration = (
+                default_spec if suite is default and default_spec is not None else _suite_spec(suite)
+            )
+            registered = suites_by_name.setdefault(name, suite)
+            if registered is not suite:
+                raise ValueError(
+                    f"Task {task.data.id!r}: Workflow Type {name!r} is used by both "
+                    f"{registered.__module__}.{registered.__qualname__} and "
+                    f"{suite.__module__}.{suite.__qualname__}"
+                )
+            params_type = declaration.params
+            params = task.params
+            if params is not None and not isinstance(params, params_type):
+                raise TypeError(
+                    f"Task {task.data.id!r} uses {name}, which requires {params_type.__name__}"
+                )
+            data = _encode_params(params) if params is not None else None
+            try:
+                validated_params = _decode_params(params_type, data)
+            except ValidationError as exc:
+                raise ValueError(f"Invalid eval params for task {task.data.id!r}: {exc}") from exc
+            try:
+                _resolve_suite_checks(declaration, validated_params)
+            except ValueError as exc:
+                raise ValueError(f"Task {task.data.id!r}: {exc}") from exc
+            tasks.append(
+                task.data.model_copy(
+                    update={
+                        "eval_suite": name if task.suite is not None else None,
+                        "eval_params": data,
+                    }
+                )
+            )
+        return AgentExperimentInput(
             agent=self._agent,
             agent_task_queue=self._agent_task_queue,
-            default_eval_suite=default_name,
-            tasks=[task.data.model_copy() for task in self._tasks],
+            default_eval_suite=default_spec[0] if default_spec is not None else None,
+            tasks=tasks,
             variants=list(self._variants),
             repetitions=self._repetitions,
             max_concurrency=self._max_concurrency,
             trial_timeout_seconds=self._trial_timeout_seconds,
             stream_model_deltas=self._stream_model_deltas,
         )
-        for task, wire_task in zip(self._tasks, request.tasks, strict=True):
-            suite = task.suite or default
-            assert suite is not None
-            name, declaration = _suite_spec(suite)
-            params_type = declaration.params
-            params = task.params
-            if params is not None and not isinstance(params, params_type):
-                raise TypeError(
-                    f"Task {wire_task.id!r} uses {name}, which requires {params_type.__name__}"
-                )
-            data = _encode_params(params) if params is not None else None
-            try:
-                validated_params = _decode_params(params_type, data)
-            except ValidationError as exc:
-                raise ValueError(f"Invalid eval params for task {wire_task.id!r}: {exc}") from exc
-            try:
-                _resolve_suite_checks(declaration, validated_params)
-            except ValueError as exc:
-                raise ValueError(f"Task {wire_task.id!r}: {exc}") from exc
-            wire_task.eval_params = data
-        return request

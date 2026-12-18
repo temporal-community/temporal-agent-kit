@@ -45,13 +45,12 @@ from temporal_agent_kit.evals.eval_workflow import (
     CustomCriterion,
     EvalSuite,
     EvalSuiteInput,
-    EvalSuiteParams,
-    NoParams,
     Equals,
     EvalSuiteResult,
 )
 from temporal_agent_kit.evals.experiment_builder import ExperimentBuilder
 from temporal_agent_kit.evals.evaluators import EvaluatorInput, EvaluatorResult
+from temporal_agent_kit.evals.suite_params import EvalSuiteParams, NoParams
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import (
     ModelPriceRef,

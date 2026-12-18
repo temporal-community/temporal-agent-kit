@@ -148,7 +148,7 @@ export function draftRequest(
   return {
     request: {
       agent: agent!.key,
-      eval_suite: draft.suite,
+      default_eval_suite: draft.suite,
       tasks,
       variants,
       repetitions: Number(draft.repetitions),

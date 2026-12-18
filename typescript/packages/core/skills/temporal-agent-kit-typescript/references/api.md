@@ -133,19 +133,19 @@ key:
 ```bash
 curl --fail-with-body http://localhost:8000/api/experiments \
   -H 'Content-Type: application/json' \
-  -d '{"agent":"openai-hello","eval_suite":"openai-hello-evals",
+  -d '{"agent":"openai-hello","default_eval_suite":"openai-hello-evals",
        "tasks":[{"id":"weather","handler":"ask","payload":{"text":"Weather in Paris?"}}],
        "variants":[{"id":"default"}],"repetitions":2}'
 ```
 
 A task can name its own suite by registry key in `eval_suite`, and tune it with `eval_params`.
-Without a default `eval_suite`, every task names its own. Each suite runs on the task queue it was
+Without a `default_eval_suite`, every task names its own. Each suite runs on the task queue it was
 registered with, and the experiment on the default suite's queue, or else the first task's suite's:
 
 ```bash
 curl --fail-with-body http://localhost:8000/api/experiments \
   -H 'Content-Type: application/json' \
-  -d '{"agent":"openai-hello","eval_suite":"openai-hello-evals",
+  -d '{"agent":"openai-hello","default_eval_suite":"openai-hello-evals",
        "tasks":[{"id":"brief","handler":"ask","payload":{"text":"Weather in Paris?"},
                  "eval_params":{"max_words":20}},
                 {"id":"refund","handler":"ask","payload":{"text":"Can I get a refund?"},

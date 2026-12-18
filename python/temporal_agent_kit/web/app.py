@@ -149,7 +149,7 @@ class StartExperimentRequestBody(ExperimentStart):
     model_config = ConfigDict(extra="forbid")
 
     agent: str
-    eval_suite: str | None = None
+    default_eval_suite: str | None = None
 
 
 class CreateSessionRequestBody(BaseModel):
@@ -496,10 +496,10 @@ def create_agent_kit_app(
         if agent is None:
             raise UnknownAgent(req.agent)
         suite = None
-        if req.eval_suite is not None:
-            suite = registry.eval_suite(req.eval_suite)
+        if req.default_eval_suite is not None:
+            suite = registry.eval_suite(req.default_eval_suite)
             if suite is None:
-                raise UnknownEvalSuite(req.eval_suite)
+                raise UnknownEvalSuite(req.default_eval_suite)
         try:
             run = await start_experiment(app.state.temporal, registry, agent, suite, req)
         except ValidationError as exc:

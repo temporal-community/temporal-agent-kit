@@ -198,7 +198,7 @@ def _http(
 def _body(handler: str = "reply", **fields: Any) -> dict[str, Any]:
     return {
         "agent": "route-agent",
-        "eval_suite": "route-evals",
+        "default_eval_suite": "route-evals",
         "tasks": [{"id": "alpha", "handler": handler, "payload": {"text": "alpha"}}],
         "variants": [{"id": "default"}, {"id": "terse", "start_data": {"style": "terse"}}],
         "repetitions": 2,
@@ -330,7 +330,7 @@ async def test_a_running_experiment_id_cannot_start_another(env, task_queue) -> 
     ("fields", "status", "error"),
     [
         ({"agent": "nobody"}, 404, "unknown_agent"),
-        ({"eval_suite": "nothing"}, 404, "unknown_eval_suite"),
+        ({"default_eval_suite": "nothing"}, 404, "unknown_eval_suite"),
     ],
     ids=["unknown-agent", "unknown-suite"],
 )
@@ -365,7 +365,7 @@ async def test_retired_agents_and_suites_start_no_experiments(
         {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
         {"repetitions": 0},
         {"unexpected": True},
-        {"eval_suite": None},
+        {"default_eval_suite": None},
     ],
     ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "no-suite-for-a-task"],
 )
@@ -398,7 +398,7 @@ async def test_tasks_name_their_own_suites_by_key_and_each_runs_on_its_queue(
     ]
     if with_default:
         tasks.append({"id": "gamma", "handler": "reply", "payload": {}})
-    body = _body(tasks=tasks) if with_default else _body(tasks=tasks, eval_suite=None)
+    body = _body(tasks=tasks) if with_default else _body(tasks=tasks, default_eval_suite=None)
     async with _http(env, task_queue, other_suites=other_suites) as http:
         started = await http.post("/api/experiments", json=body)
         assert started.status_code == 200, started.text
@@ -458,7 +458,7 @@ async def test_task_suites_are_checked_before_an_experiment_starts(
 async def test_a_retired_task_suite_starts_nothing(env, task_queue) -> None:
     tasks = [{"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "route-evals"}]
     async with _http(env, task_queue, suite_retired=True) as http:
-        response = await http.post("/api/experiments", json=_body(tasks=tasks, eval_suite=None))
+        response = await http.post("/api/experiments", json=_body(tasks=tasks, default_eval_suite=None))
 
     assert response.status_code == 409
     assert response.json()["error"] == "eval_suite_retired"

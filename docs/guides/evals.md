@@ -403,16 +403,6 @@ result = await client.execute_workflow(
 The brief task uses a 20-word limit and the standard task uses the suite's default of 60.
 A stand-alone suite also takes `EvalSuiteInput`. Supply its params there or let the suite use its defaults.
 
-### Upgrade existing eval callers
-
-Declare existing suites as `EvalSuite` subclasses and pass `criterion=` to `Check`. Wrap custom
-functions with `Custom` and start suites with `EvalSuiteInput(source=turn)`. Use
-`ExperimentBuilder` in Python and `default_eval_suite` for serialized workflow input.
-Result schema version 2 records each resolved `criterion` and the suite's `params`.
-
-Finish old suite runs before upgrading. Deploy experiment and suite workers together so they
-agree on the child workflow input and result shape.
-
 ### Experiment results
 
 The workflow returns `AgentExperimentResult` with four fields.

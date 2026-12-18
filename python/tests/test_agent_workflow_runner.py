@@ -889,6 +889,20 @@ async def test_teardown_runs_when_the_workflow_is_cancelled(client_and_queue):
 # ---------------------------------------------------------------------------
 
 
+async def test_react_loop_requires_tool_id_before_first_model_call():
+    runner = MagicMock(spec=AgentWorkflowRunner)
+    tool = MagicMock()
+
+    @agent.react_loop()
+    async def loop() -> None:
+        AgentWorkflowRunner.run_tool(runner, tool)
+
+    with pytest.raises(ValueError, match="tool_id is required"):
+        await loop()
+
+    tool.assert_not_called()
+
+
 def test_a_tool_call_closed_after_eviction_unwinds_quietly(monkeypatch):
     class _Park:
         def __await__(self):

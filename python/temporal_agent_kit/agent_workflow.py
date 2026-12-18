@@ -3531,6 +3531,9 @@ class AgentWorkflowRunner:
         object so ``tool_start`` means "now executing."
         """
         if tool_id is None:
+            if isinstance(_SCOPE.get(), ModelInteractionScope):
+                raise ValueError("tool_id is required inside a ReAct loop; pass the model's tool call ID")
+
             tool_id = _new_scope_id("tool")
 
         if inspect.ismethod(tool_callable) and getattr(tool_callable, "__agent_activity_tool__", False):

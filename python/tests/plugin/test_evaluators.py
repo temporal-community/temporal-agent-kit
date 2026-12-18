@@ -90,7 +90,11 @@ with workflow.unsafe.imports_passed_through():
     ("expected", "actual", "matches"),
     [
         pytest.param({"a": 1, "b": 2}, {"b": 2, "a": 1.0}, True, id="object-order-and-numbers"),
-        pytest.param([True, False], [1, 0], True, id="booleans-and-numbers"),
+        pytest.param([True, False], [1, 0], False, id="booleans-are-not-numbers"),
+        pytest.param(1, True, False, id="number-is-not-boolean"),
+        pytest.param(1, 1.0, True, id="numbers-by-value"),
+        pytest.param({"a": 1}, {"a": 1, "b": 2}, False, id="extra-key"),
+        pytest.param([1], 1, False, id="array-and-scalar"),
         pytest.param([True, False], [False, True], False, id="list-order"),
         pytest.param({"answer": None}, {"answer": None}, True, id="nested-null"),
         pytest.param(None, "null", False, id="null-and-string"),
@@ -315,7 +319,7 @@ def test_suite_rejects_invalid_evaluator_declarations():
 
         @agent.eval_suite_defn
         class AsyncRule(EvalSuite):
-            checks = (Check(count_failed_tools, criterion=Custom(async_rule)),)
+            checks = (Check(count_failed_tools, criterion=Custom(async_rule, description="Async rule")),)
 
     with pytest.raises(TypeError, match="Empty requires at least one check or observation"):
 

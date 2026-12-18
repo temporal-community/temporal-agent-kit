@@ -12,7 +12,8 @@ from __future__ import annotations
 import uuid
 from typing import Literal, TypeGuard, get_args
 
-from pydantic import BaseModel, ValidationError
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, JsonValue, ValidationError
 from temporalio.client import (
     Client,
     WorkflowExecution,
@@ -104,6 +105,22 @@ class UnknownSession(LookupError):
         super().__init__(f"No session {workflow_id!r} of a registered agent.")
 
 
+class InvalidEvalParams(ValueError):
+    """Eval params that do not fit the suite's published params schema."""
+
+
+def eval_params_errors(suite: EvalSuiteDescriptor, params: dict[str, JsonValue]) -> list[str]:
+    """Why ``params`` do not fit ``suite``'s params schema: empty when they do. The suite
+    validates them again, strictly, when it runs."""
+    if suite.params_schema is None:
+        return [f"{suite.key!r} publishes no params schema"]
+    validator = Draft202012Validator(suite.params_schema)
+    return [
+        f"{error.json_path}: {error.message}"
+        for error in sorted(validator.iter_errors(params), key=lambda error: error.json_path)
+    ]
+
+
 def eval_runs_query(registry: AgentRegistry) -> str:
     """The visibility query matching every run of ``registry``'s eval suites.
 
@@ -123,15 +140,19 @@ async def start_eval_run(
     *,
     session_id: str,
     turn_number: int,
+    params: dict[str, JsonValue] | None = None,
 ) -> EvalRun:
     """Start ``suite`` on turn ``turn_number`` of ``session_id``'s current run.
 
     ``session_id`` must be a session of one of ``registry``'s agents, matched on workflow type and
     task queue as the session list matches them. The suite checks the turn itself and fails when
-    it has not completed.
+    it has not completed. Raises :class:`InvalidEvalParams` for ``params`` the suite's params
+    schema refuses.
     """
     if suite.retired:
         raise EvalSuiteRetired(suite.key)
+    if params is not None and (errors := eval_params_errors(suite, params)):
+        raise InvalidEvalParams(f"Invalid eval params for {suite.key!r}: " + "; ".join(errors))
     try:
         session = await temporal.get_workflow_handle(session_id).describe()
     except RPCError as exc:
@@ -144,7 +165,7 @@ async def start_eval_run(
     source = AgentTurn(workflow_id=session_id, run_id=session.run_id, turn_number=turn_number)
     handle = await temporal.start_workflow(
         suite.workflow_type,
-        EvalSuiteInput(source=source),
+        EvalSuiteInput(source=source, params=params),
         id=f"eval-{uuid.uuid4()}",
         task_queue=suite.task_queue,
     )

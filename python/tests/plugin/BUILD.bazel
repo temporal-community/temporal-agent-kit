@@ -75,6 +75,8 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:agent_experiment",
+        "//python/temporal_agent_kit/evals:eval_workflow",
+        "//python/temporal_agent_kit/evals:suite_params",
         "//python/temporal_agent_kit/evals:trial_usage",
         "//python/tests:conftest",
         "@pypi//pydantic",

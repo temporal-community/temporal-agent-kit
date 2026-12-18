@@ -139,12 +139,36 @@ async def task_queue(env: WorkflowEnvironment) -> AsyncIterator[str]:
         yield task_queue
 
 
+def _suite(
+    task_queue: str, key: str = "route-evals", workflow_type: str = _SUITE_TYPE
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "workflow_type": workflow_type,
+        "task_queue": task_queue,
+        "label": "Route evals",
+        "description": "Scores the agent.",
+        "schema": {
+            "eval_suite": workflow_type,
+            "source": "tests:ExperimentRouteEvals",
+            "checks": ["passes"],
+            "observations": [],
+            "params": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"limit": {"type": "integer", "default": 5}},
+            },
+        },
+    }
+
+
 def _http(
     env: WorkflowEnvironment,
     task_queue: str,
     *,
     agent_retired: bool = False,
     suite_retired: bool = False,
+    other_suites: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
 ) -> httpx.AsyncClient:
     agent = registered_agent(
         AgentRegistration(
@@ -156,24 +180,14 @@ def _http(
         )
     ).model_copy(update={"retired": agent_retired})
     suite = registered_eval_suite(
-        EvalSuiteRegistration.model_validate(
-            {
-                "key": "route-evals",
-                "workflow_type": _SUITE_TYPE,
-                "task_queue": task_queue,
-                "label": "Route evals",
-                "description": "Scores the agent.",
-                "schema": {
-                    "eval_suite": _SUITE_TYPE,
-                    "source": "tests:ExperimentRouteEvals",
-                    "checks": ["passes"],
-                    "observations": [],
-                },
-            }
-        )
+        EvalSuiteRegistration.model_validate(_suite(task_queue))
     ).model_copy(update={"retired": suite_retired})
+    suites = [
+        suite,
+        *(registered_eval_suite(EvalSuiteRegistration.model_validate(s)) for s in other_suites),
+    ]
     store = InMemoryRegistryStore(
-        RegistrySnapshot(agents={agent.key: agent}, eval_suites={suite.key: suite})
+        RegistrySnapshot(agents={agent.key: agent}, eval_suites={s.key: s for s in suites})
     )
     app = create_agent_kit_app(registry_store=in_memory_registry_store(store))
     app.state.temporal = env.client
@@ -351,10 +365,9 @@ async def test_retired_agents_and_suites_start_no_experiments(
         {"tasks": [{"id": "same", "handler": "reply", "payload": {}}] * 2},
         {"repetitions": 0},
         {"unexpected": True},
-        {"tasks": [{"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "OtherSuite"}]},
-        {"tasks": [{"id": "alpha", "handler": "reply", "payload": {}, "eval_params": {"limit": 3}}]},
+        {"eval_suite": None},
     ],
-    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "task-suite", "task-params"],
+    ids=["duplicate-task-ids", "zero-repetitions", "unknown-field", "no-suite-for-a-task"],
 )
 async def test_an_invalid_matrix_is_a_422(env, task_queue, fields) -> None:
     async with _http(env, task_queue) as http:
@@ -362,6 +375,126 @@ async def test_an_invalid_matrix_is_a_422(env, task_queue, fields) -> None:
 
     assert response.status_code == 422, response.text
     assert "detail" in response.json()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("with_default", [True, False], ids=["with-default", "without-default"])
+async def test_tasks_name_their_own_suites_by_key_and_each_runs_on_its_queue(
+    env, task_queue, with_default
+) -> None:
+    other_suites = [
+        _suite(task_queue, key="same-queue-evals", workflow_type="SameQueueEvals"),
+        _suite("billing-evals", key="billing-evals", workflow_type="BillingEvals"),
+    ]
+    tasks = [
+        {"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "same-queue-evals"},
+        {
+            "id": "beta",
+            "handler": "reply",
+            "payload": {},
+            "eval_suite": "billing-evals",
+            "eval_params": {"limit": 2},
+        },
+    ]
+    if with_default:
+        tasks.append({"id": "gamma", "handler": "reply", "payload": {}})
+    body = _body(tasks=tasks) if with_default else _body(tasks=tasks, eval_suite=None)
+    async with _http(env, task_queue, other_suites=other_suites) as http:
+        started = await http.post("/api/experiments", json=body)
+        assert started.status_code == 200, started.text
+        detail = await _closed(http, started.json()["workflow_id"])
+
+    request = detail["input"]
+    assert request["default_eval_suite"] == (_SUITE_TYPE if with_default else None)
+    assert [task.get("eval_suite") for task in request["tasks"]] == [
+        "SameQueueEvals",
+        "BillingEvals",
+        *([None] if with_default else []),
+    ]
+    assert request["tasks"][1]["eval_params"] == {"limit": 2}
+    # The experiment runs on the first suite's queue, so only the billing suite is listed.
+    assert request["eval_task_queues"] == {"BillingEvals": "billing-evals"}
+    assert detail["experiment"]["summary"]["eval_suite"] is None
+    execution = await env.client.get_workflow_handle(started.json()["workflow_id"]).describe()
+    assert execution.task_queue == task_queue
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize(
+    ("other_suites", "task_fields", "status", "error"),
+    [
+        pytest.param([], {"eval_suite": "nothing"}, 404, "unknown_eval_suite", id="unknown"),
+        pytest.param(
+            [_suite("q", key="limited-evals", workflow_type="LimitedEvals")],
+            {"eval_suite": "limited-evals", "eval_params": {"limit": True}},
+            422,
+            "invalid_eval_params",
+            id="params-for-the-task-suite",
+        ),
+        pytest.param(
+            [_suite("elsewhere", key="moved-evals")],
+            {"eval_suite": "moved-evals"},
+            422,
+            "eval_suite_conflict",
+            id="one-type-two-queues",
+        ),
+    ],
+)
+async def test_task_suites_are_checked_before_an_experiment_starts(
+    env, task_queue, other_suites, task_fields, status, error
+) -> None:
+    tasks = [
+        {"id": "alpha", "handler": "reply", "payload": {}, **task_fields},
+        {"id": "beta", "handler": "reply", "payload": {}, "eval_suite": "route-evals"},
+    ]
+    async with _http(env, task_queue, other_suites=other_suites) as http:
+        response = await http.post("/api/experiments", json=_body(tasks=tasks))
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"] == error
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_retired_task_suite_starts_nothing(env, task_queue) -> None:
+    tasks = [{"id": "alpha", "handler": "reply", "payload": {}, "eval_suite": "route-evals"}]
+    async with _http(env, task_queue, suite_retired=True) as http:
+        response = await http.post("/api/experiments", json=_body(tasks=tasks, eval_suite=None))
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "eval_suite_retired"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_task_params_the_suite_schema_accepts_reach_the_experiment(env, task_queue) -> None:
+    tasks = [{"id": "alpha", "handler": "reply", "payload": {}, "eval_params": {"limit": 3}}]
+    async with _http(env, task_queue) as http:
+        started = await http.post("/api/experiments", json=_body(tasks=tasks))
+        assert started.status_code == 200, started.text
+        detail = await _closed(http, started.json()["workflow_id"])
+
+    assert detail["input"]["tasks"][0]["eval_params"] == {"limit": 3}
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize(
+    ("params", "reason"),
+    [
+        pytest.param({"limit": True}, "$.limit: True is not of type 'integer'", id="boolean"),
+        pytest.param({"limit": "3"}, "$.limit: '3' is not of type 'integer'", id="string"),
+        pytest.param({"limt": 3}, "Additional properties are not allowed", id="unknown-param"),
+    ],
+)
+async def test_task_params_the_suite_schema_refuses_start_nothing(
+    env, task_queue, params, reason
+) -> None:
+    tasks = [{"id": "alpha", "handler": "reply", "payload": {}, "eval_params": params}]
+    async with _http(env, task_queue) as http:
+        response = await http.post("/api/experiments", json=_body(tasks=tasks))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["error"] == "invalid_eval_params"
+    assert "task 'alpha'" in body["message"] and reason in body["message"]
 
 
 @pytest.mark.asyncio(loop_scope="module")

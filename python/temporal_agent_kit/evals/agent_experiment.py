@@ -103,6 +103,17 @@ class AgentExperimentInput(BaseModel):
     agent: str = Field(min_length=1)
     agent_task_queue: str = Field(min_length=1)
     default_eval_suite: str | None = Field(default=None, min_length=1)
+    default_eval_task_queue: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The task queue of the default suite's worker. The experiment's own task "
+        "queue when unset.",
+    )
+    eval_task_queues: dict[str, str] = Field(
+        default_factory=dict,
+        description="Task queues of other suites' workers, by suite workflow type. A suite not "
+        "listed runs on the experiment's own task queue.",
+    )
     tasks: list[ExperimentTask] = Field(min_length=1)
     variants: list[AgentVariant] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
@@ -125,7 +136,23 @@ class AgentExperimentInput(BaseModel):
             missing = [task.id for task in self.tasks if task.eval_suite is None]
             if missing:
                 raise ValueError(f"tasks missing an eval suite: {', '.join(missing)}")
+            if self.default_eval_task_queue is not None:
+                raise ValueError("default_eval_task_queue requires a default_eval_suite")
+        used = {task.eval_suite for task in self.tasks if task.eval_suite is not None}
+        unused = sorted(set(self.eval_task_queues) - used)
+        if unused:
+            raise ValueError(f"eval_task_queues names suites no task uses: {', '.join(unused)}")
+        if any(not queue for queue in self.eval_task_queues.values()):
+            raise ValueError("eval_task_queues requires non-empty task queues")
         return self
+
+    def eval_task_queue(self, task: ExperimentTask) -> str | None:
+        """The task queue of the suite that scores ``task``: ``None`` for the experiment's own."""
+        if task.eval_suite is not None and task.eval_suite in self.eval_task_queues:
+            return self.eval_task_queues[task.eval_suite]
+        if task.eval_suite is None or task.eval_suite == self.default_eval_suite:
+            return self.default_eval_task_queue
+        return None
 
 
 class ExperimentSummary(BaseModel):
@@ -351,6 +378,7 @@ class AgentExperiment:
                     cast(str, trial.task.eval_suite or request.default_eval_suite),
                     EvalSuiteInput(source=source, params=trial.task.eval_params),
                     id=f"{trial_id}/eval",
+                    task_queue=request.eval_task_queue(trial.task),
                     result_type=EvalSuiteResult,
                     id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
                     execution_timeout=timeout,

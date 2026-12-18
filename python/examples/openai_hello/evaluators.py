@@ -199,7 +199,10 @@ class OpenAIHelloEvals(EvalSuite[OpenAIHelloEvalParams]):
     checks = (
         Check(
             full_context_understanding,
-            criterion=Custom(lambda value: value is ContextJudgment.PASS),
+            criterion=Custom(
+                lambda value: value is ContextJudgment.PASS,
+                description="The judge finds the reply consistent with the conversation",
+            ),
         ),
         Check(reply_word_count, criterion=AtMost(OpenAIHelloEvalParams.max_words)),
     )

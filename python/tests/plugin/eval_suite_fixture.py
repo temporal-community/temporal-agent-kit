@@ -120,13 +120,13 @@ class BrevityAndErrorEvals(EvalSuite):
 class LongReplyEvals(EvalSuite):
     checks = (
         Check(reply_word_count, criterion=AtMost(200)),
-        Check(collect_reply_facts, criterion=Custom(lambda facts: facts.characters > 0)),
+        Check(collect_reply_facts, criterion=Custom(lambda facts: facts.characters > 0, description="Reply has text")),
     )
 
 
 @agent.eval_suite_defn
 class BrokenRuleEvals(EvalSuite):
-    checks = (Check(collect_reply_facts, criterion=Custom(_broken_rule)),)
+    checks = (Check(collect_reply_facts, criterion=Custom(_broken_rule, description="Always raises")),)
     observations = (reply_word_count,)
 
 
@@ -138,10 +138,13 @@ class ObservationOnlyEvals(EvalSuite):
 @agent.eval_suite_defn(name="ScriptedAgentEvals")
 class ScriptedAgentEvals(EvalSuite):
     checks = (
-        Check(inline_reply_length, criterion=Custom(lambda length: length > 0)),
+        Check(inline_reply_length, criterion=Custom(lambda length: length > 0, description="Reply has text")),
         Check(
             full_context_understanding,
-            criterion=Custom(lambda value: value is ContextJudgment.PASS),
+            criterion=Custom(
+                lambda value: value is ContextJudgment.PASS,
+                description="Judge accepts the reply",
+            ),
         ),
         Check(reply_word_count, criterion=AtMost(40)),
     )

@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from temporalio.api.common.v1 import Payload
 from temporalio.client import (
     Client,
@@ -44,8 +44,11 @@ from temporal_agent_kit.web.evals import (
     UNREADABLE_RESULT,
     EvalRunFailure,
     EvalSuiteRetired,
+    InvalidEvalParams,
+    eval_params_errors,
     run_failure,
 )
+from temporal_agent_kit.web.registry_changes import UnknownEvalSuite
 from temporal_agent_kit.web.registry import AgentDescriptor, AgentRegistry, EvalSuiteDescriptor
 from temporal_agent_kit.web.sessions import (
     MAX_PAGE_SIZE,
@@ -94,10 +97,23 @@ class ExperimentRunDetail(BaseModel):
     failure: EvalRunFailure | None = None
 
 
-class ExperimentStart(BaseModel):
-    """A matrix to run, with the agent and suite already resolved from the registry."""
+class ExperimentStartTask(BaseModel):
+    """One task of an experiment started from the web route. ``eval_suite`` names a registered
+    suite by key, as the request's own ``eval_suite`` does."""
 
-    tasks: list[ExperimentTask]
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    handler: str = Field(min_length=1)
+    payload: dict[str, JsonValue]
+    eval_suite: str | None = Field(default=None, min_length=1)
+    eval_params: dict[str, JsonValue] | None = None
+
+
+class ExperimentStart(BaseModel):
+    """A matrix to run, with the agent and suites resolved from the registry."""
+
+    tasks: list[ExperimentStartTask] = Field(min_length=1)
     variants: list[AgentVariant]
     repetitions: int = AgentExperimentInput.model_fields["repetitions"].default
     max_concurrency: int = AgentExperimentInput.model_fields["max_concurrency"].default
@@ -105,12 +121,15 @@ class ExperimentStart(BaseModel):
     # The experiment's workflow ID. A minted ``agent-experiment-{uuid4}`` when ``None``.
     experiment_id: str | None = None
 
-    @field_validator("tasks")
-    @classmethod
-    def _uses_registered_suite(cls, tasks: list[ExperimentTask]) -> list[ExperimentTask]:
-        if any(task.eval_suite is not None or task.eval_params is not None for task in tasks):
-            raise ValueError("use ExperimentBuilder to set task eval suites or params")
-        return tasks
+
+class EvalSuiteConflict(ValueError):
+    """Two registered suites with one workflow type on different task queues in one experiment."""
+
+    def __init__(self, workflow_type: str) -> None:
+        super().__init__(
+            f"Suites with the workflow type {workflow_type!r} are registered on different task "
+            "queues, so one experiment cannot use both."
+        )
 
 
 class AgentRetired(ValueError):
@@ -146,23 +165,76 @@ def experiments_query(registry: AgentRegistry) -> str:
 
 async def start_experiment(
     temporal: Client,
+    registry: AgentRegistry,
     agent: AgentDescriptor,
-    suite: EvalSuiteDescriptor,
+    default_suite: EvalSuiteDescriptor | None,
     start: ExperimentStart,
 ) -> ExperimentRun:
-    """Start an experiment of ``agent`` scored by ``suite``, on the suite's task queue.
+    """Start an experiment of ``agent``, each task scored by its own suite or else
+    ``default_suite``.
 
-    Raises ``ValidationError`` for a matrix ``AgentExperimentInput`` refuses.
+    The experiment runs on the default suite's task queue, or the first task's suite's without
+    one, and each suite on the queue it was registered with.
+
+    Raises :class:`UnknownEvalSuite` for a task suite key the registry does not know,
+    :class:`InvalidEvalParams` for task params their suite's params schema refuses,
+    :class:`EvalSuiteConflict` for two suites with one workflow type on different task queues,
+    and ``ValidationError`` for a matrix ``AgentExperimentInput`` refuses.
     """
     if agent.retired:
         raise AgentRetired(agent.key)
-    if suite.retired:
-        raise EvalSuiteRetired(suite.key)
+    suites: list[EvalSuiteDescriptor | None] = []
+    for task in start.tasks:
+        if task.eval_suite is None:
+            suites.append(default_suite)
+            continue
+        suite = registry.eval_suite(task.eval_suite)
+        if suite is None:
+            raise UnknownEvalSuite(task.eval_suite)
+        suites.append(suite)
+    used = [suite for suite in [default_suite, *suites] if suite is not None]
+    for suite in used:
+        if suite.retired:
+            raise EvalSuiteRetired(suite.key)
+    errors = [
+        f"task {task.id!r}: {error}"
+        for task, suite in zip(start.tasks, suites, strict=True)
+        if suite is not None and task.eval_params is not None
+        for error in eval_params_errors(suite, task.eval_params)
+    ]
+    if errors:
+        raise InvalidEvalParams("Invalid eval params: " + "; ".join(errors))
+    # With no suite at all, AgentExperimentInput reports the tasks missing one.
+    experiment_queue = used[0].task_queue if used else ""
+    # Tasks without a suite of their own run the default suite on the experiment's queue.
+    eval_task_queues: dict[str, str] = {}
+    for task, suite in zip(start.tasks, suites, strict=True):
+        if task.eval_suite is None or suite is None:
+            continue
+        queue = eval_task_queues.setdefault(suite.workflow_type, suite.task_queue)
+        if queue != suite.task_queue:
+            raise EvalSuiteConflict(suite.workflow_type)
     request = AgentExperimentInput(
         agent=agent.workflow_type,
         agent_task_queue=agent.task_queue,
-        default_eval_suite=suite.workflow_type,
-        tasks=start.tasks,
+        default_eval_suite=default_suite.workflow_type if default_suite is not None else None,
+        eval_task_queues={
+            workflow_type: queue
+            for workflow_type, queue in eval_task_queues.items()
+            if queue != experiment_queue
+        },
+        tasks=[
+            ExperimentTask(
+                id=task.id,
+                handler=task.handler,
+                payload=task.payload,
+                eval_suite=suite.workflow_type
+                if task.eval_suite is not None and suite is not None
+                else None,
+                eval_params=task.eval_params,
+            )
+            for task, suite in zip(start.tasks, suites, strict=True)
+        ],
         variants=start.variants,
         repetitions=start.repetitions,
         max_concurrency=start.max_concurrency,
@@ -174,7 +246,7 @@ async def start_experiment(
             AGENT_EXPERIMENT_WORKFLOW,
             request,
             id=experiment_id,
-            task_queue=suite.task_queue,
+            task_queue=experiment_queue,
         )
     except WorkflowAlreadyStartedError as exc:
         raise ExperimentIdTaken(experiment_id) from exc

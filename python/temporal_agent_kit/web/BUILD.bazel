@@ -89,6 +89,7 @@ py_library(
         ":registry",
         ":sessions",
         "//python/temporal_agent_kit/evals:__init__",
+        "@pypi//jsonschema",
         "@pypi//pydantic",
         "@pypi//temporalio",
     ],
@@ -264,6 +265,7 @@ py_library(
     deps = [
         ":evals",
         ":registry",
+        ":registry_changes",
         ":sessions",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:agent_experiment",

@@ -26,7 +26,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import AgentEvent, MessageHandlerEnd, TurnEnded, TurnStarted
-from temporal_agent_kit.evals import AgentTurn, AtMost, Check, EvaluatorInput, EvaluatorResult, EvalSuite, EvalSuiteInput
+from temporal_agent_kit.evals import AgentTurn, AtMost, Check, EvaluatorInput, EvaluatorResult, EvalSuite, EvalSuiteInput, EvalSuiteParams
 from temporal_agent_kit.evals.eval_workflow import eval_suite_schema
 from temporal_agent_kit.evals.trajectory_activities import (
     CAPTURE_TRAJECTORY_ACTIVITY,
@@ -79,9 +79,13 @@ class OlderRouteEvals:
         return {"schema_version": 1, "source": source.model_dump(mode="json"), "results": {}}
 
 
+class RouteParams(EvalSuiteParams):
+    max_length: int = 10
+
+
 @agent.eval_suite_defn(name="RouteEvals")
-class RouteEvals(EvalSuite):
-    checks = (Check(reply_length, criterion=AtMost(10)),)
+class RouteEvals(EvalSuite[RouteParams]):
+    checks = (Check(reply_length, criterion=AtMost(RouteParams.max_length)),)
     observations = (turn_count,)
 
 
@@ -383,6 +387,23 @@ async def test_a_started_run_reports_its_source_and_its_result(env, task_queue) 
         assert listed["workflow_id"] == run["workflow_id"]
         assert listed["source"] == source
         assert listed["verdict"] == "pass", "the list carries the verdict, without the result"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_run_applies_params_its_suite_schema_accepts(env, task_queue) -> None:
+    session_id, _ = await _source(env)
+    start = {"suite": "route-evals", "session_id": session_id, "turn_number": 1}
+    async with _http(env, task_queue) as http:
+        refused = await http.post("/api/evals", json={**start, "params": {"max_length": "3"}})
+        started = await http.post("/api/evals", json={**start, "params": {"max_length": 3}})
+        assert started.status_code == 200, started.text
+        detail = await _closed(http, started.json()["workflow_id"])
+
+    assert refused.status_code == 422
+    assert refused.json()["error"] == "invalid_eval_params"
+    assert "$.max_length: '3' is not of type 'integer'" in refused.json()["message"]
+    assert detail["result"]["params"] == {"max_length": 3}
+    assert detail["result"]["checks"]["reply_length"]["criterion"] == {"value": 3, "operator": "lte"}
 
 
 @pytest.mark.asyncio(loop_scope="module")

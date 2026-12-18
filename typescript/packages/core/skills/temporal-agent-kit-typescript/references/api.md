@@ -115,6 +115,10 @@ curl --fail-with-body http://localhost:8000/api/evals \
   -d '{"suite":"openai-hello-evals","session_id":"the-workflow-id","turn_number":1}'
 ```
 
+Add `params` to tune a parameterized suite, as in `"params":{"max_words":20}`. They are checked
+against the suite's published params schema, and params it refuses return 422
+(`invalid_eval_params`). Without `params` the suite uses its defaults.
+
 `GET /api/evals` lists the registered suites' runs a page at a time, newest first, whoever started
 them, each with the turn it evaluates as `source` and, once it completes, the suite's `verdict`. `GET /api/evals/{workflow_id}` returns one run
 with its `EvalSuiteResult` once it completes, or its error's type and message when it fails. The
@@ -122,8 +126,9 @@ result's `usage` lists the evaluated turn's token totals by model.
 
 ## Run experiments
 
-`POST /api/experiments` starts an `AgentExperiment` on the eval suite's task queue, where
-`AgentKitPlugin` registers it beside the suite. Name the agent and the suite by registry key:
+`POST /api/experiments` starts an `AgentExperiment` on an eval suite's task queue, where
+`AgentKitPlugin` registers it beside the suite. Name the agent and the default suite by registry
+key:
 
 ```bash
 curl --fail-with-body http://localhost:8000/api/experiments \
@@ -132,6 +137,26 @@ curl --fail-with-body http://localhost:8000/api/experiments \
        "tasks":[{"id":"weather","handler":"ask","payload":{"text":"Weather in Paris?"}}],
        "variants":[{"id":"default"}],"repetitions":2}'
 ```
+
+A task can name its own suite by registry key in `eval_suite`, and tune it with `eval_params`.
+Without a default `eval_suite`, every task names its own. Each suite runs on the task queue it was
+registered with, and the experiment on the default suite's queue, or else the first task's suite's:
+
+```bash
+curl --fail-with-body http://localhost:8000/api/experiments \
+  -H 'Content-Type: application/json' \
+  -d '{"agent":"openai-hello","eval_suite":"openai-hello-evals",
+       "tasks":[{"id":"brief","handler":"ask","payload":{"text":"Weather in Paris?"},
+                 "eval_params":{"max_words":20}},
+                {"id":"refund","handler":"ask","payload":{"text":"Can I get a refund?"},
+                 "eval_suite":"refund-evals"}],
+       "variants":[{"id":"default"}]}'
+```
+
+Each task's `eval_params` are checked against its suite's published params schema before the
+experiment starts; params it refuses return 422 (`invalid_eval_params`). Two suites with the same
+workflow type on different task queues cannot be used together, and return 422
+(`eval_suite_conflict`).
 
 `repetitions`, `max_concurrency` and `trial_timeout_seconds` default as in `AgentExperimentInput`,
 and `experiment_id` sets the workflow ID instead of a minted `agent-experiment-{uuid}`. An unknown

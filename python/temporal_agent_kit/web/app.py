@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.converter import ExternalStorage
 from temporalio.envconfig import ClientConfig
@@ -41,6 +41,7 @@ from temporal_agent_kit.web.agent_starts import (
 )
 from temporal_agent_kit.web.evals import (
     EvalSuiteRetired,
+    InvalidEvalParams,
     UnknownSession,
     get_eval_run,
     list_eval_runs,
@@ -50,6 +51,7 @@ from temporal_agent_kit.web.experiments import (
     AgentRetired,
     ExperimentIdTaken,
     ExperimentNotRunning,
+    EvalSuiteConflict,
     ExperimentStart,
     experiment_events,
     get_experiment,
@@ -136,15 +138,18 @@ class StartEvalRunRequestBody(BaseModel):
     suite: str
     session_id: str
     turn_number: int = Field(ge=1)
+    # The suite's params, checked against its published params schema. Its defaults when unset.
+    params: dict[str, JsonValue] | None = None
 
 
 class StartExperimentRequestBody(ExperimentStart):
-    """An agent and an eval suite by registry key, and the matrix to run the agent on."""
+    """An agent and a default eval suite by registry key, and the matrix to run the agent on.
+    Without a default suite, every task names its own."""
 
     model_config = ConfigDict(extra="forbid")
 
     agent: str
-    eval_suite: str
+    eval_suite: str | None = None
 
 
 class CreateSessionRequestBody(BaseModel):
@@ -445,6 +450,7 @@ def create_agent_kit_app(
             suite,
             session_id=req.session_id,
             turn_number=req.turn_number,
+            params=req.params,
         )
         return JSONResponse(
             content=run.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
@@ -483,17 +489,19 @@ def create_agent_kit_app(
 
     @app.post("/api/experiments")
     async def start_experiment_route(req: StartExperimentRequestBody):
-        """Start an experiment of a registered agent, scored by a registered suite, on the
-        suite's task queue."""
+        """Start an experiment of a registered agent, each task scored by a registered suite:
+        its own or the request's default."""
         registry = await current_registry()
         agent = registry.by_key(req.agent)
         if agent is None:
             raise UnknownAgent(req.agent)
-        suite = registry.eval_suite(req.eval_suite)
-        if suite is None:
-            raise UnknownEvalSuite(req.eval_suite)
+        suite = None
+        if req.eval_suite is not None:
+            suite = registry.eval_suite(req.eval_suite)
+            if suite is None:
+                raise UnknownEvalSuite(req.eval_suite)
         try:
-            run = await start_experiment(app.state.temporal, agent, suite, req)
+            run = await start_experiment(app.state.temporal, registry, agent, suite, req)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors(include_url=False)) from exc
         return JSONResponse(
@@ -786,6 +794,20 @@ def create_agent_kit_app(
     async def experiment_id_taken_handler(request, exc):
         return JSONResponse(
             status_code=409, content={"error": "experiment_id_taken", "message": str(exc)}
+        )
+
+    @app.exception_handler(InvalidEvalParams)
+    async def invalid_eval_params_handler(request, exc):
+        # 422: the experiment was not started.
+        return JSONResponse(
+            status_code=422, content={"error": "invalid_eval_params", "message": str(exc)}
+        )
+
+    @app.exception_handler(EvalSuiteConflict)
+    async def eval_suite_conflict_handler(request, exc):
+        # 422: the experiment was not started.
+        return JSONResponse(
+            status_code=422, content={"error": "eval_suite_conflict", "message": str(exc)}
         )
 
     @app.exception_handler(InvalidRegistration)

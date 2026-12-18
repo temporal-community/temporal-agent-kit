@@ -136,15 +136,35 @@ class Equals:
             json.dumps(self.value, allow_nan=False)
 
     def __call__(self, value: Any) -> bool:
-        return to_jsonable_python(value) == self.value
+        return _json_equals(to_jsonable_python(value), self.value)
+
+
+def _json_equals(actual: JsonValue, expected: JsonValue) -> bool:
+    # JSON equality any language can reproduce: objects by key, arrays in order, numbers by
+    # value (JSON has one number type), and booleans never equal to numbers.
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _json_equals(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _json_equals(left, right) for left, right in zip(actual, expected)
+        )
+    if isinstance(actual, (dict, list)) or isinstance(expected, (dict, list)):
+        return False
+    return isinstance(actual, bool) == isinstance(expected, bool) and actual == expected
 
 
 @dataclass(frozen=True)
 class Custom(Generic[_Value, _P]):
-    """A deterministic criterion with an optional description."""
+    """A deterministic criterion and a description of what it checks, shown with its results."""
 
     fn: Callable[[_Value], bool] | Callable[[_Value, _P], bool]
-    description: str | None = None
+    description: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise TypeError("Custom requires a description of what the criterion checks")
 
 
 class CustomCriterion(BaseModel):
@@ -152,7 +172,7 @@ class CustomCriterion(BaseModel):
 
     operator: Literal["custom"]
     name: str
-    description: str | None = None
+    description: str
 
 
 Criterion = Annotated[AtMost | Equals | CustomCriterion, Field(discriminator="operator")]
@@ -180,12 +200,10 @@ class EvalSuiteInput(BaseModel):
     source: AgentTurn
     params: dict[str, JsonValue] | None = None
 
-    def __init__(
-        self, *, source: AgentTurn, params: EvalSuiteParams | dict[str, JsonValue] | None = None
-    ):
-        if isinstance(params, EvalSuiteParams):
-            params = _encode_params(params)
-        super().__init__(source=source, params=params)
+    @classmethod
+    def of(cls, source: AgentTurn, params: EvalSuiteParams | None = None) -> EvalSuiteInput:
+        """The input for a suite run on ``source``, with typed params for the suite to apply."""
+        return cls(source=source, params=_encode_params(params) if params is not None else None)
 
 
 class EvalSuiteResult(BaseModel):
@@ -392,7 +410,7 @@ def _declare_criterion(
 
 
 def _resolve_criterion(
-    declared: _DeclaredCriterion, params: EvalSuiteParams
+    declared: _DeclaredCriterion, params: EvalSuiteParams, params_json: dict[str, Any]
 ) -> tuple[Callable[[Any], object], Criterion]:
     criterion = declared.rule
     if isinstance(criterion, Custom):
@@ -404,7 +422,8 @@ def _resolve_criterion(
             return lambda value: fn_with_params(value, params), record
         return cast(Callable[[Any], bool], fn), record
     if isinstance(criterion.value, _ParamRef):
-        criterion = type(criterion)(getattr(params, criterion.value.name))
+        # Criteria hold JSON values: a date param compares and records as its ISO string.
+        criterion = type(criterion)(params_json[criterion.value.name])
     return criterion, criterion
 
 
@@ -412,9 +431,10 @@ def _resolve_suite_checks(
     declaration: _SuiteDeclaration, params: EvalSuiteParams
 ) -> dict[str, tuple[Callable[[Any], object], Criterion]]:
     resolved = {}
+    params_json = params.model_dump(mode="json")
     for name, criterion in declaration.checks.items():
         try:
-            resolved[name] = _resolve_criterion(criterion, params)
+            resolved[name] = _resolve_criterion(criterion, params, params_json)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Check {name!r}: {exc}") from exc
     return resolved

@@ -98,6 +98,7 @@ strands-agents = [
 # Packaged FastAPI server and browser UI assets.
 ui = [
     "fastapi[standard]>=0.136.3",
+    "jsonschema>=4.23",  # validates experiment task eval params against each suite's params schema
 ]
 # Experiment cost: genai-prices prices each trial's model usage
 # (temporal_agent_kit.evals.trial_usage). Needed by the eval suite workers that run
@@ -135,6 +136,7 @@ examples = [
     "google-auth>=2.53.0",
     "pydantic-monty==1.0.0",  # Monty sandbox; pinned like the code-mode extra
     "fastapi[standard]>=0.136.3",  # packaged web app used by the examples; pulls in uvicorn
+    "jsonschema>=4.23",  # the web app's eval params validation, as in the ui extra
     "openai>=3.8.0",  # direct Responses API calls in the OpenAI Hello evaluators
     "openai-agents>=0.22.0",  # the OpenAI Agents SDK example (examples/openai_hello, examples/react_agent)
     "pydantic-ai-slim[temporal]>=2.53",  # the Pydantic AI example (examples/pydantic_ai_hello)

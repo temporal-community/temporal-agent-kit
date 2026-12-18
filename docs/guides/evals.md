@@ -146,8 +146,8 @@ for suite in (ShortAnswerEvals, SupportAnswerEvals):
 Use a criterion to decide whether a measured value passes.
 
 - `AtMost(limit)` passes when the measured number is at or below the limit.
-- `Equals(expected)` compares JSON values using Python equality.
-- `Custom(fn, description=...)` calls a synchronous, deterministic function with the measured value. For a parameterized suite, the function can take the suite params as its second argument.
+- `Equals(expected)` passes when the measured value equals `expected` as JSON: objects match by key in any order, arrays match in order, numbers match by value, and booleans never match numbers.
+- `Custom(fn, description=...)` calls a synchronous, deterministic function with the measured value. The description is required: results and the console show it in place of the function. For a parameterized suite, the function can take the suite params as its second argument.
 
 The result records the resolved criterion alongside the measured value and outcome.
 
@@ -234,7 +234,7 @@ from temporal_agent_kit.evals import Check, Custom, EvalSuite
 
 @agent.eval_suite_defn
 class ReplyQualityEvals(EvalSuite):
-    checks = (Check(reply_relevance, criterion=Custom(lambda judgment: judgment.verdict == "pass")),)
+    checks = (Check(reply_relevance, criterion=Custom(lambda judgment: judgment.verdict == "pass", description="Judge passes the reply")),)
     observations = (count_model_calls,)
 
 
@@ -343,6 +343,9 @@ task queue. You can also register `AgentExperiment` yourself.
 - `default_eval_suite` is the suite class used by tasks that omit `eval_suite`.
 - Add each task with its ID, handler, and payload. Supply `eval_suite` to choose a different
   suite and `eval_params` to supply typed values for the selected suite's criteria.
+- Each suite runs on the experiment's own task queue unless its worker polls another one. Set
+  `default_eval_task_queue` for the default suite, and call `.eval_suite(Suite, task_queue=...)`
+  for any other suite, once per suite.
 - `variants` lists the agent configurations to compare. Each variant has a unique ID and can
   supply the agent's full initialization data in `start_data`, such as a system prompt. Omit
   `start_data` to use the agent's normal startup behavior.
@@ -401,7 +404,9 @@ result = await client.execute_workflow(
 ```
 
 The brief task uses a 20-word limit and the standard task uses the suite's default of 60.
-A stand-alone suite also takes `EvalSuiteInput`. Supply its params there or let the suite use its defaults.
+A stand-alone suite also takes `EvalSuiteInput`. Build it with `EvalSuiteInput.of(turn, ShortAnswerParams(max_words=20))` to supply params, or `EvalSuiteInput(source=turn)` to use the suite's defaults.
+
+Params models are frozen, strict, and forbid unknown fields. Params arrive as JSON, so a suite validates them as JSON: a `date` field accepts an ISO date string, but `true` or `"20"` never becomes the number 20.
 
 ### Experiment results
 

@@ -61,6 +61,8 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit import plugin as plugin_module
     from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, ExperimentTask
+    from temporal_agent_kit.evals.eval_workflow import _resolve_suite_checks, _suite_spec
+    from temporal_agent_kit.evals.suite_params import _decode_params, _ParamRef
     from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -132,7 +134,7 @@ async def reply_text(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
 
 @agent.eval_suite_defn
 class ExperimentTestEvals(EvalSuite):
-    checks = (Check(count_replies, criterion=Custom(lambda count: count > 0)),)
+    checks = (Check(count_replies, criterion=Custom(lambda count: count > 0, description="Agent replied")),)
     observations = (reply_text,)
 
 
@@ -201,7 +203,9 @@ class RoundTripParams(EvalSuiteParams):
 @agent.eval_suite_defn
 class RoundTripEvals(EvalSuite[RoundTripParams]):
     checks = (
-        Check(count_replies, criterion=AtMost(RoundTripParams.max_replies)),
+        # Ill-typed on purpose: a type checker rejects it, and the tests use it to cover the
+        # runtime fallback for a None limit.
+        Check(count_replies, criterion=AtMost(RoundTripParams.max_replies)),  # pyright: ignore[reportArgumentType]
         Check(reply_json, criterion=Equals(RoundTripParams.expected_json)),
     )
 
@@ -359,7 +363,7 @@ async def test_typed_params_round_trip_in_experiment_and_standalone_suite(experi
     scored = trial.outcome.result
     standalone = await experiment_env.execute_workflow(
         RoundTripEvals.run,
-        EvalSuiteInput(source=scored.source, params=params),
+        EvalSuiteInput.of(scored.source, params),
         id="standalone-round-trip-params",
         task_queue="experiments",
     )
@@ -417,6 +421,113 @@ async def test_experiment_runs_the_suite_selected_by_each_task(
     assert beta.outcome.result.checks["reply_json"].criterion == Equals({"text": "beta!"})
 
 
+@agent.eval_suite_defn
+class RemoteQueueEvals(EvalSuite):
+    checks = (Check(count_replies, criterion=AtMost(1)),)
+
+
+async def test_a_suite_runs_on_the_task_queue_its_worker_polls(experiment_env):
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=ExperimentTestEvals,
+        )
+        .eval_suite(RemoteQueueEvals, task_queue="remote-evals")
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={"text": "alpha"})
+        .task("beta", handler="reply", payload={"text": "beta"}, eval_suite=RemoteQueueEvals)
+        .build()
+    )
+    assert request.eval_task_queues == {"RemoteQueueEvals": "remote-evals"}
+
+    # Only this worker knows RemoteQueueEvals, so its trial scores only if it runs here.
+    async with Worker(experiment_env, task_queue="remote-evals", workflows=[RemoteQueueEvals]):
+        result = await experiment_env.execute_workflow(
+            AgentExperiment.run, request, id="remote-suite", task_queue="experiments"
+        )
+
+    alpha, beta = result.trials
+    assert isinstance(alpha.outcome, TrialScored)
+    assert isinstance(beta.outcome, TrialScored)
+    evals = {
+        trial.trial.task_id: await experiment_env.get_workflow_handle(
+            trial.outcome.eval.workflow_id, run_id=trial.outcome.eval.run_id
+        ).describe()
+        for trial in (alpha, beta)
+        if isinstance(trial.outcome, TrialScored)
+    }
+    assert {task: run.task_queue for task, run in evals.items()} == {
+        "alpha": "experiments",
+        "beta": "remote-evals",
+    }
+
+
+@pytest.mark.parametrize(
+    ("task_suite", "expected"),
+    [
+        pytest.param(None, "default-queue", id="default-suite"),
+        pytest.param("ExperimentTestEvals", "default-queue", id="default-suite-by-name"),
+        pytest.param("ParameterizedEvals", "listed-queue", id="listed-suite"),
+        pytest.param("RoundTripEvals", None, id="unlisted-suite"),
+    ],
+)
+def test_each_suite_runs_on_its_listed_queue_or_the_experiments(task_suite, expected):
+    request = _input(
+        default_eval_task_queue="default-queue",
+        eval_task_queues={"ParameterizedEvals": "listed-queue"},
+        tasks=[
+            ExperimentTask(id="alpha", handler="reply", payload={}, eval_suite=task_suite),
+            ExperimentTask(id="beta", handler="reply", payload={}, eval_suite="ParameterizedEvals"),
+        ],
+    )
+
+    assert request.eval_task_queue(request.tasks[0]) == expected
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        pytest.param(
+            {"eval_task_queues": {"Unused": "queue"}},
+            "eval_task_queues names suites no task uses: Unused",
+            id="unused-suite",
+        ),
+        pytest.param(
+            {
+                "default_eval_suite": None,
+                "default_eval_task_queue": "queue",
+                "tasks": [
+                    ExperimentTask(id="alpha", handler="reply", payload={}, eval_suite="Evals")
+                ],
+            },
+            "default_eval_task_queue requires a default_eval_suite",
+            id="queue-without-default",
+        ),
+    ],
+)
+def test_task_queues_must_name_suites_in_use(overrides, message):
+    with pytest.raises(ValidationError, match=message):
+        _input(**overrides)
+
+
+def test_builder_rejects_a_queue_for_a_suite_no_task_uses():
+    builder = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=ExperimentTestEvals,
+        )
+        .eval_suite(RemoteQueueEvals, task_queue="remote-evals")
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={})
+    )
+    with pytest.raises(ValueError, match="RemoteQueueEvals has a task queue but no task uses it"):
+        builder.build()
+    with pytest.raises(ValueError, match="set default_eval_task_queue instead"):
+        builder.eval_suite(ExperimentTestEvals, task_queue="elsewhere")
+
+
 @pytest.mark.parametrize(
     ("suite", "params", "error_type", "reason"),
     [
@@ -426,6 +537,20 @@ async def test_experiment_runs_the_suite_selected_by_each_task(
             "InvalidEvalParams",
             "max_replise",
             id="unknown-param",
+        ),
+        pytest.param(
+            "ParameterizedEvals",
+            {"max_replies": True},
+            "InvalidEvalParams",
+            "max_replies",
+            id="boolean-for-number",
+        ),
+        pytest.param(
+            "ParameterizedEvals",
+            {"max_replies": "2"},
+            "InvalidEvalParams",
+            "max_replies",
+            id="string-for-number",
         ),
         pytest.param(
             "RoundTripEvals",
@@ -786,6 +911,90 @@ def test_builder_rejects_params_incompatible_with_a_criterion():
         ValueError, match="Task 'alpha': Check 'count_replies': AtMost requires a numeric threshold"
     ):
         builder.build()
+
+
+class DatedParams(EvalSuiteParams):
+    as_of: date = date(2026, 4, 18)
+
+
+@agent.eval_suite_defn
+class DatedEvals(EvalSuite[DatedParams]):
+    checks = (Check(reply_json, criterion=Equals(DatedParams.as_of)),)
+
+
+def test_equals_references_resolve_to_json_values():
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=DatedEvals,
+        )
+        .variant(AgentVariant(id="default"))
+        .task("alpha", handler="reply", payload={}, eval_params=DatedParams(as_of=date(2026, 5, 1)))
+        .build()
+    )
+
+    [task] = request.tasks
+    assert task.eval_params == {"as_of": "2026-05-01"}
+    _, declaration = _suite_spec(DatedEvals)
+    [(_, criterion)] = _resolve_suite_checks(declaration, DatedParams(as_of=date(2026, 5, 1))).values()
+    assert criterion == Equals("2026-05-01")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"max_replies": True}, {"max_replies": "2"}, {"max_replies": 2.0}],
+    ids=["boolean", "string", "float"],
+)
+def test_suite_params_do_not_coerce(data):
+    with pytest.raises(ValidationError, match="max_replies"):
+        _decode_params(ReplyParams, data)
+
+
+def test_suite_params_must_be_strict():
+    with pytest.raises(TypeError, match="must be frozen, strict, and forbid extra"):
+
+        class LooseParams(EvalSuiteParams):
+            model_config = ConfigDict(strict=False)
+            limit: int = 1
+
+
+class InheritedParams(ReplyParams):
+    extra_limit: StrictInt = 3
+
+
+class RedeclaredParams(ReplyLimit):
+    max_replies: StrictInt
+
+
+def test_params_fields_read_as_references_on_the_class_and_values_on_instances():
+    assert InheritedParams.max_replies == _ParamRef(InheritedParams, "max_replies")
+    assert InheritedParams.extra_limit == _ParamRef(InheritedParams, "extra_limit")
+    assert InheritedParams().max_replies == 0
+    assert InheritedParams(max_replies=2).max_replies == 2
+    with pytest.raises(AttributeError):
+        InheritedParams.max_replise  # noqa: B018
+
+
+def test_params_subclasses_inherit_defaults_not_references():
+    assert InheritedParams() == InheritedParams(
+        max_replies=0, suffix="!", expected_json={"text": "default!"}, extra_limit=3
+    )
+    assert RedeclaredParams.model_fields["max_replies"].is_required()
+    assert RedeclaredParams.model_fields["suffix"].default == "!"
+
+
+def test_params_references_cannot_be_read_as_values():
+    for read in (bool, str, lambda ref: f"{ref}"):
+        with pytest.raises(TypeError, match="only be used in a criterion"):
+            read(ReplyParams.suffix)
+
+
+def test_custom_criterion_requires_a_description():
+    with pytest.raises(TypeError, match="description"):
+        Custom(lambda value: value > 0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="requires a description"):
+        Custom(lambda value: value > 0, description=" ")
 
 
 @pytest.mark.parametrize("use_default", [True, False], ids=["default-and-override", "overrides-only"])

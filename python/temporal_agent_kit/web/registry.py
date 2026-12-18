@@ -89,6 +89,9 @@ class EvalSuiteDescriptor:
     observations: list[str]
     # A retired suite cannot be started, but its runs are still listed.
     retired: bool = False
+    # The JSON Schema of the suite's params, from its schema document. ``None`` when the
+    # document has none, so the suite takes no params from the web route.
+    params_schema: dict[str, JsonValue] | None = None
 
 
 @dataclass
@@ -144,6 +147,7 @@ def registry_view(snapshot: RegistrySnapshot) -> AgentRegistry:
                 checks=list(suite.checks),
                 observations=list(suite.observations),
                 retired=suite.retired,
+                params_schema=_params_schema(suite.schema_document),
             )
             for suite in sorted(snapshot.eval_suites.values(), key=lambda suite: suite.key)
         ],
@@ -281,6 +285,11 @@ def registered_eval_suite(registration: EvalSuiteRegistration) -> RegisteredEval
         checks=checks,
         observations=observations,
     )
+
+
+def _params_schema(document: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+    params = document.get("params")
+    return params if isinstance(params, dict) else None
 
 
 def _names(value: JsonValue) -> list[str] | None:

@@ -37,6 +37,7 @@ class ExperimentBuilder(Generic[_D]):
         agent: str,
         agent_task_queue: str,
         default_eval_suite: type[EvalSuite[_D]] | None = None,
+        default_eval_task_queue: str | None = None,
         repetitions: int = 1,
         max_concurrency: int = 4,
         trial_timeout_seconds: int = 300,
@@ -45,12 +46,26 @@ class ExperimentBuilder(Generic[_D]):
         self._agent = agent
         self._agent_task_queue = agent_task_queue
         self._default_suite = default_eval_suite
+        self._default_task_queue = default_eval_task_queue
+        self._suite_task_queues: dict[type[EvalSuite[Any]], str] = {}
         self._repetitions = repetitions
         self._max_concurrency = max_concurrency
         self._trial_timeout_seconds = trial_timeout_seconds
         self._stream_model_deltas = stream_model_deltas
         self._variants: list[AgentVariant] = []
         self._tasks: list[_Task] = []
+
+    def eval_suite(self, suite: type[EvalSuite[Any]], *, task_queue: str) -> Self:
+        """Run ``suite`` on ``task_queue``, the queue its worker polls. A suite not given here
+        runs on the experiment's own task queue; the default suite takes
+        ``default_eval_task_queue`` instead."""
+        if suite is self._default_suite:
+            raise ValueError(
+                f"{suite.__qualname__} is the default suite: set default_eval_task_queue instead"
+            )
+        _suite_spec(suite)
+        self._suite_task_queues[suite] = task_queue
+        return self
 
     def variant(self, variant: AgentVariant) -> Self:
         self._variants.append(variant)
@@ -134,10 +149,18 @@ class ExperimentBuilder(Generic[_D]):
                     }
                 )
             )
+        eval_task_queues = {}
+        for suite, task_queue in self._suite_task_queues.items():
+            name = _suite_spec(suite)[0]
+            if suites_by_name.get(name) is not suite:
+                raise ValueError(f"{suite.__qualname__} has a task queue but no task uses it")
+            eval_task_queues[name] = task_queue
         return AgentExperimentInput(
             agent=self._agent,
             agent_task_queue=self._agent_task_queue,
             default_eval_suite=default_spec[0] if default_spec is not None else None,
+            default_eval_task_queue=self._default_task_queue,
+            eval_task_queues=eval_task_queues,
             tasks=tasks,
             variants=list(self._variants),
             repetitions=self._repetitions,

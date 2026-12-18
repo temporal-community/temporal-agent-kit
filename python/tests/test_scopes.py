@@ -70,13 +70,13 @@ class ScopeAgent:
 
     @agent.tool_defn()
     async def outer_tool(self) -> str:
-        return await self.runner.run_tool("inner", tool)
+        return await self.runner.run_tool(tool, tool_id="inner")
 
     @agent.react_loop()
     async def react_loop(self) -> None:
         for tool_id in ("tool-1", "tool-2"):
             await self.call_model()
-            await self.runner.run_tool(tool_id, tool)
+            await self.runner.run_tool(tool, tool_id=tool_id)
 
     @agent.tool_defn()
     async def standalone_tool(self) -> None:
@@ -88,13 +88,13 @@ class ScopeAgent:
         if message.text == "model_retry":
             await self.call_standalone_model()
         elif message.text == "tool_retry":
-            await self.runner.run_tool("tool-1", tool, fail_first=True)
+            await self.runner.run_tool(tool, tool_id="tool-1", fail_first=True)
         elif message.text == "nested_tools":
-            await self.runner.run_tool("outer", self.outer_tool)
+            await self.runner.run_tool(self.outer_tool, tool_id="outer")
         elif message.text == "react_loop":
             await self.react_loop()
         elif message.text == "standalone_tool":
-            await self.runner.run_tool("outer", self.standalone_tool)
+            await self.runner.run_tool(self.standalone_tool, tool_id="outer")
 
         return TextReply(text="ok")
 

@@ -171,7 +171,7 @@ class CodingAgentWorkflow:
                 {"sink": self._todos} if call.name in ("todowrite", "todoread") else None
             )
             result = await self._runner.run_tool(
-                call.id, tool, injections=injections, **call.arguments
+                tool, call_id=call.id, injections=injections, **call.arguments
             )
             response: FunctionResultStepParam = {
                 "type": "function_result",

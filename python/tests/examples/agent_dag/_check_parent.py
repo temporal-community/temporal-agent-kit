@@ -37,7 +37,6 @@ class CheckCodeParentWorkflow:
     async def check(self, message: TextMessage) -> TextReply:
         """Run `check_code` once and reply with what it reported."""
         report = await self._runner.run_tool(
-            str(workflow.uuid4()),
             check_code,
             injections={"runner": self._runner, "flow_tool": self._run_flow},
         )

@@ -163,8 +163,8 @@ class _BaseProbe:
             # Two gated calls of the SAME tool at once, distinct ids. They wait
             # independently; whichever is approved first executes first.
             results = await asyncio.gather(
-                self._runner.run_tool("act-A", gated_activity_tool, "A"),
-                self._runner.run_tool("act-B", gated_activity_tool, "B"),
+                self._runner.run_tool(gated_activity_tool, "A", tool_id="act-A"),
+                self._runner.run_tool(gated_activity_tool, "B", tool_id="act-B"),
             )
             self._last_reply = "|".join(results)
             return self._last_reply
@@ -183,7 +183,7 @@ class _BaseProbe:
         # Mirror the real agent loop: a denied (or close-auto-denied) call surfaces as a
         # result rather than failing the turn.
         try:
-            self._last_reply = await self._runner.run_tool(call_id, tool, arg)
+            self._last_reply = await self._runner.run_tool(tool, arg, tool_id=call_id)
         except agent.ToolApprovalDenied as e:
             self._last_reply = f"denied:{e.reason}"
         return self._last_reply
@@ -208,7 +208,7 @@ class ApprovalProbeAgent(_BaseProbe):
     @agent.accepts
     async def cancel_during_approval(self, message: CancelMessage) -> TextReply:
         """Cancel a gated call while it waits for a human, saying why unless told not to."""
-        call = self._runner.run_tool("g1", gated_activity_tool, "S")
+        call = self._runner.run_tool(gated_activity_tool, "S", tool_id="g1")
         await workflow.sleep(1)
 
         if message.requested:
@@ -315,7 +315,7 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
     @agent.accepts
     async def cancel_during_evaluation(self, message: CancelMessage) -> TextReply:
         """Cancel a gated call while its evaluator is still running, saying why unless told not to."""
-        call = self._runner.run_tool("g1", gated_activity_tool, "S")
+        call = self._runner.run_tool(gated_activity_tool, "S", tool_id="g1")
         await workflow.wait_condition(lambda: self._evaluating)
 
         if message.requested:

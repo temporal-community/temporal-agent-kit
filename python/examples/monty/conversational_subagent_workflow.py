@@ -211,7 +211,7 @@ class MontyChatSubagentWorkflow:
             if tool_callable is None:
                 raise ValueError(f"unknown tool: {call.name!r}")
             result = await self._runner.run_tool(
-                call.id, tool_callable, injections=None, **call.arguments
+                tool_callable, tool_id=call.id, injections=None, **call.arguments
             )
             text = result.model_dump_json() if isinstance(result, BaseModel) else str(result)
             is_error = False

@@ -154,7 +154,7 @@ class WikiAgentWorkflow:
             tool = self._tools_by_name.get(call.name)
             if tool is None:
                 raise ValueError(f"unknown tool: {call.name!r}")
-            result = await self._runner.run_tool(call.id, tool, injections=None, **call.arguments)
+            result = await self._runner.run_tool(tool, call_id=call.id, injections=None, **call.arguments)
             response: FunctionResultStepParam = {
                 "type": "function_result",
                 "call_id": call.id,

@@ -123,5 +123,5 @@ class CodeModeE2EParentWorkflow:
     @agent.accepts
     async def run_code(self, msg: RunCode) -> TextReply:
         """Run a Python script in Code Mode over the add/greet tools and reply with its output."""
-        output = await self._runner.run_tool("code-1", self._run_code, script=msg.script)
+        output = await self._runner.run_tool(self._run_code, tool_id="code-1", script=msg.script)
         return TextReply(text=output)

@@ -153,7 +153,7 @@ class ApprovalGatedSubagentParentWorkflow:
         replies = await asyncio.gather(
             *(
                 self._runner.run_tool(
-                    f"send-{i}", send, subagent=handle, message={"script": script}
+                    send, tool_id=f"send-{i}", subagent=handle, message={"script": script}
                 )
                 for i, script in enumerate(msg.scripts)
             )

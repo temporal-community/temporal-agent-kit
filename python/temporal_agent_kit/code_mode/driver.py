@@ -232,7 +232,7 @@ class CodeModeDriver:
 
         async def call_tool(tool: Callable[..., Awaitable[Any]], **kwargs: Any) -> Any:
             return await self._runner.run_tool(
-                str(workflow.uuid4()), tool, injections={BACKEND_INJECTION: backend}, **kwargs
+                tool, injections={BACKEND_INJECTION: backend}, **kwargs
             )
 
         try:
@@ -287,7 +287,7 @@ class CodeModeDriver:
         # The script supplies only the model-facing arguments; the tool's Injected[...] parameters
         # are hidden from it and filled from the harness-owned injections here.
         result = await self._runner.run_tool(
-            str(workflow.uuid4()), tool, injections=self._injections, **coerced
+            tool, injections=self._injections, **coerced
         )
         return _to_sandbox(result)
 

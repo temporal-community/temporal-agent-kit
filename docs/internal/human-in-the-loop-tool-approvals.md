@@ -316,7 +316,7 @@
   `tools.py`, `forum_tools.py`, and the Monty dynamic-workflow agent
   (`agent/python/monty_dynamic_workflow/`) — now uses `@agent.activity_tool_defn` /
   `@agent.tool_defn`. Monty's `_run_activity_tool` collapsed from a hand-rolled
-  `execute_activity` + `AgentToolContext` closure to a single `run_tool(call_id, tool,
+  `execute_activity` + `AgentToolContext` closure to a single `run_tool(tool, tool_id=call_id,
   request)`; its `ALL_ACTIVITIES` is now built with the `tool_activity(...)` helper (see
   below) rather than reaching for a raw `.activity` attribute.
 - **Worker registration goes through a `tool_activity(tool)` helper, not raw
@@ -725,7 +725,7 @@ def tool_activity(tool: Callable[..., Any]) -> Callable[..., Any]:
 Still parks `_CURRENT_TOOL_ID` / `_CURRENT_RUNNER` / `_CURRENT_TOOL_INJECTIONS` and `await`s
 the callable. The dispatcher it awaits now happens to run a gate first. Nothing to change
 here, and `agent/python/workflow.py:_run_one_tool` keeps calling
-`runner.run_tool(call.id, tool, injections=..., **call.arguments)` verbatim — it passes the
+`runner.run_tool(tool, tool_id=call.id, injections=..., **call.arguments)` verbatim — it passes the
 decorated object as `tool` (which is what `callables_by_name` will now hold; see §7).
 
 ---
@@ -764,7 +764,7 @@ decorated object as `tool` (which is what `callables_by_name` will now hold; see
 | `agent_client.py` | Add a client method to send the approval update + expose pending approvals (see §8). |
 | `google_genai_plugin/__init__.py`, `workflow.py` | Remove `activity_as_tool` export/impl; keep `function_param`. Update `test_activity_as_tool.py` to target the new decorator (it pins the injected/self hiding contract — keep that assertion, retarget the subject). |
 | `harness/test_agent_tool.py` | Retarget to the split decorators (it currently simulates `activity_as_tool` appending an `AgentToolContext`). Add approval-path cases (see §9). |
-| `agent/python/monty_dynamic_workflow/` | **Migrated** (follow-up pass). `activities.py` tools → `@agent.activity_tool_defn(name=…)`; `ALL_ACTIVITIES` → `[tool_activity(t) for t in …]`; `workflow.py:_run_activity_tool` collapsed to `run_tool(call_id, tool, request)` (the hand-rolled `AgentToolContext`/`execute_activity` closure is gone). |
+| `agent/python/monty_dynamic_workflow/` | **Migrated** (follow-up pass). `activities.py` tools → `@agent.activity_tool_defn(name=…)`; `ALL_ACTIVITIES` → `[tool_activity(t) for t in …]`; `workflow.py:_run_activity_tool` collapsed to `run_tool(tool, request, tool_id=call_id)` (the hand-rolled `AgentToolContext`/`execute_activity` closure is gone). |
 
 ---
 
@@ -787,7 +787,7 @@ model emits function_call{name, args, id=X}
   │
 streaming activity ── publish ToolRequested(id=X)                        (existing)
   │
-_run_one_tool ── runner.run_tool(X, tool, injections={store_display_name}, **args)
+_run_one_tool ── runner.run_tool(tool, tool_id=X, injections={store_display_name}, **args)
   │                  parks _CURRENT_TOOL_ID=X, _CURRENT_RUNNER, injections
   ▼
 dispatcher (in-workflow):

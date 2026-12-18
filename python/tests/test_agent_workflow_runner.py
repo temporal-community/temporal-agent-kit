@@ -240,7 +240,7 @@ class MidTurnProbeAgent:
     @agent.accepts
     async def lookup(self, message: TextMessage) -> TextReply:
         """Look up a folder by parent."""
-        result = await self._runner.run_tool("lookup", self.folder, parent=message.text)
+        result = await self._runner.run_tool(self.folder, tool_id="lookup", parent=message.text)
         return TextReply(text=result)
 
     @agent.accepts(mid_turn=MidTurn.ENQUEUE)
@@ -904,7 +904,7 @@ def test_a_tool_call_closed_after_eviction_unwinds_quietly(monkeypatch):
     create_task = MagicMock()
     monkeypatch.setattr(asyncio, "create_task", create_task)
 
-    AgentWorkflowRunner.run_tool(runner, "t1", parked_tool)
+    AgentWorkflowRunner.run_tool(runner, parked_tool, tool_id="t1")
     (call,) = create_task.call_args.args
     create_task.call_args.kwargs["context"].run(call.send, None)
 

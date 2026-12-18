@@ -62,7 +62,7 @@ class CodeModeMemoryE2EParentWorkflow:
     async def run_code(self, msg: RunCode) -> TextReply:
         """Run a Python script in Code Mode over the mounted filesystems."""
         output = await self._runner.run_tool(
-            str(workflow.uuid4()), self._run_code, script=msg.script
+            self._run_code, script=msg.script
         )
         return TextReply(text=output)
 

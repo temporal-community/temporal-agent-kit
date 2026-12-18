@@ -129,7 +129,6 @@ class TicTacToeAgentWorkflow:
         # The action: the judgment becomes a tool call, dispatched the normal Agent Kit way. The
         # call id correlates its tool_start/tool_end (and the board patch it commits).
         result = await self._runner.run_tool(
-            str(workflow.uuid4()),
             game.place_mark,
             game.PlaceMarkRequest(cell=cell),
             injections={"board": self.board},
@@ -231,7 +230,7 @@ class TicTacToeAgentWorkflow:
         # The model call, dispatched as a tool: tool_start carries `request` (the exact body
         # sent to TypeSafe) and tool_end the answers, so the console shows the whole exchange.
         result: SystemOneResult = await self._runner.run_tool(
-            str(workflow.uuid4()), activities.typesafe_system_one, request
+            activities.typesafe_system_one, request
         )
         return result
 

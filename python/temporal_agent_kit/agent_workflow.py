@@ -3493,16 +3493,16 @@ class AgentWorkflowRunner:
 
     def run_tool(
         self,
-        call_id: str,
         tool_callable: Callable[..., asyncio.Task[_R]],
         /,
         *args: Any,
+        tool_id: str | None = None,
         injections: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> asyncio.Task[_R]:
         """Invoke one tool call, forwarding the per-call tool id for its lifecycle events.
 
-        ``call_id`` is the stable id correlating every event of this invocation
+        ``tool_id`` is the stable id correlating every event of this invocation
         (``tool_requested`` → ``tool_start`` → ``tool_end``/``tool_error``). The same
         tool may be requested several times in one turn, each with its own id — which
         is why the id arrives here, per-invocation, rather than being baked into the
@@ -3529,7 +3529,10 @@ class AgentWorkflowRunner:
         itself neither dispatches activities nor publishes — that lives in the tool
         object so ``tool_start`` means "now executing."
         """
-        return tool_callable(call_id, *args, injections=injections or {}, **kwargs)
+        if tool_id is None:
+            tool_id = str(workflow.uuid4())
+
+        return tool_callable(tool_id, *args, injections=injections or {}, **kwargs)
 
     # -- Internal -----------------------------------------------------------
 

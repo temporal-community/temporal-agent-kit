@@ -63,6 +63,7 @@ from temporalio.converter import DataConverter, DefaultPayloadConverter, Externa
 from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
+from temporal_agent_kit.agent_workflow import tool_activity
 from temporal_agent_kit.evals.agent_experiment import AgentExperiment
 from temporal_agent_kit.evals.eval_workflow import is_eval_suite
 from temporal_agent_kit.evals.evaluators import _get_evaluator_name
@@ -117,9 +118,8 @@ def _tool_activities(
     """
     bodies: list[Callable[..., Any]] = []
     for tool in tools:
-        activity_fn = getattr(tool, "activity", None)
-        if getattr(tool, "__agent_activity_tool__", False) and activity_fn is not None:
-            bodies.append(activity_fn)
+        if getattr(tool, "__agent_activity_tool__", False):
+            bodies.append(tool_activity(tool))
         elif getattr(tool, "__agent_tool__", False):
             # Inline or callback tool: runs in the workflow (or on an attached client), so
             # there is no activity to register.

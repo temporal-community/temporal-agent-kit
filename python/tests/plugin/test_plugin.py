@@ -12,21 +12,26 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from temporalio import activity, workflow
 from temporalio.contrib.pydantic import PydanticPayloadConverter, pydantic_data_converter
 from temporalio.converter import DataConverter
-from temporalio.testing import WorkflowEnvironment
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import Worker
 from temporalio.workflow import ActivityConfig
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_protocol import RUN_SUBAGENT_TURN_ACTIVITY
+from temporal_agent_kit.agent_protocol.events import Tool
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
 from temporal_agent_kit.evals import AgentExperiment, EvaluatorInput, EvaluatorResult
 from temporal_agent_kit.evals.trajectory_activities import CAPTURE_TRAJECTORY_ACTIVITY
 from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY
 from temporal_agent_kit.plugin import AgentKitPlugin
+from temporal_agent_kit.scopes import ToolScope
+from temporal_agent_kit.stream_context import TurnStreamContext
 from temporal_agent_kit.utils.large_payload import (
     DEFAULT_PAYLOAD_STORAGE,
     local_payload_storage,
@@ -160,6 +165,31 @@ def test_tools_registers_activity_bodies_and_skips_bodiless_tools():
     plugin = AgentKitPlugin(tools=[durable_tool, inline_tool, callback_tool])
     names = _plugin_activity_names(plugin)
     assert names == {"durable_tool"}
+
+
+class LookupTools:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    @agent.activity_tool_defn()
+    async def lookup(self, key: str) -> str:
+        return f"{self.prefix}:{key}"
+
+
+async def test_tools_preserve_each_workers_bound_instance():
+    first = AgentKitPlugin(tools=[LookupTools("first").lookup])
+    second = AgentKitPlugin(tools=[LookupTools("second").lookup])
+    context = TurnStreamContext(
+        turn_id="turn",
+        turn_number=1,
+        agent_id="agent",
+        scope=ToolScope(current=Tool(tool_id="lookup")),
+    )
+    env = ActivityEnvironment()
+
+    with patch.object(AgentWorkflowRunner, "publisher_from_activity"):
+        assert await env.run(first._worker_activities[0], "key", context) == "first:key"
+        assert await env.run(second._worker_activities[0], "key", context) == "second:key"
 
 
 def test_tools_rejects_a_non_harness_tool():

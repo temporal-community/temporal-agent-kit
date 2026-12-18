@@ -182,7 +182,7 @@ class CodeModeMemoryAgentWorkflow:
                 raise ValueError(f"unknown tool: {call.name!r}")
             result = str(
                 await self._runner.run_tool(
-                    call.id, self._code_tool, injections=None, **call.arguments
+                    self._code_tool, call_id=call.id, injections=None, **call.arguments
                 )
             )
             is_error = False

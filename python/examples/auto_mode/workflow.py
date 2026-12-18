@@ -339,7 +339,7 @@ class AutoModeTravelAgentWorkflow:
             if call.name != self._code_tool.__name__:
                 raise ValueError(f"unknown tool: {call.name!r}")
             result = await self._runner.run_tool(
-                call.id, self._code_tool, injections=None, **call.arguments
+                self._code_tool, call_id=call.id, injections=None, **call.arguments
             )
             response: FunctionResultStepParam = {
                 "type": "function_result",

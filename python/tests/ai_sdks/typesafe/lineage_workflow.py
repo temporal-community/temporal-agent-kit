@@ -28,14 +28,14 @@ async def roll_dice(count: int) -> list[str]:
 @agent.defn(name="DiceGame1")
 class DiceGame1(TwoPlayers):
     async def take_turn(self, player: str, prompt: str) -> str:
-        (roll,) = await self._runner.run_tool(player, roll_dice, 1)
+        (roll,) = await self._runner.run_tool(roll_dice, 1, tool_id=player)
         return roll
 
 
 @agent.defn(name="DiceGame2")
 class DiceGame2(Referee):
     async def take_turn(self, player: str, prompt: str) -> str:
-        red, blue = await self._runner.run_tool(player, roll_dice, 2)
+        red, blue = await self._runner.run_tool(roll_dice, 2, tool_id=player)
         if red == blue:
             outcome = "It's a tie!"
         else:

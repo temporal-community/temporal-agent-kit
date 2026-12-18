@@ -170,6 +170,21 @@ function startAdaptiveHeartbeat(): () => void {
   return () => clearInterval(timer);
 }
 
+function serializeStreamEvent(event: StreamEvent): SerializedStreamEvent {
+  if (event.type !== "response_done") return event as unknown as SerializedStreamEvent;
+
+  const usage = structuredClone(event.response.usage);
+  const entries = [usage, ...(usage.requestUsageEntries ?? [])];
+
+  for (const details of entries.flatMap((entry) => entry.inputTokensDetails ?? [])) {
+    if (typeof details.cache_write_tokens_details === "object") {
+      delete details.cache_write_tokens_details;
+    }
+  }
+
+  return { ...event, response: { ...event.response, usage } } as unknown as SerializedStreamEvent;
+}
+
 /**
  * The harness's `invokeModelStreamActivity`: resolves the model, streams the call through a fresh
  * observer from `observerFactory` (built from the run's harness route and the requested model),
@@ -192,7 +207,7 @@ export function createInvokeModelStreamActivity(
           { batchInterval: input.streamingBatchInterval ?? DEFAULT_STREAMING_BATCH_INTERVAL },
         );
         await observeStream(observer, model.getStreamedResponse(request), (event) =>
-          events.push(event as unknown as SerializedStreamEvent),
+          events.push(serializeStreamEvent(event)),
         );
       } catch (error) {
         throw toModelInvocationFailure(error);

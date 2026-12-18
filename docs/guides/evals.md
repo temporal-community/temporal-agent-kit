@@ -146,7 +146,7 @@ for suite in (ShortAnswerEvals, SupportAnswerEvals):
 Use a criterion to decide whether a measured value passes.
 
 - `AtMost(limit)` passes when the measured number is at or below the limit.
-- `Equals(expected)` compares JSON values. Numerically equal integers and floats match, and booleans are distinct from numbers.
+- `Equals(expected)` compares JSON values using Python equality.
 - `Custom(fn, description=...)` calls a synchronous, deterministic function with the measured value. For a parameterized suite, the function can take the suite params as its second argument.
 
 The result records the resolved criterion alongside the measured value and outcome.

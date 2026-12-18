@@ -165,19 +165,7 @@ class Equals:
             json.dumps(self.value, allow_nan=False)
 
     def __call__(self, value: Any) -> bool:
-        return _json_equals(to_jsonable_python(value), self.value)
-
-
-def _json_equals(actual: JsonValue, expected: JsonValue) -> bool:
-    if isinstance(actual, dict) and isinstance(expected, dict):
-        return actual.keys() == expected.keys() and all(
-            _json_equals(actual[key], value) for key, value in expected.items()
-        )
-    if isinstance(actual, list) and isinstance(expected, list):
-        return len(actual) == len(expected) and all(
-            _json_equals(left, right) for left, right in zip(actual, expected)
-        )
-    return isinstance(actual, bool) == isinstance(expected, bool) and actual == expected
+        return to_jsonable_python(value) == self.value
 
 
 @dataclass(frozen=True)

@@ -74,6 +74,25 @@ export function sessionTitle(session: Session): string {
   return markdownToText(session.title).trim().replace(/\s+/g, " ") || session.label?.trim() || UNTITLED_SESSION;
 }
 
+/** The product, as the browser tab names it on home and ends every session's title with. */
+export const PRODUCT_NAME = "Temporal Agent Kit";
+const PAGE_TITLE_SESSION_MAX = 60;
+
+/**
+ * The document title: what is waiting first, then the session and its agent, then the product,
+ * so a tab strip cut short still tells sessions apart and says which needs someone. A session's
+ * title is its opening message, so a long one is cut at a word.
+ */
+export function pageTitle(open?: { session: Session; agent: string; pendingLabel?: string | null } | null): string {
+  if (!open) return PRODUCT_NAME;
+  let title = sessionTitle(open.session);
+  if (title.length > PAGE_TITLE_SESSION_MAX) {
+    const cut = title.slice(0, PAGE_TITLE_SESSION_MAX);
+    title = `${cut.slice(0, cut.lastIndexOf(" ") > 0 ? cut.lastIndexOf(" ") : PAGE_TITLE_SESSION_MAX).trimEnd()}…`;
+  }
+  return [open.pendingLabel, title, open.agent, PRODUCT_NAME].filter(Boolean).join(" · ");
+}
+
 /** "PydanticAIHelloAgent" → "Pydantic AI Hello Agent": words a kicker's capitals can still be read in. */
 export function humanizeWorkflowType(type: string | null | undefined): string {
   return (type ?? "")

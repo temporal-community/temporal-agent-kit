@@ -96,6 +96,7 @@ CALL_USAGE = TokenUsage(input_tokens=1_000, cached_tokens=200, output_tokens=500
 class Settings(BaseModel):
     suffix: str
     reject: str | None = None
+    sandbox_id: str | None = None
 
 
 class Request(BaseModel):
@@ -1065,6 +1066,7 @@ def test_dataset_builder_rejects_a_method_that_is_not_an_accepted_handler():
 
 
 @pytest.mark.parametrize("phase", ["manifest", "task"])
+@pytest.mark.asyncio(loop_scope="module")
 async def test_dataset_stop_is_accepted_during_either_load(experiment_env, phase):
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -1211,13 +1213,16 @@ def _dataset_experiment(dataset_uri=_DATASET_URI, **mapping) -> DatasetExperimen
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_dataset_passes_task_setup_and_uses_the_registered_suites(
     experiment_env, tmp_path, github_dataset_loader
 ):
     _write_dataset(tmp_path)
     builder = _dataset_experiment()
     for variant in ("left", "right"):
-        builder.variant(AgentVariant(id=variant, start_data={"suffix": "!"}))
+        builder.variant(AgentVariant(
+            id=variant, start_data={"suffix": "!", "sandbox_id": TRIAL_UUID}
+        ))
     async with Worker(
         experiment_env,
         task_queue="dataset-experiments",
@@ -1251,11 +1256,15 @@ async def test_dataset_passes_task_setup_and_uses_the_registered_suites(
     config, data = await experiment_env.data_converter.decode(
         started.input.payloads, type_hints=[AgentConfig, Settings]
     )
-    assert data == Settings(suffix="!")
+    assert data == Settings(suffix="!", sandbox_id=result.trials[0].trial.trial_uuid)
     assert started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=35)
     beta_eval = experiment_env.get_workflow_handle(beta.eval.workflow_id, run_id=beta.eval.run_id)
     beta_eval_started = (await beta_eval.fetch_history()).events[0].workflow_execution_started_event_attributes
     assert beta_eval_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=30)
+    [eval_input] = await experiment_env.data_converter.decode(
+        beta_eval_started.input.payloads, type_hints=[EvalSuiteInput]
+    )
+    assert eval_input.trial_uuid == data.sandbox_id
     setup = config.task_setup
     assert setup is not None
     assert setup.agent.timeout == timedelta(seconds=20)
@@ -1271,6 +1280,7 @@ async def test_dataset_passes_task_setup_and_uses_the_registered_suites(
     assert setup.sandbox.build_context.task_id == "beta"
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_dataset_trial_rejects_an_edit_to_a_local_task(experiment_env, tmp_path):
     _write_dataset(tmp_path)
 
@@ -1304,6 +1314,7 @@ async def test_dataset_trial_rejects_an_edit_to_a_local_task(experiment_env, tmp
 
 
 @pytest.mark.parametrize("suite_name", ["ExperimentTestEvals", "SlowExperimentEvals"])
+@pytest.mark.asyncio(loop_scope="module")
 async def test_dataset_has_separate_agent_and_grading_timeouts(experiment_env, tmp_path, suite_name):
     (tmp_path / "instruction.md").write_text("Wait for the timer.")
     (tmp_path / "task.toml").write_text(
@@ -1338,6 +1349,7 @@ async def test_dataset_has_separate_agent_and_grading_timeouts(experiment_env, t
 
 
 @pytest.mark.parametrize("stage", ["validation", "pin"])
+@pytest.mark.asyncio(loop_scope="module")
 async def test_dataset_reports_task_errors_before_starting_an_agent(
     experiment_env, tmp_path, github_dataset_loader, stage
 ):

@@ -15,7 +15,7 @@ def github_dataset(tmp_path, monkeypatch):
     return dataset_folders.GitHubDatasetLoader(), DatasetRef(f"github://example/evals@{_COMMIT}")
 
 
-async def test_reads_harbor_settings_and_skips_the_verifier(tmp_path, github_dataset):
+async def test_reads_harbor_settings_and_grading_budget(tmp_path, github_dataset):
     task = tmp_path / "region" / "dispatch"
     task.mkdir(parents=True)
     (task / "instruction.md").write_text("Write a flight plan.")
@@ -24,7 +24,8 @@ async def test_reads_harbor_settings_and_skips_the_verifier(tmp_path, github_dat
         '[environment]\ncpus = 2\ngpus = 1\ngpu_types = ["H100"]\nallow_internet = false\n'
         '[eval]\nsuite = "FlightPlanEvals"\n'
         '[eval.params]\nexpected_rows = 3\n'
-        '[verifier]\ntimeout_sec = 600.0\n'
+        '[task]\nname = "org/dispatch"\n'
+        '[verifier]\ntimeout_sec = 600.0\nenvironment_mode = "separate"\n'
     )
     tests = task / "tests"
     tests.mkdir()
@@ -32,11 +33,13 @@ async def test_reads_harbor_settings_and_skips_the_verifier(tmp_path, github_dat
 
     loader, ref = github_dataset
     manifest = await loader.read_dataset(ref)
-    assert manifest.task_ids == ("region/dispatch",)
-    settings = await loader.load_task(ref, "region/dispatch")
+    assert manifest.task_ids == ["dispatch"]
+    settings = await loader.load_task(ref, "dispatch")
     assert settings.instruction == "Write a flight plan."
     assert settings.eval_suite == "FlightPlanEvals"
     assert settings.eval_params == {"expected_rows": 3}
+    assert settings.name == "org/dispatch"
+    assert settings.tables["verifier"] == {"timeout_sec": 600.0}
     environment = settings.tables["environment"]
     assert isinstance(environment, dict)
     assert environment["gpu_types"] == ["H100"]
@@ -44,7 +47,7 @@ async def test_reads_harbor_settings_and_skips_the_verifier(tmp_path, github_dat
 
 
 async def test_collects_all_folder_errors_for_a_task(tmp_path, github_dataset):
-    (tmp_path / "task.toml").write_text("[environment]\nunknown_option = true\n")
+    (tmp_path / "task.toml").write_text("[environment\n")
     environment = tmp_path / "environment"
     environment.mkdir()
     (environment / "symlink").symlink_to(tmp_path / "task.toml")
@@ -55,7 +58,7 @@ async def test_collects_all_folder_errors_for_a_task(tmp_path, github_dataset):
 
     assert len(result.value.problems) == 3
     assert "missing top-level instruction.md" in result.value.problems[0]
-    assert "environment.unknown_option" in result.value.problems[1]
+    assert "task.toml:" in result.value.problems[1]
     assert "environment/symlink must not be a symlink" in result.value.problems[2]
 
 
@@ -77,7 +80,7 @@ async def test_github_datasets_reuse_the_archive_for_a_pinned_commit(monkeypatch
     first = await loader.read_dataset(DatasetRef(f"{uri}/first"))
     second = await loader.load_task(DatasetRef(f"{uri}/second"), "second")
 
-    assert (first.task_ids, first.version) == (("first",), _COMMIT)
+    assert (first.task_ids, first.version) == (["first"], _COMMIT)
     assert second.instruction == "second"
     assert downloads == [("example", "evals", _COMMIT)]
     with pytest.raises(ValueError, match="full commit SHA"):
@@ -94,14 +97,14 @@ def test_task_order_and_ids_follow_the_manifest_or_relative_paths(tmp_path):
 
     entries, errors = dataset_folders._task_paths(tmp_path, None)
     assert not errors
-    assert entries == [("a/first", tasks[1]), ("z/last", tasks[0])]
+    assert entries == [("first", tasks[1]), ("last", tasks[0])]
 
     manifest = dataset_folders._DatasetSettings.model_validate(
         {"tasks": [{"name": "org/last"}, {"name": "org/missing"}, {"name": "org/first"}]}
     )
     entries, errors = dataset_folders._task_paths(tmp_path, manifest.tasks)
-    assert errors == ["org/missing: no task folder named 'missing'"]
-    assert entries == [("last", tasks[0]), ("first", tasks[1])]
+    assert not errors
+    assert entries == [("last", tasks[0]), ("missing", tmp_path / "missing"), ("first", tasks[1])]
 
 
 def test_digest_normalizes_declared_values_and_tracks_exact_files(tmp_path):

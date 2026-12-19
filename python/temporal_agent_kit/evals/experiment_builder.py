@@ -73,7 +73,6 @@ class ExperimentBuilder(Generic[_D]):
         handler: _Handler[_A, TextMessage],
         repetitions: int = 1,
         max_concurrency: int = 4,
-        trial_timeout_seconds: int = 300,
         stream_model_deltas: bool = False,
     ) -> DatasetExperimentBuilder: ...
 
@@ -89,7 +88,6 @@ class ExperimentBuilder(Generic[_D]):
         payload_defaults: Mapping[str, JsonValue] | None = None,
         repetitions: int = 1,
         max_concurrency: int = 4,
-        trial_timeout_seconds: int = 300,
         stream_model_deltas: bool = False,
     ) -> DatasetExperimentBuilder: ...
 
@@ -104,7 +102,6 @@ class ExperimentBuilder(Generic[_D]):
         payload_defaults: Mapping[str, JsonValue] | None = None,
         repetitions: int = 1,
         max_concurrency: int = 4,
-        trial_timeout_seconds: int = 300,
         stream_model_deltas: bool = False,
     ) -> DatasetExperimentBuilder:
         """Prepare to run every task in a worker-loaded dataset."""
@@ -117,7 +114,6 @@ class ExperimentBuilder(Generic[_D]):
             payload_defaults=dict(payload_defaults or {}),
             repetitions=repetitions,
             max_concurrency=max_concurrency,
-            trial_timeout_seconds=trial_timeout_seconds,
             stream_model_deltas=stream_model_deltas,
         )
 
@@ -250,7 +246,6 @@ class DatasetExperimentBuilder:
         payload_defaults: dict[str, JsonValue],
         repetitions: int,
         max_concurrency: int,
-        trial_timeout_seconds: int,
         stream_model_deltas: bool,
     ) -> None:
         self._ref = dataset
@@ -261,7 +256,6 @@ class DatasetExperimentBuilder:
         self._agent_task_queue = agent_task_queue
         self._repetitions = repetitions
         self._max_concurrency = max_concurrency
-        self._trial_timeout_seconds = trial_timeout_seconds
         self._stream_model_deltas = stream_model_deltas
         self._variants: list[AgentVariant] = []
 
@@ -308,6 +302,5 @@ class DatasetExperimentBuilder:
             variants=list(self._variants),
             repetitions=self._repetitions,
             max_concurrency=self._max_concurrency,
-            trial_timeout_seconds=self._trial_timeout_seconds,
             stream_model_deltas=self._stream_model_deltas,
         )

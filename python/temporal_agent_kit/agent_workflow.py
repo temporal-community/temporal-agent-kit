@@ -2087,6 +2087,12 @@ class AgentWorkflowRunner:
             )
         # ``timedelta(0)`` is "never", kept as None from here on so there is one spelling.
         self._close_after_idle: timedelta | None = close_after_idle or None
+        setup = config.task_setup
+        self._task_turn_timeout = (
+            ((setup.sandbox.start_timeout or timedelta()) + setup.agent.timeout).total_seconds()
+            if setup is not None and setup.agent.timeout is not None
+            else None
+        )
         # This agent's short id, stamped on every event it publishes and reported on its status
         # query. A parent assigns it when starting a subagent (pushing down the same short handle
         # it references the child by — see start_subagent); a top-level agent left with no id
@@ -3241,10 +3247,13 @@ class AgentWorkflowRunner:
         turn_id, turn_number = admitted.turn_id, admitted.turn_number
         _CURRENT_MESSAGE_ID.set(admitted.message_id)
         self._pub(turn_id, turn_number, MessageHandlerStart())
+        deadline = asyncio.timeout(self._task_turn_timeout)
         try:
-            result = await self._dispatch_turn(agent, admitted, joined=joined)
+            async with deadline:
+                result = await self._dispatch_turn(agent, admitted, joined=joined)
         except Exception as e:  # noqa: BLE001 — surface ANY failure, keep the agent alive
-            self._pub(turn_id, turn_number, MessageHandlerError(message=str(e)))
+            message = "Task exceeded its setup and agent time budgets" if deadline.expired() else str(e)
+            self._pub(turn_id, turn_number, MessageHandlerError(message=message))
         except BaseException:
             # Cancellation or workflow teardown — e.g. the instance is evicted (or the worker
             # shuts down) while this participant is still parked, and the coroutine is resumed

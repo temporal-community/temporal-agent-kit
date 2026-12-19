@@ -41,11 +41,7 @@ from temporal_agent_kit.evals.agent_experiment_events import (
 from temporal_agent_kit.evals.datasets import (
     _LOAD_MANIFEST,
     _LOAD_TASK,
-    _PREBUILD_IMAGES,
-    ENVIRONMENT_PER_TASK_PLACEHOLDER,
-    IMAGE_PER_TASK_PLACEHOLDER,
     _LoadedDatasetTask,
-    _PrebuildImagesRequest,
     _DatasetTaskRequest,
     DatasetInput,
     DatasetSummary,
@@ -275,7 +271,7 @@ class AgentExperiment:
             EXPERIMENT_EVENTS_TOPIC, type=ExperimentEvent
         )
         self._manifest_pending = request.dataset is not None
-        self._prebuild: asyncio.Future[dict[str, str]] | None = None
+        self._manifest_load: asyncio.Future[Manifest] | None = None
         self._trials = self._matrix(request, request.tasks or [])
         self._stop: ExperimentStop | None = None
 
@@ -303,42 +299,33 @@ class AgentExperiment:
     async def run(self, request: AgentExperimentInput) -> AgentExperimentResult:
         manifest = None
         if request.dataset is not None:
-            manifest = await workflow.execute_activity(
+            self._manifest_load = workflow.start_activity(
                 _LOAD_MANIFEST,
                 request.dataset,
                 result_type=Manifest,
                 schedule_to_close_timeout=timedelta(seconds=request.trial_timeout_seconds),
+                heartbeat_timeout=timedelta(minutes=1),
                 retry_policy=_DATASET_LOAD_RETRY,
             )
-            self._trials = self._matrix(request, manifest.tasks)
-            self._manifest_pending = False
+            try:
+                manifest = await self._manifest_load
+            except (ActivityError, asyncio.CancelledError) as exc:
+                if self._stop is None or not is_cancelled_exception(exc):
+                    raise
+            finally:
+                self._manifest_load = None
+                self._manifest_pending = False
+            if manifest is not None:
+                self._trials = self._matrix(request, manifest.tasks)
         summary = ExperimentSummary.of(request, manifest)
         workflow.upsert_memo({EXPERIMENT_MEMO: summary.model_dump(mode="json")})
         self._publish(
             ExperimentStarted(trials=len(self._trials), max_concurrency=request.max_concurrency)
         )
-        if manifest is not None and self._stop is not None:
+        if request.dataset is not None and self._stop is not None:
             self._publish(
                 ExperimentStopping(stop=self._stop, in_flight=0, not_started=len(self._trials))
             )
-        images: dict[str, str] = {}
-        if self._stop is None and manifest is not None and request.dataset is not None:
-            self._prebuild = workflow.start_activity(
-                _PREBUILD_IMAGES,
-                _PrebuildImagesRequest(request.dataset.ref, manifest),
-                result_type=dict[str, str],
-                schedule_to_close_timeout=timedelta(seconds=request.trial_timeout_seconds),
-                retry_policy=_DATASET_LOAD_RETRY,
-            )
-            try:
-                images = await self._prebuild
-            except (ActivityError, asyncio.CancelledError) as exc:
-                if self._stop is None or not (
-                    isinstance(exc, asyncio.CancelledError) or is_cancelled_exception(exc)
-                ):
-                    raise
-            finally:
-                self._prebuild = None
         slots = asyncio.Semaphore(request.max_concurrency)
         info = workflow.info()
 
@@ -352,7 +339,6 @@ class AgentExperiment:
                         trial_id,
                         trial,
                         manifest.default_eval_suite if manifest else None,
-                        images.get(trial.ref.task_id),
                     )
 
         # Within a repetition, matrix order is task then variant.
@@ -393,8 +379,8 @@ class AgentExperiment:
                     stop=self._stop, in_flight=len(in_flight), not_started=not_started
                 )
             )
-        if self._prebuild is not None:
-            self._prebuild.cancel()
+        if self._manifest_load is not None:
+            self._manifest_load.cancel()
         for trial in in_flight:
             if not trial.scored:
                 trial.stopped = True
@@ -434,7 +420,6 @@ class AgentExperiment:
         trial_id: str,
         trial: _Trial,
         default_dataset_suite: str | None,
-        image: str | None,
     ) -> None:
         trial.started = True
         timeout = timedelta(seconds=request.trial_timeout_seconds)
@@ -445,18 +430,22 @@ class AgentExperiment:
         completed_agent: WorkflowExecution | None = None
         evaluation: WorkflowExecution | None = None
         scored: tuple[WorkflowExecution, WorkflowExecution, EvalSuiteResult] | None = None
-        deadline = asyncio.timeout(request.trial_timeout_seconds)
+        dataset_trial = isinstance(trial.task, TaskEntry)
+        deadline = asyncio.timeout(None if dataset_trial else timeout.total_seconds())
         try:
             async with deadline:
                 task = trial.task
                 start_data = trial.variant.start_data
+                task_setup = None
+                agent_timeout = timeout
+                grading_timeout = timeout
                 if isinstance(task, TaskEntry):
                     assert request.dataset is not None
                     load = workflow.start_activity(
                         _LOAD_TASK,
                         _DatasetTaskRequest(request.dataset, task, default_dataset_suite),
                         result_type=_LoadedDatasetTask,
-                        start_to_close_timeout=timeout,
+                        schedule_to_close_timeout=timeout,
                         retry_policy=_DATASET_LOAD_RETRY,
                     )
                     loaded: _LoadedDatasetTask = await self._wait_on(trial, load, shield=False)
@@ -467,19 +456,18 @@ class AgentExperiment:
                         eval_suite=loaded.eval_suite,
                         eval_params=loaded.eval_params,
                     )
-                    if start_data is not None:
-                        replacements: dict[str, JsonValue] = {
-                            IMAGE_PER_TASK_PLACEHOLDER: image,
-                            ENVIRONMENT_PER_TASK_PLACEHOLDER: loaded.environment,
-                        }
-                        start_data = {
-                            key: _replace_task_values(value, replacements)
-                            for key, value in start_data.items()
-                        }
+                    task_setup = loaded.task_setup
+                    timeout = task_setup.sandbox.lifetime
+                    agent_timeout = (task_setup.sandbox.start_timeout or timedelta()) + (
+                        task_setup.agent.timeout or timedelta()
+                    )
+                    grading_timeout = loaded.grading_timeout
+                    deadline.reschedule(asyncio.get_running_loop().time() + timeout.total_seconds())
                 args: list[Any] = [
                     AgentConfig(
                         close_after_idle=timedelta(milliseconds=100),
                         stream_model_deltas=request.stream_model_deltas,
+                        task_setup=task_setup,
                         initial_message=AgentMessage(
                             type=task.handler, payload=task.payload
                         ),
@@ -493,7 +481,7 @@ class AgentExperiment:
                     id=f"{trial_id}/agent",
                     task_queue=request.agent_task_queue,
                     id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                    execution_timeout=timeout + timedelta(seconds=_CLOSE_GRACE_SECONDS),
+                    execution_timeout=agent_timeout + timedelta(seconds=_CLOSE_GRACE_SECONDS),
                     cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
                 )
                 agent = WorkflowExecution(
@@ -517,7 +505,7 @@ class AgentExperiment:
                     task_queue=request.eval_task_queue(task),
                     result_type=EvalSuiteResult,
                     id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                    execution_timeout=timeout,
+                    execution_timeout=grading_timeout,
                     cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
                 )
                 evaluation = WorkflowExecution(
@@ -548,7 +536,7 @@ class AgentExperiment:
                     return
                 trial.outcome = TrialStopped(agent=agent, eval=evaluation)
             else:
-                error = _failure_message(request, exc, deadline_expired=deadline.expired())
+                error = _failure_message(timeout, exc, deadline_expired=deadline.expired())
                 if scored is not None:
                     scored_agent, scored_eval, result = scored
                     trial.outcome = TrialScored(
@@ -577,26 +565,14 @@ class AgentExperiment:
         self._publish(TrialEnded(trial=trial.ref, outcome=trial.outcome))
 
 
-def _replace_task_values(
-    value: JsonValue, replacements: dict[str, JsonValue]
-) -> JsonValue:
-    if isinstance(value, str):
-        return replacements.get(value, value)
-    if isinstance(value, list):
-        return [_replace_task_values(item, replacements) for item in value]
-    if isinstance(value, dict):
-        return {key: _replace_task_values(item, replacements) for key, item in value.items()}
-    return value
-
-
 def _failure_message(
-    request: AgentExperimentInput,
+    timeout: timedelta,
     exc: FailureError | TimeoutError,
     *,
     deadline_expired: bool,
 ) -> str:
     if deadline_expired or isinstance(exc, TimeoutError):
-        return f"Trial exceeded its {request.trial_timeout_seconds}s timeout"
+        return f"Trial exceeded its {timeout.total_seconds():g}s timeout"
     cause = exc.cause
     return _error_message(cause) if cause is not None else exc.message
 

@@ -108,7 +108,27 @@ from temporal_agent_kit.agent_protocol.subagent_interface import (
     SubagentTurnResult,
 )
 
+from temporal_agent_kit.agent_protocol.task_setup import (
+    AgentSetup,
+    BuildContextRef,
+    ComposeSetup,
+    Healthcheck,
+    McpServer,
+    NetworkPolicy,
+    SandboxSetup,
+    TaskSetup,
+)
+
+
 __all__ = [
+    "AgentSetup",
+    "BuildContextRef",
+    "ComposeSetup",
+    "Healthcheck",
+    "McpServer",
+    "NetworkPolicy",
+    "SandboxSetup",
+    "TaskSetup",
     # Signal/update/query interface
     "AGENT_ID_LENGTH",
     "APPROVAL_SHORT_ID_LENGTH",

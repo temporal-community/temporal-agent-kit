@@ -233,11 +233,13 @@ def eval_suite_defn(cls: _Suite, /) -> _Suite: ...
 
 
 @overload
-def eval_suite_defn(*, name: str | None = None) -> Callable[[_Suite], _Suite]: ...
+def eval_suite_defn(
+    *, name: str | None = None, task: str | None = None
+) -> Callable[[_Suite], _Suite]: ...
 
 
 def eval_suite_defn(
-    cls: _Suite | None = None, /, *, name: str | None = None
+    cls: _Suite | None = None, /, *, name: str | None = None, task: str | None = None
 ) -> _Suite | Callable[[_Suite], _Suite]:
     """Declare a suite Workflow from its checks and observations.
 
@@ -245,11 +247,14 @@ def eval_suite_defn(
     list to ``AgentKitPlugin``. Start the Workflow with an ``EvalSuiteInput`` to capture once
     and run the evaluators concurrently. The result also reports the turn's token usage by model,
     totaled from the same capture. The Workflow type defaults to the class name.
+    Set task to the Harbor task name when the suite grades a published dataset task.
     """
 
     def decorate(suite: _Suite) -> _Suite:
         if not issubclass(suite, EvalSuite):
             raise TypeError(f"{suite.__name__} must subclass EvalSuite")
+        if task is not None and not task.strip():
+            raise ValueError("A suite’s Harbor task name must be nonempty")
         params_type = _suite_params_type(suite)
         if suite.run is not EvalSuite.run:
             raise TypeError(f"{suite.__name__} defines run, which @agent.eval_suite_defn provides")
@@ -304,6 +309,7 @@ def eval_suite_defn(
             params=params_type,
             checks=named_checks,
             observations=tuple(name for name in named_evaluators if name not in named_checks),
+            task=task,
         )
         suite.evaluators = tuple(named_evaluators.values())  # type: ignore[attr-defined]
         setattr(suite, _SUITE_DECLARATION, declaration)
@@ -324,6 +330,7 @@ class _SuiteDeclaration:
     params: type[EvalSuiteParams]
     checks: dict[str, _DeclaredCriterion]
     observations: tuple[str, ...]
+    task: str | None
 
 
 def is_eval_suite(cls: type) -> bool:

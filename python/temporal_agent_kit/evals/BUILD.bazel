@@ -154,6 +154,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":datasets",
+        "//python/temporal_agent_kit/agent_protocol:task_setup",
         "@pypi//pydantic",
         "@pypi//rfc8785",
     ],
@@ -165,8 +166,7 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = [
-        ":eval_workflow",
-        ":suite_params",
+        "//python/temporal_agent_kit/agent_protocol:task_setup",
         "@pypi//pydantic",
     ],
 )
@@ -181,6 +181,7 @@ py_library(
         ":datasets",
         ":eval_workflow",
         ":suite_params",
+        "//python/temporal_agent_kit/agent_protocol:task_setup",
         "@pypi//jsonschema",
         "@pypi//pydantic",
         "@pypi//pyyaml",

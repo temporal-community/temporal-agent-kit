@@ -320,21 +320,6 @@ describe("experiment panes", () => {
     assert.doesNotMatch(body, /Stop experiment/);
   });
 
-  it("renders dataset run results when the input omits inline tasks", () => {
-    const input = {
-      agent: "SupportAgent",
-      agent_task_queue: "support",
-      default_eval_suite: null,
-      variants: [{ id: "baseline" }, { id: "concise" }],
-      repetitions: 3,
-      max_concurrency: 4,
-      trial_timeout_seconds: 300
-    };
-    open(RUN, { ...DETAIL, input });
-    assert.match(render(ExperimentOverviewPane).body, /2 tasks/);
-    assert.match(render(ExperimentResultsPane).body, /refund-request/);
-  });
-
   it("the_experiment_pane_shows_the_run_what_differs_between_variants_and_each_task_while_it_runs", () => {
     const running = { ...RUN, execution_status: "RUNNING", closed: false, closed_at: null };
     const input = {

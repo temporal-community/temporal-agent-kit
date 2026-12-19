@@ -64,7 +64,7 @@ from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
 from temporal_agent_kit.evals.agent_experiment import AgentExperiment
-from temporal_agent_kit.evals.datasets import DatasetLoader, ImageBuilder
+from temporal_agent_kit.evals.datasets import DatasetLoader
 from temporal_agent_kit.evals.eval_workflow import is_eval_suite
 from temporal_agent_kit.evals.evaluators import _get_evaluator_name
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
@@ -205,7 +205,6 @@ class AgentKitPlugin(SimplePlugin):
             evaluator list. Inline evaluators run in the Workflow. Activity evaluators must
             have names unique across the worker's Activities.
         dataset_loader: Loads dataset references for experiments on this worker.
-        image_builder: Resolves and builds the images used by worker-loaded dataset tasks.
         large_payload_offload: Where the data converter offloads oversized payloads —
             large tool results routinely exceed Temporal's ~2 MB
             limit. Defaults to :func:`~temporal_agent_kit.utils.large_payload.local_payload_storage`,
@@ -224,7 +223,6 @@ class AgentKitPlugin(SimplePlugin):
         filesystems: Sequence[type[AnyFileSystem]] = (),
         evaluators: Sequence[Evaluator[Any]] = (),
         dataset_loader: DatasetLoader | None = None,
-        image_builder: ImageBuilder | None = None,
         # Defaulting to the shared local storage rather than to ``None`` keeps ``None`` free
         # to mean the one other thing a caller might want: no offloading at all.
         large_payload_offload: ExternalStorage | None = DEFAULT_PAYLOAD_STORAGE,
@@ -232,7 +230,6 @@ class AgentKitPlugin(SimplePlugin):
         # Validate registrations at plugin construction so errors point to the caller.
         self._has_evaluators = bool(evaluators)
         self._dataset_loader = dataset_loader
-        self._image_builder = image_builder
         self._eval_activities = _evaluator_activities(evaluators)
         self._worker_activities: list[Callable[..., Any]] = [
             *_tool_activities(tools),
@@ -279,9 +276,9 @@ class AgentKitPlugin(SimplePlugin):
         ):
             from temporal_agent_kit.evals.dataset_activities import _DatasetActivities
 
-            dataset = _DatasetActivities(self._dataset_loader, suites, self._image_builder)
+            dataset = _DatasetActivities(self._dataset_loader, suites)
             activities = _merge_activities(
-                activities, [dataset.load_manifest, dataset.prebuild_images, dataset.load_task]
+                activities, [dataset.load_manifest, dataset.load_task]
             )
         if self._has_evaluators or runs_suites:
             # Like the other Kit activities, a capture or pricing Activity the worker passes

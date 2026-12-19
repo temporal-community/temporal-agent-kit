@@ -27,7 +27,7 @@
   import JsonReply from "$lib/components/chat/JsonReply.svelte";
   import Chip from "$lib/components/primitives/Chip.svelte";
   import { endedFigures, progressFigures } from "$lib/state/experimentProgress";
-  import { inputMatrix, matrixOf, variantDifferences } from "$lib/state/experimentStats";
+  import { inputMatrix, variantDifferences } from "$lib/state/experimentStats";
   import { experiments, statusOf } from "$lib/state/experiments.svelte";
   import ExperimentFrame from "./ExperimentFrame.svelte";
   import ExperimentProgress from "./ExperimentProgress.svelte";
@@ -47,7 +47,7 @@
     const run = experiments.current;
     const progress = experiments.currentProgress;
     const input = experiments.currentOpened?.detail?.input;
-    if (!run || !progress || !input?.tasks || statusOf(run) !== "running") return null;
+    if (!run || !progress || !input || statusOf(run) !== "running") return null;
     return { run, progress, figures: progressFigures(run, progress, inputMatrix(input), experiments.criterion, experiments.policy) };
   });
   const canStop = $derived(live !== null && live.progress.stopping === null && live.progress.end === null);
@@ -59,7 +59,7 @@
     const detail = experiments.currentOpened?.detail;
     const status = run ? statusOf(run) : null;
     if (!run || !detail?.result || !detail.input || (status !== "completed" && status !== "stopped")) return null;
-    return { run, phase: status, figures: endedFigures(run, detail.result, matrixOf(detail.result, detail.input), experiments.criterion, experiments.policy) };
+    return { run, phase: status, figures: endedFigures(run, detail.result, inputMatrix(detail.input), experiments.criterion, experiments.policy) };
   });
 
   /* The stop being confirmed: its counts follow the stream while the dialog is open. */
@@ -90,8 +90,6 @@
   {#snippet setup(input: AgentExperimentInput, run: ExperimentRun)}
     {@const suite = run.summary ? run.summary.eval_suite : input.default_eval_suite}
     {@const differences = variantDifferences(input.variants)}
-    {@const taskCount = input.tasks?.length ?? run.summary?.tasks}
-    {@const trialCount = taskCount === undefined ? null : taskCount * input.variants.length * input.repetitions}
     {#if onReport}
       <nav class="reports" aria-labelledby="experiment-reports">
         <span class="kicker reports-label" id="experiment-reports">Reports</span>
@@ -109,7 +107,7 @@
     {:else if ended}
       <ExperimentProgress run={ended.run} figures={ended.figures} phase={ended.phase} index={1} />
     {/if}
-    <ExperimentSection index={firstSection} label="Run" title={`${trialCount === null ? "" : `${count(trialCount, "trial")} of `}${input.agent}${suite ? ` scored by ${suite}` : ""}`}>
+    <ExperimentSection index={firstSection} label="Run" title={`${count(input.tasks.length * input.variants.length * input.repetitions, "trial")} of ${input.agent}${suite ? ` scored by ${suite}` : ""}`}>
       <dl class="facts">
         <dt>Agent</dt>
         <dd><span class="mono">{input.agent}</span> <span class="muted">on <span class="mono">{input.agent_task_queue}</span></span></dd>
@@ -117,12 +115,8 @@
         <dd class="mono">{suite ?? "—"}</dd>
         <dt>Trials</dt>
         <dd>
-          {#if trialCount !== null && taskCount !== undefined}
-            {count(trialCount, "trial")}
-            <span class="muted">: {count(taskCount, "task")} × {count(input.variants.length, "agent variant")} × {count(input.repetitions, "repetition")}</span>
-          {:else}
-            —
-          {/if}
+          {count(input.tasks.length * input.variants.length * input.repetitions, "trial")}
+          <span class="muted">: {count(input.tasks.length, "task")} × {count(input.variants.length, "agent variant")} × {count(input.repetitions, "repetition")}</span>
         </dd>
         <dt>Concurrency</dt>
         <dd>{count(input.max_concurrency, "trial")} at a time</dd>
@@ -174,16 +168,14 @@
       {/each}
     </ExperimentSection>
 
-    {#if input.tasks}
-      <ExperimentSection index={firstSection + 2} label="Tasks" title={`The ${count(input.tasks.length, "message")} each trial sends the agent`} flush>
-        {#each input.tasks as task, i (task.id)}
-          <div class="item">
-            <h4><span class="mono">{task.id}</span> <span class="muted">sent to <span class="mono">{task.handler}</span></span></h4>
-            <JsonReply id={`task-${i}`} json={task.payload} />
-          </div>
-        {/each}
-      </ExperimentSection>
-    {/if}
+    <ExperimentSection index={firstSection + 2} label="Tasks" title={`The ${count(input.tasks.length, "message")} each trial sends the agent`} flush>
+      {#each input.tasks as task, i (task.id)}
+        <div class="item">
+          <h4><span class="mono">{task.id}</span> <span class="muted">sent to <span class="mono">{task.handler}</span></span></h4>
+          <JsonReply id={`task-${i}`} json={task.payload} />
+        </div>
+      {/each}
+    </ExperimentSection>
   {/snippet}
 </ExperimentFrame>
 

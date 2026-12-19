@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, Self, TypeVar
+from typing import Annotated, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-if TYPE_CHECKING:
-    from temporal_agent_kit.evals.eval_workflow import EvalSuite
-    from temporal_agent_kit.evals.suite_params import EvalSuiteParams
-
-_P = TypeVar("_P", bound="EvalSuiteParams")
+from temporal_agent_kit.agent_protocol.task_setup import Healthcheck, McpServer, NetworkPolicy, TaskSetup
 
 _LOAD_MANIFEST = "load_experiment_dataset_manifest"
 _LOAD_TASK = "load_experiment_dataset_task"
-_PREBUILD_IMAGES = "prebuild_experiment_dataset_images"
+_DEFAULT_PHASE_TIMEOUT = timedelta(minutes=5)
+_TRIAL_TIMEOUT_MARGIN = timedelta(seconds=5)
 
-IMAGE_PER_TASK_PLACEHOLDER = "__TAK_IMAGE_PER_TASK__"
-ENVIRONMENT_PER_TASK_PLACEHOLDER = "__TAK_ENVIRONMENT_PER_TASK__"
+TimeoutSeconds = Annotated[float, Field(ge=0.000001, allow_inf_nan=False)]
 
 
 class DatasetRef(BaseModel):
@@ -78,78 +75,44 @@ class DatasetInput(BaseModel):
     payload_schema: dict[str, JsonValue]
 
 
-class _Healthcheck(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    command: str
-    interval_sec: float | None = None
-    timeout_sec: float | None = None
-    start_period_sec: float | None = None
-    start_interval_sec: float | None = None
-    retries: int | None = None
-
-
-class _MCPServer(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    name: str
-    transport: Literal["stdio", "sse", "streamable-http", "http"] = "sse"
-    url: str | None = None
-    headers: dict[str, str] | None = None
-    command: str | None = None
-    args: list[str] | None = None
-
-    @model_validator(mode="after")
-    def validate_transport(self) -> Self:
-        if self.transport == "stdio":
-            if not self.command:
-                raise ValueError("stdio MCP servers require a command")
-            if self.headers is not None or self.url is not None:
-                raise ValueError("stdio MCP servers cannot specify headers or a URL")
-        elif not self.url:
-            raise ValueError("HTTP MCP servers require a URL")
-        return self
-
-
-class Environment(BaseModel):
+class Environment(NetworkPolicy):
     """The Harbor environment settings that dataset-backed agents can use."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     docker_image: str | None = None
-    build_timeout_sec: float | None = None
+    build_timeout_sec: TimeoutSeconds | None = None
     cpus: int | float | None = None
     memory_mb: int | None = None
     storage_mb: int | None = None
     env: dict[str, str] | None = None
     workdir: str | None = None
-    healthcheck: _Healthcheck | None = None
+    healthcheck: Healthcheck | None = None
     gpus: int | None = None
     gpu_types: list[str] | None = None
-    allow_internet: bool | None = None
-    mcp_servers: list[_MCPServer] | None = None
+    mcp_servers: list[McpServer] | None = None
+    skills_dir: str | None = None
 
 
-@dataclass(frozen=True)
-class DatasetSource:
+class DatasetHeader(BaseModel):
     """The ordered task IDs and metadata in a dataset reference."""
 
     name: str
     version: str | None
     default_eval_suite: str | None
-    task_ids: tuple[str, ...]
+    task_ids: list[str]
 
 
-@dataclass(frozen=True)
-class TaskSource:
+class TaskSource(BaseModel):
     """Raw task data on the worker, before checking the handler and eval suite."""
 
     id: str
     instruction: str
+    name: str | None = None
     eval_suite: str | None = None
     eval_params: dict[str, JsonValue] | None = None
-    tables: dict[str, JsonValue] = field(default_factory=dict)
-    environment: Path | None = None
+    tables: dict[str, JsonValue] = Field(default_factory=dict)
+    environment_dir: Path | None = None
 
 
 class DatasetTaskError(ValueError):
@@ -164,56 +127,20 @@ class DatasetTaskError(ValueError):
 class DatasetLoader(Protocol):
     """Read one kind of dataset reference on the experiment worker."""
 
-    async def read_dataset(self, ref: DatasetRef) -> DatasetSource: ...
+    async def read_dataset(self, ref: DatasetRef) -> DatasetHeader: ...
 
     async def load_task(self, ref: DatasetRef, task_id: str) -> TaskSource: ...
-
-
-@dataclass(frozen=True)
-class ImageBuildContext:
-    """Local environment files passed to an image builder on the worker."""
-
-    root: Path
-    compose_file: Path | None = None
-    service_contexts: dict[str, Path] = field(default_factory=dict)
-    settings: Environment | None = None
-
-
-class ImageBuilder(Protocol):
-    """Find or build an image by its content digest."""
-
-    async def lookup(self, digest: str) -> str | None: ...
-
-    async def build(self, context: ImageBuildContext, digest: str) -> str: ...
-
-
-@dataclass(frozen=True)
-class _Task(Generic[_P]):
-    """A checked task on the worker."""
-
-    id: str
-    digest: str
-    payload: dict[str, JsonValue]
-    eval_suite: type[EvalSuite[_P]]
-    eval_params: _P
-    environment: Environment | None = None
-    build_context: ImageBuildContext | None = None
-    image_digest: str | None = None
 
 
 class _LoadedDatasetTask(BaseModel):
     """The trial's validated inputs without any worker-local files."""
 
+    digest: str
     payload: dict[str, JsonValue]
     eval_suite: str
     eval_params: dict[str, JsonValue] | None = None
-    environment: dict[str, JsonValue] | None = None
-
-
-@dataclass(frozen=True)
-class _PrebuildImagesRequest:
-    ref: DatasetRef
-    manifest: Manifest
+    task_setup: TaskSetup
+    grading_timeout: timedelta
 
 
 @dataclass(frozen=True)

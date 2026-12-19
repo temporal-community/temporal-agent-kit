@@ -288,7 +288,7 @@ export interface AgentExperimentInput {
   agent: string;
   agent_task_queue: string;
   default_eval_suite: string | null;
-  tasks?: ExperimentTask[] | null;
+  tasks: ExperimentTask[];
   variants: AgentVariant[];
   repetitions: number;
   max_concurrency: number;

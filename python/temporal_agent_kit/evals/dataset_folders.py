@@ -18,15 +18,17 @@ from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from temporal_agent_kit.agent_protocol.task_setup import NetworkPolicy
 from temporal_agent_kit.evals.datasets import (
+    DatasetHeader,
     DatasetRef,
-    DatasetSource,
     DatasetTaskError,
     Environment,
     TaskEntry,
     TaskSource,
+    TimeoutSeconds,
 )
 
 
@@ -37,29 +39,30 @@ class _TaskEval(BaseModel):
     params: dict[str, JsonValue] | None = None
 
 
-_IGNORED_TASK_KEYS = frozenset(
-    {"schema_version", "agent", "solution", "metadata", "task", "skills_dir", "steps", "artifacts", "verifier"}
-)
+class _TaskName(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    name: str | None = Field(default=None, min_length=1)
+
+
+class _AgentSettings(NetworkPolicy):
+    timeout_sec: TimeoutSeconds | None = None
+
+
+class _VerifierSettings(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    timeout_sec: TimeoutSeconds | None = None
 
 
 class _TaskSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(strict=True)
 
+    task: _TaskName = Field(default_factory=_TaskName)
     environment: Environment | None = None
+    agent: _AgentSettings = Field(default_factory=_AgentSettings)
+    verifier: _VerifierSettings = Field(default_factory=_VerifierSettings)
     eval: _TaskEval = Field(default_factory=_TaskEval)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _remove_unused_harbor_fields(cls, value: Any) -> Any:
-        if not isinstance(value, dict):
-            return value
-        fields = {key: value[key] for key in value.keys() - _IGNORED_TASK_KEYS}
-        environment = fields.get("environment")
-        if isinstance(environment, dict) and "skills_dir" in environment:
-            fields["environment"] = {
-                key: item for key, item in environment.items() if key != "skills_dir"
-            }
-        return fields
 
 
 class _DatasetMetadata(BaseModel):
@@ -67,6 +70,9 @@ class _DatasetMetadata(BaseModel):
 
     name: str | None = Field(default=None, min_length=1)
     version: str | None = Field(default=None, min_length=1)
+    description: str | None = None
+    keywords: list[str] | None = None
+    authors: list[dict[str, str]] | None = None
 
 
 class _DefaultEval(BaseModel):
@@ -76,10 +82,9 @@ class _DefaultEval(BaseModel):
 
 
 class _HarborTaskEntry(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(strict=True)
 
     name: str = Field(min_length=1)
-    digest: str | None = None
 
     @property
     def task_id(self) -> str:
@@ -87,12 +92,10 @@ class _HarborTaskEntry(BaseModel):
 
 
 class _DatasetSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(strict=True)
 
     dataset: _DatasetMetadata = Field(default_factory=_DatasetMetadata)
     eval: _DefaultEval = Field(default_factory=_DefaultEval)
-    schema_version: str | None = None
-    metadata: dict[str, Any] | None = None
     tasks: list[_HarborTaskEntry] | None = None
 
 
@@ -110,6 +113,7 @@ def _raise_walk_error(error: OSError) -> None:
 
 def _task_folders(root: Path) -> Iterator[Path]:
     for directory, subdirectories, files in os.walk(root, onerror=_raise_walk_error):
+        subdirectories[:] = [name for name in subdirectories if name != ".git"]
         if "instruction.md" in files or "task.toml" in files:
             yield Path(directory)
             subdirectories[:] = [
@@ -124,17 +128,18 @@ def _task_paths(
     folders = sorted(
         _task_folders(root), key=lambda path: path.relative_to(root).as_posix().encode("utf-8")
     )
-    if declared is None:
-        return [
-            (root.name if folder == root else folder.relative_to(root).as_posix(), folder)
-            for folder in folders
-        ], []
-
     by_name: dict[str, list[Path]] = {}
     for folder in folders:
         by_name.setdefault(folder.name, []).append(folder)
+    errors = [
+        f"{name}: more than one task folder has this name"
+        for name, matches in by_name.items()
+        if len(matches) > 1
+    ]
+    if declared is None:
+        return [(folder.name, folder) for folder in folders], errors
+
     ordered = []
-    errors = []
     seen: set[str] = set()
     for entry in declared:
         task_id = entry.task_id
@@ -142,10 +147,10 @@ def _task_paths(
         if task_id in seen:
             errors.append(f"{task_id}: listed more than once")
         elif not found:
-            errors.append(f"{entry.name}: no task folder named {task_id!r}")
-        elif len(found) > 1:
-            errors.append(f"{task_id}: more than one task folder has this name")
-        else:
+            # Keep missing tasks in the manifest input so preflight can report
+            # those alongside the validation errors from other tasks.
+            ordered.append((task_id, root / task_id))
+        elif len(found) == 1:
             ordered.append((task_id, found[0]))
         seen.add(task_id)
     return ordered, errors
@@ -198,7 +203,99 @@ def _download_archive(owner: str, repo: str, commit: str, destination: Path) -> 
         return root.rename(destination / "repository").resolve()
 
 
-class GitHubDatasetLoader:
+class FolderDatasetLoader:
+    """Read Harbor task folders from an absolute file:// URL on the worker."""
+
+    def _folder(self, ref: DatasetRef) -> tuple[Path, str | None]:
+        uri = urlsplit(ref.uri)
+        path = Path(unquote(uri.path))
+        if (
+            uri.scheme != "file" or uri.netloc or uri.query or uri.fragment
+            or not path.is_absolute()
+        ):
+            raise ValueError("Expected file:///absolute/path to a dataset folder")
+        return path.resolve(), None
+
+    @staticmethod
+    def task_schema() -> dict[str, Any]:
+        """Return the JSON Schema for the task.toml tables the kit reads."""
+        return _TaskSettings.model_json_schema()
+
+    async def read_dataset(self, ref: DatasetRef) -> DatasetHeader:
+        return await asyncio.to_thread(self._read_dataset, ref)
+
+    async def load_task(self, ref: DatasetRef, task_id: str) -> TaskSource:
+        return await asyncio.to_thread(self._load_task, ref, task_id)
+
+    def _read_dataset(self, ref: DatasetRef) -> DatasetHeader:
+        folder, revision = self._folder(ref)
+        if not folder.is_dir():
+            raise ValueError(f"Dataset folder does not exist: {ref.uri}")
+        manifest_file = _contained_file(folder, folder / "dataset.toml")
+        settings = _DatasetSettings.model_validate(_read_toml(manifest_file))
+        tasks, errors = _task_paths(folder, settings.tasks)
+        if errors:
+            raise ValueError("\n".join(errors))
+        if not tasks:
+            raise ValueError(f"Dataset has no task folders: {ref.uri}")
+        return DatasetHeader(
+            name=settings.dataset.name or folder.name,
+            version=revision or settings.dataset.version,
+            default_eval_suite=settings.eval.default_suite,
+            task_ids=[task_id for task_id, _ in tasks],
+        )
+
+    def _load_task(self, ref: DatasetRef, task_id: str) -> TaskSource:
+        root, _ = self._folder(ref)
+        if PurePosixPath(task_id).parts != (task_id,) or task_id == "..":
+            raise DatasetTaskError(task_id, ["invalid task ID"])
+        matches = [folder for folder in _task_folders(root) if folder.name == task_id]
+        if len(matches) != 1:
+            reason = "missing from the dataset" if not matches else "more than one task folder has this name"
+            raise DatasetTaskError(task_id, [reason])
+        folder = matches[0]
+        errors = []
+        instruction = ""
+        environment = folder / "environment"
+        try:
+            instruction_file = _contained_file(root, folder / "instruction.md")
+            if not instruction_file.is_file():
+                raise ValueError("missing top-level instruction.md")
+            instruction = instruction_file.read_bytes().decode("utf-8")
+        except (OSError, ValueError) as exc:
+            errors.append(f"instruction.md: {exc}")
+        try:
+            settings_file = _contained_file(root, folder / "task.toml")
+            raw = _read_toml(settings_file)
+            tables = {key: value for key, value in raw.items() if key in _TaskSettings.model_fields}
+            for key, field in (("verifier", "timeout_sec"), ("task", "name")):
+                table = tables.get(key)
+                if isinstance(table, dict):
+                    tables[key] = {field: table[field]} if field in table else {}
+            eval_settings = tables.get("eval")
+            task_settings = tables.get("task")
+            source = TaskSource(
+                id=task_id,
+                instruction=instruction,
+                name=task_settings.get("name") if isinstance(task_settings, dict) else None,
+                eval_suite=eval_settings.get("suite") if isinstance(eval_settings, dict) else None,
+                eval_params=eval_settings.get("params") if isinstance(eval_settings, dict) else None,
+                tables=tables,
+                environment_dir=environment if environment.is_dir() else None,
+            )
+        except (OSError, ValueError) as exc:
+            errors.append(f"task.toml: {exc}")
+        try:
+            _, issues = _environment_paths(environment)
+            errors.extend(issues)
+        except (OSError, ValueError) as exc:
+            errors.append(str(exc))
+        if errors:
+            raise DatasetTaskError(task_id, errors)
+        return source
+
+
+class GitHubDatasetLoader(FolderDatasetLoader):
     """Read Harbor tasks from a public GitHub repository at a full commit SHA."""
 
     def __init__(self) -> None:
@@ -220,83 +317,6 @@ class GitHubDatasetLoader:
         if not folder.is_relative_to(root):
             raise ValueError("GitHub dataset path leaves the pinned repository")
         return folder, commit
-
-    @staticmethod
-    def task_schema() -> dict[str, Any]:
-        """Return the JSON Schema for the task.toml tables the kit reads."""
-        return _TaskSettings.model_json_schema()
-
-    async def read_dataset(self, ref: DatasetRef) -> DatasetSource:
-        return await asyncio.to_thread(self._read_dataset, ref)
-
-    async def load_task(self, ref: DatasetRef, task_id: str) -> TaskSource:
-        return await asyncio.to_thread(self._load_task, ref, task_id)
-
-    def _read_dataset(self, ref: DatasetRef) -> DatasetSource:
-        folder, revision = self._folder(ref)
-        if not folder.is_dir():
-            raise ValueError(f"Dataset folder does not exist: {ref.uri}")
-        manifest_file = _contained_file(folder, folder / "dataset.toml")
-        settings = _DatasetSettings.model_validate(_read_toml(manifest_file))
-        tasks, errors = _task_paths(folder, settings.tasks)
-        if errors:
-            raise ValueError("\n".join(errors))
-        if not tasks:
-            raise ValueError(f"Dataset has no task folders: {ref.uri}")
-        return DatasetSource(
-            name=settings.dataset.name or folder.name,
-            version=revision,
-            default_eval_suite=settings.eval.default_suite,
-            task_ids=tuple(task_id for task_id, _ in tasks),
-        )
-
-    def _load_task(self, ref: DatasetRef, task_id: str) -> TaskSource:
-        root, _ = self._folder(ref)
-        task_path = PurePosixPath(task_id)
-        if task_path.is_absolute() or not task_path.parts or ".." in task_path.parts:
-            raise DatasetTaskError(task_id, ["invalid task path"])
-        candidate = root / task_path
-        if task_id == root.name and any((root / name).is_file() for name in ("instruction.md", "task.toml")):
-            folder = root
-        elif _contained_file(root, candidate).is_dir():
-            folder = candidate
-        else:
-            matches = [p for p in _task_folders(root) if p.name == task_id]
-            if len(matches) != 1:
-                reason = "missing from the dataset" if not matches else "more than one task folder has this name"
-                raise DatasetTaskError(task_id, [reason])
-            folder = matches[0]
-        errors = []
-        instruction = ""
-        settings = _TaskSettings()
-        environment = folder / "environment"
-        try:
-            instruction_file = _contained_file(root, folder / "instruction.md")
-            if not instruction_file.is_file():
-                raise ValueError("missing top-level instruction.md")
-            instruction = instruction_file.read_bytes().decode("utf-8")
-        except (OSError, ValueError) as exc:
-            errors.append(f"instruction.md: {exc}")
-        try:
-            settings_file = _contained_file(root, folder / "task.toml")
-            settings = _TaskSettings.model_validate(_read_toml(settings_file))
-        except (OSError, ValueError) as exc:
-            errors.append(f"task.toml: {exc}")
-        try:
-            _, issues = _environment_paths(environment)
-            errors.extend(issues)
-        except (OSError, ValueError) as exc:
-            errors.append(str(exc))
-        if errors:
-            raise DatasetTaskError(task_id, errors)
-        return TaskSource(
-            id=task_id,
-            instruction=instruction,
-            eval_suite=settings.eval.suite,
-            eval_params=settings.eval.params,
-            tables=settings.model_dump(mode="json", exclude_unset=True),
-            environment=environment if environment.is_dir() else None,
-        )
 
 
 def _check_environment(environment: Path) -> None:

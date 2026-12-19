@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -10,9 +11,16 @@ from pydantic import JsonValue
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from temporal_agent_kit.agent_protocol.task_setup import (
+    AgentSetup,
+    BuildContextRef,
+    ComposeSetup,
+    NetworkPolicy,
+    SandboxSetup,
+    TaskSetup,
+)
 from temporal_agent_kit.evals.dataset_folders import (
     _TaskSettings,
-    _digest,
     _environment_files,
     _manifest_digest,
     _task_digest,
@@ -20,16 +28,15 @@ from temporal_agent_kit.evals.dataset_folders import (
 from temporal_agent_kit.evals.datasets import (
     _LOAD_MANIFEST,
     _LOAD_TASK,
-    _PREBUILD_IMAGES,
+    _DEFAULT_PHASE_TIMEOUT,
+    _TRIAL_TIMEOUT_MARGIN,
     _DatasetTaskRequest,
     _LoadedDatasetTask,
-    _PrebuildImagesRequest,
-    _Task,
     DatasetInput,
     DatasetLoader,
+    DatasetRef,
     DatasetTaskError,
-    ImageBuildContext,
-    ImageBuilder,
+    Environment,
     Manifest,
     TaskEntry,
     TaskSource,
@@ -84,26 +91,26 @@ def _validate_payload(
 
 def _validate_suite(
     registered_suites: dict[str, type[EvalSuite[Any]]],
-    suite_name: str | None,
+    source: TaskSource,
+    task_suites: dict[str, str],
     default_suite: str | None,
-    data: dict[str, JsonValue] | None,
-) -> tuple[type[EvalSuite[Any]], EvalSuiteParams]:
-    name = suite_name or default_suite
+) -> tuple[str, EvalSuiteParams]:
+    name = source.eval_suite or task_suites.get(source.name or "") or default_suite
     if name is None:
-        raise ValueError("No eval suite in task.toml or dataset.toml")
+        raise ValueError("No eval suite declared for this task")
     suite = registered_suites.get(name)
     if suite is None:
         raise ValueError(f"Eval suite {name!r} is not registered on this worker")
     _, declaration = _suite_spec(suite)
     try:
-        params = _decode_params(declaration.params, data)
+        params = _decode_params(declaration.params, source.eval_params)
         _resolve_suite_checks(declaration, params)
     except ValueError as exc:
         raise ValueError(f"Invalid params for eval suite {name!r}: {exc}") from exc
-    return suite, params
+    return name, params
 
 
-def _compose_contexts(root: Path, compose: Path) -> dict[str, Path]:
+def _validate_compose(root: Path, compose: Path) -> None:
     from yaml import YAMLError, safe_load
 
     try:
@@ -113,7 +120,6 @@ def _compose_contexts(root: Path, compose: Path) -> dict[str, Path]:
     services = configuration.get("services") if isinstance(configuration, dict) else None
     if not isinstance(services, dict) or not services:
         raise ValueError(f"{compose.name} must declare services")
-    contexts: dict[str, Path] = {}
     for name, service in services.items():
         if not isinstance(name, str) or not isinstance(service, dict):
             raise ValueError(f"{compose.name} contains an invalid service")
@@ -126,54 +132,92 @@ def _compose_contexts(root: Path, compose: Path) -> dict[str, Path]:
         context = (root / location).resolve()
         if not context.is_relative_to(root) or not context.is_dir():
             raise ValueError(f"{compose.name} service {name!r} must build within environment/")
-        contexts[name] = context
-    return contexts
 
 
-def _task_environment(
-    source: TaskSource, settings: _TaskSettings
-) -> tuple[list[dict[str, JsonValue]], ImageBuildContext | None, str | None]:
-    root = source.environment
-    if root is None:
-        if settings.environment is not None and not settings.environment.docker_image:
-            raise ValueError("[environment] needs environment/ or docker_image")
-        return [], None, None
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("environment/ must be a directory and must not be a symlink")
-    root = root.resolve()
-    files = _environment_files(root)
-    compose = root / "docker-compose.yaml"
-    if compose.is_file():
-        context = ImageBuildContext(root, compose, _compose_contexts(root, compose), settings.environment)
-    elif settings.environment and settings.environment.docker_image:
-        return files, None, None
-    elif (root / "Dockerfile").is_file():
-        context = ImageBuildContext(root=root, settings=settings.environment)
-    else:
-        raise ValueError("environment/ needs a Dockerfile, docker-compose.yaml or docker_image")
-    return files, context, _digest({"environment": files})
-
-
-def _source_identity(
-    source: TaskSource,
-) -> tuple[_TaskSettings, str, ImageBuildContext | None, str | None]:
+def _task_setup(
+    source: TaskSource, ref: DatasetRef
+) -> tuple[str, TaskSetup, timedelta]:
     settings = _TaskSettings.model_validate(source.tables)
-    raw_eval = settings.eval.model_dump(mode="json", exclude_unset=True)
-    if (
-        (settings.eval.suite is not None and settings.eval.suite != source.eval_suite)
-        or (settings.eval.params is not None and settings.eval.params != source.eval_params)
-    ):
-        raise ValueError("task eval tables disagree with the loader's eval suite or params")
-    if source.eval_suite is not None:
-        raw_eval["suite"] = source.eval_suite
-    if source.eval_params is not None:
-        raw_eval["params"] = source.eval_params
     tables = settings.model_dump(mode="json", exclude_unset=True)
-    if raw_eval:
-        tables["eval"] = raw_eval
-    files, context, image_digest = _task_environment(source, settings)
-    digest = _task_digest(source.instruction, tables, files)
-    return settings, digest, context, image_digest
+    task = settings.task.model_dump(mode="json", exclude_unset=True)
+    if source.name is not None:
+        task["name"] = source.name
+    if task:
+        tables["task"] = task
+    eval_settings = settings.eval.model_dump(mode="json", exclude_unset=True)
+    if source.eval_suite is not None:
+        eval_settings["suite"] = source.eval_suite
+    if source.eval_params is not None:
+        eval_settings["params"] = source.eval_params
+    if eval_settings:
+        tables["eval"] = eval_settings
+
+    environment = settings.environment or Environment()
+    files = []
+    context = None
+    compose = None
+    if source.environment_dir is not None:
+        root = source.environment_dir
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError("environment/ must be a directory and must not be a symlink")
+        root = root.resolve()
+        files = _environment_files(root)
+        compose_file = root / "docker-compose.yaml"
+        if compose_file.is_file():
+            _validate_compose(root, compose_file)
+            compose = ComposeSetup(file=compose_file.name)
+        if compose is not None or not environment.docker_image:
+            if compose is None and not (root / "Dockerfile").is_file():
+                raise ValueError("environment/ needs a Dockerfile, docker-compose.yaml or docker_image")
+            context = BuildContextRef(dataset_uri=ref.uri, task_id=source.id)
+    elif settings.environment is not None and not environment.docker_image:
+        raise ValueError("[environment] needs environment/ or docker_image")
+
+    setup_timeout = None
+    if settings.environment is not None or source.environment_dir is not None:
+        setup_timeout = (
+            timedelta(seconds=environment.build_timeout_sec)
+            if environment.build_timeout_sec is not None
+            else _DEFAULT_PHASE_TIMEOUT
+        )
+    agent_timeout = (
+        timedelta(seconds=settings.agent.timeout_sec)
+        if settings.agent.timeout_sec is not None
+        else _DEFAULT_PHASE_TIMEOUT
+    )
+    grading_timeout = (
+        timedelta(seconds=settings.verifier.timeout_sec)
+        if settings.verifier.timeout_sec is not None
+        else _DEFAULT_PHASE_TIMEOUT
+    )
+    lifetime = (setup_timeout or timedelta()) + agent_timeout + grading_timeout + _TRIAL_TIMEOUT_MARGIN
+    network_fields = set(NetworkPolicy.model_fields)
+    agent_network = settings.agent.model_dump(include=network_fields, exclude_none=True)
+    network = agent_network or environment.model_dump(include=network_fields, exclude_none=True)
+    setup = TaskSetup(
+        sandbox=SandboxSetup(
+            image=environment.docker_image,
+            build_context=context,
+            compose=compose,
+            cpus=environment.cpus,
+            memory_mb=environment.memory_mb,
+            storage_mb=environment.storage_mb,
+            gpus=environment.gpus or 0,
+            gpu_types=environment.gpu_types or [],
+            env=environment.env or {},
+            workdir=environment.workdir,
+            healthcheck=environment.healthcheck,
+            network=NetworkPolicy.model_validate(network),
+            start_timeout=setup_timeout,
+            lifetime=lifetime,
+        ),
+        agent=AgentSetup(
+            mcp_servers=environment.mcp_servers or [],
+            skills_dir=environment.skills_dir,
+            timeout=agent_timeout,
+        ),
+    )
+    return _task_digest(source.instruction, tables, files), setup, grading_timeout
 
 
 class _DatasetActivities:
@@ -181,11 +225,17 @@ class _DatasetActivities:
         self,
         loader: DatasetLoader,
         suites: list[type[EvalSuite[Any]]],
-        image_builder: ImageBuilder | None,
     ) -> None:
         self._loader = loader
-        self._suites = {_suite_spec(suite)[0]: suite for suite in suites}
-        self._image_builder = image_builder
+        self._suites: dict[str, type[EvalSuite[Any]]] = {}
+        self._task_suites: dict[str, str] = {}
+        for suite in suites:
+            name, declaration = _suite_spec(suite)
+            self._suites[name] = suite
+            if declaration.task is not None:
+                if declaration.task in self._task_suites:
+                    raise ValueError(f"Multiple eval suites registered for Harbor task {declaration.task!r}")
+                self._task_suites[declaration.task] = name
 
     async def _checked_task(
         self,
@@ -195,7 +245,7 @@ class _DatasetActivities:
         default_suite: str | None,
         *,
         expected_digest: str | None = None,
-    ) -> _Task[Any]:
+    ) -> _LoadedDatasetTask:
         try:
             source = await self._loader.load_task(mapping.ref, task_id)
         except DatasetTaskError:
@@ -206,25 +256,34 @@ class _DatasetActivities:
             raise DatasetTaskError(task_id, [f"loader returned task {source.id!r}"])
         problems: list[str] = []
         try:
-            settings, digest, context, image_digest = await asyncio.to_thread(_source_identity, source)
+            digest, setup, grading_timeout = await asyncio.to_thread(_task_setup, source, mapping.ref)
             if expected_digest is not None and digest != expected_digest:
                 problems.append(f"task digest changed (expected {expected_digest}, found {digest})")
-        except (OSError, ValueError) as exc:
+        except (OSError, OverflowError, ValueError) as exc:
             problems.append(str(exc))
         try:
             payload = _validate_payload(mapping, validator, source.instruction)
         except ValueError as exc:
             problems.append(str(exc))
         try:
-            suite, params = _validate_suite(self._suites, source.eval_suite, default_suite, source.eval_params)
+            suite, params = _validate_suite(self._suites, source, self._task_suites, default_suite)
+            eval_params = _encode_params(params)
         except ValueError as exc:
             problems.append(str(exc))
         if problems:
             raise DatasetTaskError(task_id, problems)
-        return _Task(task_id, digest, payload, suite, params, settings.environment, context, image_digest)
+        return _LoadedDatasetTask(
+            digest=digest,
+            payload=payload,
+            eval_suite=suite,
+            eval_params=eval_params,
+            task_setup=setup,
+            grading_timeout=grading_timeout,
+        )
 
     @activity.defn(name=_LOAD_MANIFEST)
     async def load_manifest(self, mapping: DatasetInput) -> Manifest:
+        activity.heartbeat()
         try:
             listing = await self._loader.read_dataset(mapping.ref)
             validator = _payload_validator(mapping)
@@ -235,9 +294,10 @@ class _DatasetActivities:
         entries = []
         errors = []
         for task_id in listing.task_ids:
+            activity.heartbeat(task_id)
             try:
                 task = await self._checked_task(mapping, validator, task_id, listing.default_eval_suite)
-                entries.append(TaskEntry(id=task.id, digest=task.digest))
+                entries.append(TaskEntry(id=task_id, digest=task.digest))
             except DatasetTaskError as exc:
                 errors.extend(f"{task_id}: {problem}" for problem in exc.problems)
         if errors:
@@ -253,50 +313,11 @@ class _DatasetActivities:
             digest=digest,
         )
 
-    @activity.defn(name=_PREBUILD_IMAGES)
-    async def prebuild_images(self, request: _PrebuildImagesRequest) -> dict[str, str]:
-        images: dict[str, str] = {}
-        builds: dict[str, tuple[ImageBuildContext, list[str]]] = {}
-        errors = []
-        for entry in request.manifest.tasks:
-            try:
-                source = await self._loader.load_task(request.ref, entry.id)
-                if source.id != entry.id:
-                    raise ValueError(f"loader returned task {source.id!r}")
-                settings, digest, context, image_digest = await asyncio.to_thread(_source_identity, source)
-                if digest != entry.digest:
-                    raise ValueError("task digest changed since manifest validation")
-                if context is not None and image_digest is not None:
-                    builds.setdefault(image_digest, (context, []))[1].append(entry.id)
-                elif settings.environment and settings.environment.docker_image:
-                    images[entry.id] = settings.environment.docker_image
-            except DatasetTaskError as exc:
-                errors.extend(f"{entry.id}: {problem}" for problem in exc.problems)
-            except (OSError, ValueError) as exc:
-                errors.append(f"{entry.id}: {exc}")
-        if errors:
-            raise _invalid_dataset(errors)
-        for digest, (context, task_ids) in builds.items():
-            try:
-                if self._image_builder is None:
-                    raise ValueError("Configure AgentKitPlugin(image_builder=...) to build the task image")
-                reference = await self._image_builder.lookup(digest)
-                if reference is None:
-                    reference = await self._image_builder.build(context, digest)
-                if not reference:
-                    raise ValueError("Image builder returned an empty reference")
-                images.update(dict.fromkeys(task_ids, reference))
-            except Exception as exc:
-                errors.extend(f"{task_id}: image build failed: {exc}" for task_id in task_ids)
-        if errors:
-            raise _invalid_dataset(errors)
-        return images
-
     @activity.defn(name=_LOAD_TASK)
     async def load_task(self, request: _DatasetTaskRequest) -> _LoadedDatasetTask:
         try:
             validator = _payload_validator(request.dataset)
-            task = await self._checked_task(
+            return await self._checked_task(
                 request.dataset,
                 validator,
                 request.entry.id,
@@ -307,13 +328,3 @@ class _DatasetActivities:
             raise _invalid_dataset([f"{exc.task_id}: {problem}" for problem in exc.problems]) from exc
         except ValueError as exc:
             raise _invalid_dataset([f"{request.entry.id}: {exc}"]) from exc
-        return _LoadedDatasetTask(
-            payload=task.payload,
-            eval_suite=_suite_spec(task.eval_suite)[0],
-            eval_params=_encode_params(task.eval_params),
-            environment=(
-                task.environment.model_dump(mode="json", exclude_unset=True)
-                if task.environment is not None
-                else None
-            ),
-        )

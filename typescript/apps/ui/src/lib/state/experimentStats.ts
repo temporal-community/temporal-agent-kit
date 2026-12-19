@@ -89,12 +89,8 @@ export interface Matrix {
   repetitions: number;
 }
 
-export function experimentTasks(input: AgentExperimentInput) {
-  return input.dataset?.tasks ?? input.tasks ?? [];
-}
-
 export function matrixOf(result: AgentExperimentResult, input: AgentExperimentInput | null): Matrix {
-  if (input) return inputMatrix(input);
+  if (input?.tasks) return inputMatrix(input);
   const uniq = (ids: string[]) => [...new Set(ids)];
   return {
     tasks: uniq(result.trials.map((t) => t.trial.task_id)),
@@ -105,7 +101,7 @@ export function matrixOf(result: AgentExperimentResult, input: AgentExperimentIn
 
 /** The matrix an experiment's input asks for. */
 export const inputMatrix = (input: AgentExperimentInput): Matrix => ({
-  tasks: experimentTasks(input).map((t) => t.id),
+  tasks: (input.tasks ?? []).map((t) => t.id),
   variants: input.variants.map((v) => v.id),
   repetitions: input.repetitions
 });

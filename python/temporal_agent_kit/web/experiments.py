@@ -26,7 +26,6 @@ from temporalio.contrib.workflow_streams import WorkflowStreamClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from temporal_agent_kit.agent_protocol import AgentMessage
 from temporal_agent_kit.evals import (
     EXPERIMENT_EVENTS_TOPIC,
     EXPERIMENT_MEMO,
@@ -227,7 +226,8 @@ async def start_experiment(
         tasks=[
             ExperimentTask(
                 id=task.id,
-                message=AgentMessage(type=task.handler, payload=task.payload),
+                handler=task.handler,
+                payload=task.payload,
                 eval_suite=suite.workflow_type
                 if task.eval_suite is not None and suite is not None
                 else None,

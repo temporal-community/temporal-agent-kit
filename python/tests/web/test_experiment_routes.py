@@ -78,7 +78,7 @@ class StandInExperiment:
             {EXPERIMENT_MEMO: ExperimentSummary.of(request).model_dump(mode="json")}
         )
         self._publish(ExperimentStarted(trials=0, max_concurrency=request.max_concurrency))
-        handler = request.tasks[0].message.type
+        handler = request.tasks[0].handler
         if handler == _FAIL:
             raise ApplicationError("no agent answered", type="AgentUnavailable", non_retryable=True)
         if handler == _WAIT:
@@ -301,7 +301,7 @@ async def test_a_failed_experiment_reports_its_error(env, task_queue) -> None:
     assert detail["experiment"]["execution_status"] == "FAILED"
     assert detail["result"] is None
     assert detail["failure"] == {"type": "AgentUnavailable", "message": "no agent answered"}
-    assert detail["input"]["tasks"][0]["message"]["type"] == _FAIL
+    assert detail["input"]["tasks"][0]["handler"] == _FAIL
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -322,7 +322,7 @@ async def test_a_running_experiment_id_cannot_start_another(env, task_queue) -> 
     assert second.json()["error"] == "experiment_id_taken"
     assert running["experiment"]["closed"] is False
     assert running["result"] is None and running["failure"] is None
-    assert running["input"]["tasks"][0]["message"]["type"] == _WAIT
+    assert running["input"]["tasks"][0]["handler"] == _WAIT
 
 
 @pytest.mark.asyncio(loop_scope="module")

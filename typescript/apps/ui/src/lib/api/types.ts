@@ -267,10 +267,11 @@ export interface EvalRunDetail {
   failure: EvalRunFailure | null;
 }
 
-/** The task and its prepared initial message in a Workflow input. */
+/** One input to an agent handler: the message a trial's fresh agent starts with. */
 export interface ExperimentTask {
   id: string;
-  message: HandlerMessage;
+  handler: string;
+  payload: JsonRecord;
   eval_suite?: string | null;
   eval_params?: JsonRecord | null;
 }
@@ -287,8 +288,7 @@ export interface AgentExperimentInput {
   agent: string;
   agent_task_queue: string;
   default_eval_suite: string | null;
-  tasks: ExperimentTask[] | null;
-  dataset?: { id: string; tasks: ExperimentTask[] } | null;
+  tasks?: ExperimentTask[] | null;
   variants: AgentVariant[];
   repetitions: number;
   max_concurrency: number;
@@ -410,7 +410,6 @@ export interface AgentExperimentResult {
   trials: ExperimentTrialResult[];
   /** null when the experiment ran every trial. */
   stop: ExperimentStop | null;
-  dataset_id?: string;
 }
 
 /** What an experiment records about itself as it starts, so a list shows it without its input. */
@@ -523,7 +522,7 @@ export type ExperimentEventFrame = ExperimentEventBody & {
 export interface StartExperimentRequest {
   agent: string;
   default_eval_suite: string;
-  tasks: { id: string; handler: string; payload: JsonRecord }[];
+  tasks: Omit<ExperimentTask, "eval_suite" | "eval_params">[];
   variants: AgentVariant[];
   repetitions: number;
   max_concurrency: number;

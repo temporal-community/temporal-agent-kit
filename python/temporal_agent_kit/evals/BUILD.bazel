@@ -9,6 +9,8 @@ py_library(
         ":agent_events",
         ":agent_experiment",
         ":agent_experiment_events",
+        ":dataset_folders",
+        ":datasets",
         ":eval_workflow",
         ":evaluators",
         ":experiment_builder",
@@ -83,6 +85,7 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":agent_experiment_events",
+        ":datasets",
         ":eval_workflow",
         ":suite_params",
         ":trajectory_activities",
@@ -125,10 +128,13 @@ py_library(
     visibility = ["//python:__subpackages__"],
     deps = [
         ":agent_experiment",
+        ":datasets",
         ":eval_workflow",
         ":suite_params",
+        "//python/temporal_agent_kit:agent_workflow",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//pydantic",
+        "@pypi//temporalio",
         "@pypi//typing_extensions",
     ],
 )
@@ -139,4 +145,46 @@ py_library(
     imports = ["../.."],
     visibility = ["//python:__subpackages__"],
     deps = ["@pypi//pydantic"],
+)
+
+py_library(
+    name = "dataset_folders",
+    srcs = ["dataset_folders.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":datasets",
+        "@pypi//pydantic",
+        "@pypi//rfc8785",
+    ],
+)
+
+py_library(
+    name = "datasets",
+    srcs = ["datasets.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":eval_workflow",
+        ":suite_params",
+        "@pypi//pydantic",
+    ],
+)
+
+py_library(
+    name = "dataset_activities",
+    srcs = ["dataset_activities.py"],
+    imports = ["../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        ":dataset_folders",
+        ":datasets",
+        ":eval_workflow",
+        ":suite_params",
+        "@pypi//jsonschema",
+        "@pypi//pydantic",
+        "@pypi//pyyaml",
+        "@pypi//referencing",
+        "@pypi//temporalio",
+    ],
 )

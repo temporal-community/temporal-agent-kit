@@ -143,6 +143,7 @@ manifest:
     requests: requests
     responses: responses
     rfc3339_validator: rfc3339_validator
+    rfc8785: rfc8785
     rich: rich
     rich_toolkit: rich_toolkit
     rignore: rignore

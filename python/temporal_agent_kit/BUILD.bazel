@@ -22,6 +22,8 @@ py_library(
         "//python/temporal_agent_kit/code_mode:__init__",
         "//python/temporal_agent_kit/code_mode:activity_fs",
         "//python/temporal_agent_kit/evals:agent_experiment",
+        "//python/temporal_agent_kit/evals:dataset_activities",
+        "//python/temporal_agent_kit/evals:datasets",
         "//python/temporal_agent_kit/evals:eval_workflow",
         "//python/temporal_agent_kit/evals:evaluators",
         "//python/temporal_agent_kit/evals:trajectory_activities",

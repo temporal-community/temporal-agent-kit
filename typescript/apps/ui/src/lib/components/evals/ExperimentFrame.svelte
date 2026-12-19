@@ -33,7 +33,7 @@
   import StatusChip from "$lib/components/primitives/StatusChip.svelte";
   import { markdownToText } from "$lib/components/chat/MarkdownMessage.svelte";
   import { partialResult } from "$lib/state/experimentProgress";
-  import { checksOf, experimentTasks, matrixOf } from "$lib/state/experimentStats";
+  import { checksOf, matrixOf } from "$lib/state/experimentStats";
   import { experiments, statusOf } from "$lib/state/experiments.svelte";
   import { sessionAge } from "$lib/state/sessionHistory";
   import { FlaskConical, Plus } from "@lucide/svelte";
@@ -86,8 +86,8 @@
     const run = experiments.current;
     const input = experiments.currentOpened?.detail?.input ?? null;
     if (run?.summary) return run.summary;
-    if (!input) return null;
-    return { agent: input.agent, eval_suite: input.default_eval_suite, tasks: experimentTasks(input).length, variants: input.variants.length, repetitions: input.repetitions };
+    if (!input?.tasks) return null;
+    return { agent: input.agent, eval_suite: input.default_eval_suite, tasks: input.tasks.length, variants: input.variants.length, repetitions: input.repetitions };
   });
 
   const view = $derived.by((): ExperimentView | null => {

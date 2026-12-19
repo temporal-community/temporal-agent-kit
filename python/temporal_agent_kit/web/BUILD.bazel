@@ -267,7 +267,6 @@ py_library(
         ":registry",
         ":registry_changes",
         ":sessions",
-        "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:agent_experiment",
         "@pypi//pydantic",

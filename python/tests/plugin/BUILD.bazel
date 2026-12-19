@@ -75,7 +75,10 @@ agent_kit_pytest_test(
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/temporal_agent_kit/evals:agent_experiment",
+        "//python/temporal_agent_kit/evals:dataset_folders",
+        "//python/temporal_agent_kit/evals:datasets",
         "//python/temporal_agent_kit/evals:eval_workflow",
+        "//python/temporal_agent_kit/evals:experiment_builder",
         "//python/temporal_agent_kit/evals:suite_params",
         "//python/temporal_agent_kit/evals:trial_usage",
         "//python/tests:conftest",
@@ -83,5 +86,17 @@ agent_kit_pytest_test(
         "@pypi//pytest",
         "@pypi//pytest_asyncio",
         "@pypi//temporalio",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_dataset_folders",
+    srcs = ["test_dataset_folders.py"],
+    imports = ["../.."],
+    deps = [
+        "//python/temporal_agent_kit/evals:dataset_folders",
+        "//python/temporal_agent_kit/evals:datasets",
+        "//python/tests:conftest",
+        "@pypi//pytest",
     ],
 )

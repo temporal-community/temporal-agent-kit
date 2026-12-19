@@ -64,6 +64,7 @@ from temporalio.plugin import SimplePlugin
 from temporalio.worker import WorkerConfig
 
 from temporal_agent_kit.evals.agent_experiment import AgentExperiment
+from temporal_agent_kit.evals.datasets import DatasetLoader
 from temporal_agent_kit.evals.eval_workflow import is_eval_suite
 from temporal_agent_kit.evals.evaluators import _get_evaluator_name
 from temporal_agent_kit.evals.trajectory_activities import TrajectoryActivities
@@ -203,6 +204,7 @@ class AgentKitPlugin(SimplePlugin):
         evaluators: The evaluators used by the worker's eval suites. Pass each suite's full
             evaluator list. Inline evaluators run in the Workflow. Activity evaluators must
             have names unique across the worker's Activities.
+        dataset_loader: Loads dataset references for experiments on this worker.
         large_payload_offload: Where the data converter offloads oversized payloads —
             large tool results routinely exceed Temporal's ~2 MB
             limit. Defaults to :func:`~temporal_agent_kit.utils.large_payload.local_payload_storage`,
@@ -220,12 +222,14 @@ class AgentKitPlugin(SimplePlugin):
         tools: Sequence[Callable[..., Any]] = (),
         filesystems: Sequence[type[AnyFileSystem]] = (),
         evaluators: Sequence[Evaluator[Any]] = (),
+        dataset_loader: DatasetLoader | None = None,
         # Defaulting to the shared local storage rather than to ``None`` keeps ``None`` free
         # to mean the one other thing a caller might want: no offloading at all.
         large_payload_offload: ExternalStorage | None = DEFAULT_PAYLOAD_STORAGE,
     ) -> None:
         # Validate registrations at plugin construction so errors point to the caller.
         self._has_evaluators = bool(evaluators)
+        self._dataset_loader = dataset_loader
         self._eval_activities = _evaluator_activities(evaluators)
         self._worker_activities: list[Callable[..., Any]] = [
             *_tool_activities(tools),
@@ -261,11 +265,21 @@ class AgentKitPlugin(SimplePlugin):
             config.get("activities"), [SubagentActivities(client).run_subagent_turn]
         )
         workflows = list(config.get("workflows") or [])
-        runs_suites = any(isinstance(cls, type) and is_eval_suite(cls) for cls in workflows)
+        suites = [cls for cls in workflows if isinstance(cls, type) and is_eval_suite(cls)]
+        runs_suites = bool(suites)
         names = {_workflow_name(cls) for cls in workflows}
         if runs_suites and _workflow_name(AgentExperiment) not in names:
             workflows.append(AgentExperiment)
             config["workflows"] = workflows
+        if self._dataset_loader is not None and (
+            runs_suites or _workflow_name(AgentExperiment) in names
+        ):
+            from temporal_agent_kit.evals.dataset_activities import _DatasetActivities
+
+            dataset = _DatasetActivities(self._dataset_loader, suites)
+            activities = _merge_activities(
+                activities, [dataset.load_manifest, dataset.load_task]
+            )
         if self._has_evaluators or runs_suites:
             # Like the other Kit activities, a capture or pricing Activity the worker passes
             # itself is kept. Evaluator Activities must not collide with any of them.

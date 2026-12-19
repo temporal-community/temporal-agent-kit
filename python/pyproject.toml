@@ -105,6 +105,9 @@ ui = [
 # AgentExperiment; without it trials still record token counts, unpriced.
 experiments = [
     "genai-prices>=0.3.0",
+    "jsonschema>=4.23",
+    "referencing>=0.37.0",
+    "rfc8785>=0.1.4",
 ]
 # Code Mode: the pydantic-monty sandbox that Code Mode runs model-authored scripts in
 # (temporal_agent_kit.code_mode). Needed by every worker that runs a Code Mode agent:
@@ -183,6 +186,7 @@ dev = [
     # Nexus-backed MCP server tests — mirrors the `nexus-mcp` extra.
     "temporalio-nexus-mcp>=0.1.0,<0.2",
     "genai-prices>=0.3.0",  # trial usage pricing (mirrors the `experiments` extra)
+    "rfc8785>=0.1.4",
     { include-group = "examples" },
 ]
 

@@ -432,9 +432,100 @@ Evaluators receive the same ID as `evaluation.trial_uuid`, so an evaluator can f
 
 `TRIAL_UUID` is the string `"{{AGENT_KIT_TRIAL_UUID}}"`, so it can be typed into JSON as well. Only a whole string value is replaced, at any depth in objects and arrays: `"sandbox-{{AGENT_KIT_TRIAL_UUID}}"` stays as it is. A field that takes it must accept a string, not a `UUID`. The experiment's recorded input keeps the placeholder; each trial's agent and suite inputs hold its UUID, and the suite's `result.params` show it. A suite run outside an experiment generates its own trial ID, or takes one as `EvalSuiteInput.trial_uuid`, and uses it the same way.
 
+### Run tasks from a dataset
+
+A dataset is a named set of Harbor task folders on the worker or in a public GitHub repository.
+Each task has an `instruction.md` and can include a `task.toml` and an `environment/`
+directory. The loader resolves a suite using the first applicable option.
+
+1. The task's `[eval] suite` in `task.toml`. Supply suite parameters with `[eval.params]`.
+2. A suite declared with `@agent.eval_suite_defn(task="org/task-name")` for the task's
+   `[task] name`. Use this to grade upstream tasks without editing them.
+3. The dataset's `[eval] default_suite` in `dataset.toml`.
+
+Use `FolderDatasetLoader.task_schema()` for the JSON Schema of the supported task tables.
+
+```toml
+[dataset]
+name = "support-regressions"
+
+[eval]
+default_suite = "ShortAnswerEvals"
+
+[[tasks]]
+name = "support/explain-timeout"
+```
+
+The worker loads tasks in the order declared in `[[tasks]]`. The last part of each
+entry's name identifies its task folder. Without a list, tasks run in UTF-8 path
+order. Task IDs are the folder names and must be unique. Register the
+dataset's eval suites on the experiment worker.
+
+```python
+from temporal_agent_kit.evals import (
+    AgentVariant,
+    DatasetRef,
+    ExperimentBuilder,
+    GitHubDatasetLoader,
+)
+from temporal_agent_kit.plugin import AgentKitPlugin
+
+request = (
+    ExperimentBuilder.from_dataset(
+        DatasetRef("github://example/agent-evals@<full-commit-sha>/support-regressions"),
+        agent=SupportAgent,
+        agent_task_queue="support",
+        handler=SupportAgent.ask,
+    )
+    .variant(AgentVariant(id="baseline"))
+    .build()
+)
+
+plugin = AgentKitPlugin(dataset_loader=GitHubDatasetLoader())
+```
+
+The builder infers the instruction field for `TextMessage` and for input models
+with exactly one required string field. Use `instruction_field` to select a
+different string field and `payload_defaults` to supply the other fields. The
+worker checks every task against the handler's schema and the selected suite's
+params before starting a trial.
+
+For a local dataset, use a `file:///absolute/path` reference and
+`AgentKitPlugin(dataset_loader=FolderDatasetLoader())`. For GitHub, the worker
+downloads and caches the pinned commit. The experiment records the dataset reference,
+name, version and digest. Pass `digest=` on `DatasetRef` to require an exact digest.
+Each trial reloads its task and checks it against the manifest.
+
+Dataset trials get their deadlines from `task.toml`.
+
+- `[environment].build_timeout_sec` budgets sandbox setup.
+- `[agent].timeout_sec` budgets the agent run after setup. Sandbox-backed agents
+  can enforce it through `config.task_setup.agent.timeout`. The runner also caps
+  the full handler at the combined setup and agent budgets so a timed-out turn can
+  finish and be graded.
+- `[verifier].timeout_sec` budgets the eval suite.
+
+The agent and grading phases each default to five minutes. Sandbox setup also
+defaults to five minutes when the task has an environment. The experiment uses the
+sum of the budgets plus five seconds as its deadline. The sandbox lifetime covers
+the same interval so an evaluator can access it after the agent workflow closes.
+
+The agent receives `AgentConfig.task_setup`. Its sandbox settings contain the task
+image or a build context reference. An agent's setup Activity can load the
+environment files on its worker using that reference. The agent SDK settings
+include the runtime timeout, MCP servers, and skills directory.
+
+Dataset digests use SHA-256 over [RFC 8785 canonical JSON](https://www.rfc-editor.org/rfc/rfc8785)
+with `"format": "tak-digest/1"`. Each task hash includes the SHA-256 of its raw
+instruction, the supported TOML values the task explicitly sets, and the path,
+file digest and executable flag for every file under `environment/`. Environment
+paths use slash separators, NFC normalization, and UTF-8 byte order. Symlinks
+fail validation. Empty directories and `.git/` have no effect. The dataset hash
+includes the ordered task IDs and digests and the default eval suite.
+
 ### Experiment results
 
-The workflow returns `AgentExperimentResult` with four fields.
+The workflow returns `AgentExperimentResult`.
 
 - `experiment_id` is the experiment's Workflow ID.
 - `experiment_run_id` is the experiment's Run ID.
@@ -443,6 +534,7 @@ The workflow returns `AgentExperimentResult` with four fields.
   `repetition` and `trial_uuid`, and its `outcome`, one of the types below by `status`.
 - `stop` is the `ExperimentStop` that stopped the experiment, with its `reason` and
   `requested_at`, or `null` when every trial ran. See [Stop an experiment](#stop-an-experiment).
+- `dataset`, when a dataset manifest was loaded, records the reference, name, version and digest.
 
 | `outcome.status` | Type | What it has |
 | --- | --- | --- |

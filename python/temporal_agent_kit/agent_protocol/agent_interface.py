@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from temporal_agent_kit.agent_protocol.task_setup import TaskSetup
+
 # ---------------------------------------------------------------------------
 # Protocol constants — workflow must use these exact names
 # ---------------------------------------------------------------------------
@@ -782,6 +784,8 @@ class AgentConfig(BaseModel):
     first ``send_agent_message``: it opens turn 1 and goes through the same checks. This is for
     a starter that can only start a workflow, such as a Temporal Schedule. A message that the
     agent refuses fails the workflow, since there is no sender to give the refusal to.
+
+    task_setup supplies the sandbox and SDK settings for a dataset experiment trial.
     """
 
     model_config = ConfigDict(ser_json_temporal="seconds")
@@ -792,6 +796,7 @@ class AgentConfig(BaseModel):
     close_after_idle: timedelta | None = None
     stream_model_deltas: bool | None = None
     initial_message: AgentMessage | None = None
+    task_setup: TaskSetup | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("close_after_idle")
     @classmethod

@@ -22,6 +22,9 @@ with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import AgentWorkflowRunner, agent
     from temporal_agent_kit.agent_protocol import (
         AgentConfig,
+        AgentSetup,
+        SandboxSetup,
+        TaskSetup,
         ModelInteractionEnded,
         ModelInteractionStarted,
         TokenUsage,
@@ -33,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
         EvalSuiteInput,
         EvalSuiteParams,
         ExperimentBuilder,
+        FolderDatasetLoader,
         EVAL_SOURCE_MEMO,
         EXPERIMENT_EVENTS_TOPIC,
         EXPERIMENT_MEMO,
@@ -63,10 +67,26 @@ with workflow.unsafe.imports_passed_through():
     )
     from temporal_agent_kit import plugin as plugin_module
     from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, ExperimentTask
+    from temporal_agent_kit.evals import dataset_folders
     from temporal_agent_kit.evals.eval_workflow import _resolve_suite_checks, _suite_spec
+    from temporal_agent_kit.evals.experiment_builder import DatasetExperimentBuilder
     from temporal_agent_kit.evals.suite_params import _decode_params, _fill_trial_uuid, _ParamRef
+    from temporal_agent_kit.evals.datasets import (
+        _LOAD_MANIFEST,
+        _LOAD_TASK,
+        _LoadedDatasetTask,
+        _DatasetTaskRequest,
+        DatasetInput,
+        DatasetRef,
+        Manifest,
+        TaskEntry,
+    )
     from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
+
+
+_DATASET_COMMIT = "a" * 40
+_DATASET_URI = f"github://example/evals@{_DATASET_COMMIT}"
 
 
 MODEL = "gpt-4o-mini"
@@ -76,6 +96,7 @@ CALL_USAGE = TokenUsage(input_tokens=1_000, cached_tokens=200, output_tokens=500
 class Settings(BaseModel):
     suffix: str
     reject: str | None = None
+    sandbox_id: str | None = None
 
 
 class Request(BaseModel):
@@ -1009,6 +1030,360 @@ async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
         "InvalidAgentInput: ExperimentTestAgent was started with an invalid Settings:"
     )
     assert "suffix" in invalid.error
+
+
+def test_dataset_builder_records_handler_schema_without_reading_the_dataset():
+    ref = DatasetRef(_DATASET_URI)
+    request = (
+        ExperimentBuilder.from_dataset(
+            ref,
+            agent=ExperimentTestAgent,
+            agent_task_queue="experiment-agents",
+            handler=ExperimentTestAgent.reply,
+        )
+        .variant(AgentVariant(id="default"))
+        .build()
+    )
+
+    assert request.dataset is not None
+    assert request.dataset.ref == ref
+    assert request.dataset.handler == "reply"
+    assert request.dataset.instruction_field == "text"
+    assert request.dataset.payload_schema == Request.model_json_schema()
+    assert "tasks" not in request.model_dump(mode="json")
+
+
+def test_dataset_builder_rejects_a_method_that_is_not_an_accepted_handler():
+    builder = ExperimentBuilder.from_dataset(
+        DatasetRef(_DATASET_URI),
+        agent=ExperimentTestAgent,
+        agent_task_queue="experiment-agents",
+        handler=ExperimentTestAgent.run,  # type: ignore[attr-defined]
+    ).variant(AgentVariant(id="default"))
+
+    with pytest.raises(TypeError, match="is not an accepted handler"):
+        builder.build()
+
+
+@pytest.mark.parametrize("phase", ["manifest", "task"])
+@pytest.mark.asyncio(loop_scope="module")
+async def test_dataset_stop_is_accepted_during_either_load(experiment_env, phase):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    ref = DatasetRef(_DATASET_URI)
+    manifest = Manifest(
+        name="support",
+        version="1",
+        default_eval_suite="ExperimentTestEvals",
+        tasks=[TaskEntry(id="alpha", digest="alpha-digest")],
+        digest="manifest-digest",
+    )
+
+    @activity.defn(name=_LOAD_MANIFEST)
+    async def load_manifest(dataset: DatasetInput) -> Manifest:
+        assert dataset.ref == ref
+        if phase == "manifest":
+            entered.set()
+            await release.wait()
+        return manifest
+
+    @activity.defn(name=_LOAD_TASK)
+    async def load_task(request: _DatasetTaskRequest) -> _LoadedDatasetTask:
+        assert request.entry == manifest.tasks[0]
+        assert phase == "task"
+        entered.set()
+        await release.wait()
+        return _LoadedDatasetTask(
+            payload={"text": "hello"},
+            eval_suite="ExperimentTestEvals",
+            task_setup=TaskSetup(
+                sandbox=SandboxSetup(lifetime=timedelta(seconds=15)),
+                agent=AgentSetup(timeout=timedelta(seconds=5)),
+            ),
+            grading_timeout=timedelta(seconds=5),
+        )
+
+    experiment = (
+        ExperimentBuilder.from_dataset(
+            ref,
+            agent=ExperimentTestAgent,
+            agent_task_queue="experiment-agents",
+            handler=ExperimentTestAgent.reply,
+        )
+        .variant(AgentVariant(id="default"))
+        .build()
+    )
+
+    async with Worker(
+        experiment_env,
+        task_queue="dataset-experiments",
+        workflows=[AgentExperiment, ExperimentTestEvals],
+        activities=[load_manifest, load_task],
+    ):
+        handle = await experiment_env.start_workflow(
+            AgentExperiment.run,
+            experiment,
+            id=f"stop-dataset-{phase}",
+            task_queue="dataset-experiments",
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=15)
+            ack = await asyncio.wait_for(
+                handle.execute_update(
+                    AgentExperiment.stop_experiment, StopExperimentRequest(reason="stop now")
+                ),
+                timeout=10,
+            )
+            assert ack.in_flight == (1 if phase == "task" else 0)
+            assert not ack.already_stopping
+        finally:
+            release.set()
+        result = await asyncio.wait_for(handle.result(), timeout=15)
+
+    assert result.stop is not None and result.stop.reason == "stop now"
+    if phase == "manifest":
+        assert result.dataset is None
+        assert result.trials == []
+    else:
+        assert result.dataset is not None and result.dataset.digest == manifest.digest
+        [trial] = result.trials
+        assert isinstance(trial.outcome, TrialNotRun)
+
+
+@agent.eval_suite_defn(task="support/alpha")
+class NamedDatasetEvals(EvalSuite):
+    observations = (count_replies,)
+
+
+def _write_dataset(root, *, broken: bool = False) -> None:
+    (root / "dataset.toml").write_text(
+        '[dataset]\nname = "support-regressions"\nversion = "1"\n'
+        '[eval]\ndefault_suite = "ExperimentTestEvals"\n'
+        '[[tasks]]\nname = "support/beta"\n[[tasks]]\nname = "support/alpha"\n'
+    )
+    for name in ("alpha", "beta"):
+        folder = root / name
+        workspace = folder / "environment"
+        workspace.mkdir(parents=True)
+        (workspace / "Dockerfile").write_text("FROM scratch\n")
+        (workspace / "service").mkdir()
+        (workspace / "service" / "Dockerfile").write_text("FROM scratch\n")
+        (workspace / "docker-compose.yaml").write_text(
+            'services:\n  main:\n    build: "."\n  sidecar:\n    build: "./service"\n'
+        )
+        (folder / "instruction.md").write_text(name)
+        (folder / "task.toml").write_text(
+            f'[task]\nname = "support/{name}"\n'
+            '[environment]\ncpus = 2\nbuild_timeout_sec = 10\nallow_internet = true\n'
+            f'[agent]\ntimeout_sec = {20 if name == "beta" else 40}\nnetwork_mode = "no-network"\n'
+            f'[verifier]\ntimeout_sec = {30 if name == "beta" else 60}\nenvironment_mode = "separate"\n'
+        )
+    if broken:
+        duplicate = root / "nested" / "beta"
+        duplicate.mkdir(parents=True)
+        (duplicate / "instruction.md").write_text("Duplicate task ID")
+        invalid = root / "gamma"
+        invalid.mkdir()
+        (invalid / "instruction.md").write_text("Invalid agent setup")
+        (invalid / "task.toml").write_text("[agent]\nunrecognized_setting = true\n")
+        with (root / "dataset.toml").open("a") as file:
+            file.write('[[tasks]]\nname = "support/gamma"\n[[tasks]]\nname = "support/missing"\n')
+        (root / "alpha" / "task.toml").write_text('[eval]\nsuite = "MissingEvals"\n')
+    else:
+        with (root / "beta" / "task.toml").open("a") as file:
+            file.write(
+                '[eval]\nsuite = "ParameterizedEvals"\n'
+                '[eval.params]\nmax_replies = 1\nexpected_json = {text = "beta!"}\n'
+            )
+
+
+@pytest.fixture
+def github_dataset_loader(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_folders, "_download_archive", lambda *_: tmp_path.resolve())
+    return dataset_folders.GitHubDatasetLoader()
+
+
+def _dataset_experiment(dataset_uri=_DATASET_URI, **mapping) -> DatasetExperimentBuilder:
+    return ExperimentBuilder.from_dataset(
+        DatasetRef(dataset_uri),
+        agent=ExperimentTestAgent,
+        agent_task_queue="experiment-agents",
+        handler=ExperimentTestAgent.reply,
+        **mapping,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_dataset_passes_task_setup_and_uses_the_registered_suites(
+    experiment_env, tmp_path, github_dataset_loader
+):
+    _write_dataset(tmp_path)
+    builder = _dataset_experiment()
+    for variant in ("left", "right"):
+        builder.variant(AgentVariant(
+            id=variant, start_data={"suffix": "!", "sandbox_id": TRIAL_UUID}
+        ))
+    async with Worker(
+        experiment_env,
+        task_queue="dataset-experiments",
+        workflows=[ExperimentTestEvals, NamedDatasetEvals, ParameterizedEvals],
+        plugins=[AgentKitPlugin(dataset_loader=github_dataset_loader)],
+    ):
+        handle = await experiment_env.start_workflow(
+            AgentExperiment.run, builder.build(), id="dataset-variants", task_queue="dataset-experiments",
+        )
+        result = await handle.result()
+    assert result.dataset is not None
+    assert (result.dataset.name, result.dataset.version) == ("support-regressions", _DATASET_COMMIT)
+    summary = await (await handle.describe()).memo_value(EXPERIMENT_MEMO, type_hint=ExperimentSummary)
+    assert summary.dataset == result.dataset
+    assert [
+        (trial.trial.task_id, trial.trial.variant_id) for trial in result.trials
+    ] == [("beta", "left"), ("beta", "right"), ("alpha", "left"), ("alpha", "right")]
+    beta, _, alpha, _ = [trial.outcome for trial in result.trials]
+    assert isinstance(beta, TrialScored)
+    assert beta.result.checks["reply_json"].criterion == Equals({"text": "beta!"})
+    assert isinstance(alpha, TrialScored)
+    suite = experiment_env.get_workflow_handle(alpha.eval.workflow_id, run_id=alpha.eval.run_id)
+    assert (await suite.describe()).workflow_type == "NamedDatasetEvals"
+    alpha_eval_started = (await suite.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert alpha_eval_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=60)
+    alpha_agent = experiment_env.get_workflow_handle(alpha.agent.workflow_id, run_id=alpha.agent.run_id)
+    alpha_started = (await alpha_agent.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert alpha_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=55)
+    child = experiment_env.get_workflow_handle(beta.agent.workflow_id, run_id=beta.agent.run_id)
+    started = (await child.fetch_history()).events[0].workflow_execution_started_event_attributes
+    config, data = await experiment_env.data_converter.decode(
+        started.input.payloads, type_hints=[AgentConfig, Settings]
+    )
+    assert data == Settings(suffix="!", sandbox_id=result.trials[0].trial.trial_uuid)
+    assert started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=35)
+    beta_eval = experiment_env.get_workflow_handle(beta.eval.workflow_id, run_id=beta.eval.run_id)
+    beta_eval_started = (await beta_eval.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert beta_eval_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=30)
+    [eval_input] = await experiment_env.data_converter.decode(
+        beta_eval_started.input.payloads, type_hints=[EvalSuiteInput]
+    )
+    assert eval_input.trial_uuid == data.sandbox_id
+    setup = config.task_setup
+    assert setup is not None
+    assert setup.agent.timeout == timedelta(seconds=20)
+    assert setup.sandbox.start_timeout == timedelta(seconds=10)
+    assert setup.sandbox.lifetime == timedelta(seconds=65)
+    assert setup.sandbox.cpus == 2
+    assert setup.sandbox.network.network_mode == "no-network"
+    assert setup.sandbox.network.allow_internet is None
+    assert setup.sandbox.compose is not None
+    assert setup.sandbox.compose.file == "docker-compose.yaml"
+    assert setup.sandbox.build_context is not None
+    assert setup.sandbox.build_context.dataset_uri == _DATASET_URI
+    assert setup.sandbox.build_context.task_id == "beta"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_dataset_trial_rejects_an_edit_to_a_local_task(experiment_env, tmp_path):
+    _write_dataset(tmp_path)
+
+    class EditAfterPreflight(FolderDatasetLoader):
+        def __init__(self) -> None:
+            self._beta_reads = 0
+
+        async def load_task(self, ref, task_id):
+            if task_id == "beta":
+                self._beta_reads += 1
+                if self._beta_reads == 2:
+                    (tmp_path / "beta" / "instruction.md").write_text("edited")
+            return await super().load_task(ref, task_id)
+
+    request = _dataset_experiment(dataset_uri=tmp_path.as_uri()).variant(AgentVariant(id="default")).build()
+    async with Worker(
+        experiment_env,
+        task_queue="dataset-experiments",
+        workflows=[ExperimentTestEvals, ParameterizedEvals],
+        plugins=[AgentKitPlugin(dataset_loader=EditAfterPreflight())],
+    ):
+        result = await experiment_env.execute_workflow(
+            AgentExperiment.run, request, id="dataset-edited-task", task_queue="dataset-experiments"
+        )
+    changed, unchanged = result.trials
+    assert changed.trial.task_id == "beta"
+    assert isinstance(changed.outcome, TrialAgentFailed)
+    assert changed.outcome.agent is None
+    assert "task digest changed" in changed.outcome.error
+    assert isinstance(unchanged.outcome, TrialScored)
+
+
+@pytest.mark.parametrize("suite_name", ["ExperimentTestEvals", "SlowExperimentEvals"])
+@pytest.mark.asyncio(loop_scope="module")
+async def test_dataset_has_separate_agent_and_grading_timeouts(experiment_env, tmp_path, suite_name):
+    (tmp_path / "instruction.md").write_text("Wait for the timer.")
+    (tmp_path / "task.toml").write_text(
+        f'[eval]\nsuite = "{suite_name}"\n'
+        '[agent]\ntimeout_sec = 1\n'
+        '[verifier]\ntimeout_sec = 2\n'
+    )
+    request = (
+        _dataset_experiment(dataset_uri=tmp_path.as_uri(), payload_defaults={"wait": True})
+        .variant(AgentVariant(id="default")).build()
+    )
+    async with Worker(
+        experiment_env,
+        task_queue="dataset-experiments",
+        workflows=[ExperimentTestEvals, SlowExperimentEvals],
+        plugins=[AgentKitPlugin(
+            dataset_loader=FolderDatasetLoader(),
+            evaluators=SlowExperimentEvals.evaluators,
+        )],
+    ):
+        result = await experiment_env.execute_workflow(
+            AgentExperiment.run, request, id=f"dataset-timeouts-{suite_name}",
+            task_queue="dataset-experiments",
+        )
+    [trial] = result.trials
+    if suite_name == "ExperimentTestEvals":
+        assert isinstance(trial.outcome, TrialScored)
+        assert trial.outcome.result.checks["count_replies"].outcome == CheckOutcome.FAIL
+    else:
+        assert isinstance(trial.outcome, TrialEvalFailed)
+        assert trial.outcome.eval is not None
+
+
+@pytest.mark.parametrize("stage", ["validation", "pin"])
+@pytest.mark.asyncio(loop_scope="module")
+async def test_dataset_reports_task_errors_before_starting_an_agent(
+    experiment_env, tmp_path, github_dataset_loader, stage
+):
+    _write_dataset(tmp_path, broken=stage == "validation")
+    mapping = {"payload_defaults": {"unknown_input": True}} if stage == "validation" else {}
+    request = _dataset_experiment(**mapping).variant(AgentVariant(id="default")).build()
+    if stage == "pin":
+        assert request.dataset is not None
+        request.dataset = request.dataset.model_copy(
+            update={"ref": DatasetRef(_DATASET_URI, digest="a" * 64)}
+        )
+    async with Worker(
+        experiment_env,
+        task_queue="dataset-experiments",
+        workflows=[ExperimentTestEvals, ParameterizedEvals],
+        plugins=[AgentKitPlugin(dataset_loader=github_dataset_loader)],
+    ):
+        handle = await experiment_env.start_workflow(
+            AgentExperiment.run, request, id=f"dataset-error-{stage}", task_queue="dataset-experiments"
+        )
+        with pytest.raises(WorkflowFailureError) as failure:
+            await handle.result()
+    error = failure.value.cause.cause
+    assert isinstance(error, ApplicationError) and error.non_retryable
+    if stage == "validation":
+        assert "beta: more than one task folder has this name" in error.message
+        assert "gamma:" in error.message and "agent.unrecognized_setting" in error.message
+        assert "missing: missing from the dataset" in error.message
+        assert "alpha: Invalid handler payload:" in error.message
+        assert "alpha: Eval suite 'MissingEvals' is not registered" in error.message
+    else:
+        assert "Manifest digest mismatch" in error.message
+    assert not [event for event in (await handle.fetch_history()).events
+                if event.HasField("start_child_workflow_execution_initiated_event_attributes")]
 
 
 @pytest.mark.parametrize("field_name", ["repetitions", "max_concurrency"])

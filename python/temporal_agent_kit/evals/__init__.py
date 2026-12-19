@@ -33,6 +33,14 @@ from temporal_agent_kit.evals.agent_experiment_events import (
     TrialStopped,
     WorkflowExecution,
 )
+from temporal_agent_kit.evals.dataset_folders import FolderDatasetLoader, GitHubDatasetLoader
+from temporal_agent_kit.evals.datasets import (
+    DatasetLoader,
+    DatasetRef,
+    DatasetHeader,
+    DatasetTaskError,
+    TaskSource,
+)
 from temporal_agent_kit.evals.eval_workflow import (
     EVAL_SOURCE_MEMO,
     EVAL_VERDICT_MEMO,
@@ -69,6 +77,13 @@ __all__ = [
     "EXPERIMENT_STOP_MEMO",
     "STOP_EXPERIMENT_UPDATE",
     "TRIAL_UUID",
+    "DatasetLoader",
+    "DatasetRef",
+    "DatasetHeader",
+    "DatasetTaskError",
+    "FolderDatasetLoader",
+    "GitHubDatasetLoader",
+    "TaskSource",
     "AgentEvents",
     "AgentExperiment",
     "AgentExperimentResult",

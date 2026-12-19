@@ -37,6 +37,7 @@ from temporal_agent_kit.evals.suite_params import (
     _ParamRef,
     _decode_params,
     _encode_params,
+    _fill_params_trial_uuid,
 )
 from temporal_agent_kit.evals.trajectory_activities import (
     AgentTurn,
@@ -199,6 +200,10 @@ class EvalSuiteInput(BaseModel):
 
     source: AgentTurn
     params: dict[str, JsonValue] | None = None
+    # The trial this run scores: every evaluator receives it, and it replaces every
+    # ``TRIAL_UUID`` in the params. An experiment passes its trial's ID; when ``None``, the
+    # suite generates one.
+    trial_uuid: str | None = None
 
     @classmethod
     def of(cls, source: AgentTurn, params: EvalSuiteParams | None = None) -> EvalSuiteInput:
@@ -448,8 +453,11 @@ def _suite_run(
     async def run(self: object, request: EvalSuiteInput) -> EvalSuiteResult:
         source = request.source
         workflow.upsert_memo({EVAL_SOURCE_MEMO: source.model_dump(mode="json")})
+        trial_uuid = request.trial_uuid or str(workflow.uuid4())
         try:
-            params = _decode_params(declaration.params, request.params)
+            params = _fill_params_trial_uuid(
+                _decode_params(declaration.params, request.params), trial_uuid
+            )
             applied_params = params.model_dump(mode="json")
         except ValueError as exc:
             raise ApplicationError(str(exc), type="InvalidEvalParams", non_retryable=True) from exc
@@ -465,7 +473,7 @@ def _suite_run(
         )
         outcomes = await asyncio.gather(
             *(
-                _run_evaluator(evaluator, trajectory.events, trajectory.turn_id)
+                _run_evaluator(evaluator, trajectory.events, trajectory.turn_id, trial_uuid)
                 for evaluator in evaluators.values()
             )
         )
@@ -508,13 +516,15 @@ def _determine_suite_verdict(checks: Sequence[CheckResult]) -> _SuiteVerdict:
 
 
 async def _run_evaluator(
-    evaluator: Evaluator[Any], events: list[AgentEvent], turn_id: str
+    evaluator: Evaluator[Any], events: list[AgentEvent], turn_id: str, trial_uuid: str
 ) -> EvaluatorResult[Any]:
     try:
         if getattr(evaluator, "activity", None) is None:
             # Nested payloads are mutable even when their event models are frozen.
             events = [event.model_copy(deep=True) for event in events]
-        return await evaluator(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+        return await evaluator(
+            EvaluatorInput(turn_id=turn_id, events=AgentEvents(events), trial_uuid=trial_uuid)
+        )
     except Exception as exc:
         if is_cancelled_exception(exc):
             raise

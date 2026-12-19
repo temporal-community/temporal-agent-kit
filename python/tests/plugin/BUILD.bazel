@@ -81,6 +81,7 @@ agent_kit_pytest_test(
         "//python/tests:conftest",
         "@pypi//pydantic",
         "@pypi//pytest",
+        "@pypi//pytest_asyncio",
         "@pypi//temporalio",
     ],
 )

@@ -505,7 +505,14 @@ async def test_runs_are_paged(env, task_queue) -> None:
                 json={"suite": "route-evals", "session_id": session_id, "turn_number": turn},
             )
             ids.append(started.json()["workflow_id"])
-        await _listed(http, 3)
+
+        # Page only once the listing shows every run closed: it lists running runs first, so a
+        # run that closed between the two page requests would move from one page to the other.
+        async def all_closed() -> list[dict[str, Any]] | None:
+            runs = (await http.get("/api/evals")).json()["evals"]
+            return runs if len(runs) >= 3 and all(run["closed"] for run in runs) else None
+
+        await _eventually(all_closed)
 
         first = (await http.get("/api/evals", params={"page_size": 2})).json()
         rest = (

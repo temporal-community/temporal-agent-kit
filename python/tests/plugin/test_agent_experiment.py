@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from itertools import product
 
 import pytest
+import pytest_asyncio
 from pydantic import BaseModel, ConfigDict, Field, Json, JsonValue, StrictInt, ValidationError
 from temporalio import activity, workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
@@ -15,7 +16,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowStreamClient
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Replayer, Worker
+from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import AgentWorkflowRunner, agent
@@ -37,6 +38,7 @@ with workflow.unsafe.imports_passed_through():
         EXPERIMENT_MEMO,
         EXPERIMENT_STOP_MEMO,
         STOP_EXPERIMENT_UPDATE,
+        TRIAL_UUID,
         AgentExperiment,
         AgentExperimentResult,
         AgentTurn,
@@ -62,7 +64,7 @@ with workflow.unsafe.imports_passed_through():
     from temporal_agent_kit import plugin as plugin_module
     from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput, ExperimentTask
     from temporal_agent_kit.evals.eval_workflow import _resolve_suite_checks, _suite_spec
-    from temporal_agent_kit.evals.suite_params import _decode_params, _ParamRef
+    from temporal_agent_kit.evals.suite_params import _decode_params, _fill_trial_uuid, _ParamRef
     from temporal_agent_kit.evals.trial_usage import PRICE_USAGE_ACTIVITY, ModelTokens
     from temporal_agent_kit.plugin import AgentKitPlugin
 
@@ -210,6 +212,37 @@ class RoundTripEvals(EvalSuite[RoundTripParams]):
     )
 
 
+class SandboxParams(EvalSuiteParams):
+    sandbox_id: str = TRIAL_UUID
+    labels: list[str] = []
+
+
+@agent.evaluator_defn
+async def inline_trial_uuid(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
+    return EvaluatorResult(status="completed", value=evaluation.trial_uuid)
+
+
+@agent.activity_evaluator_defn
+async def activity_trial_uuid(evaluation: EvaluatorInput) -> EvaluatorResult[str]:
+    return EvaluatorResult(status="completed", value=evaluation.trial_uuid)
+
+
+def replied_in_sandbox(text: str, params: SandboxParams) -> bool:
+    return text.endswith(params.sandbox_id)
+
+
+@agent.eval_suite_defn
+class SandboxEvals(EvalSuite[SandboxParams]):
+    checks = (
+        Check(
+            reply_text,
+            criterion=Custom(replied_in_sandbox, description="Replied with the trial's sandbox ID"),
+        ),
+        Check(inline_trial_uuid, criterion=Equals(SandboxParams.sandbox_id)),
+        Check(activity_trial_uuid, criterion=Equals(SandboxParams.sandbox_id)),
+    )
+
+
 def _input(**overrides) -> AgentExperimentInput:
     return AgentExperimentInput.model_validate(
         {
@@ -223,31 +256,41 @@ def _input(**overrides) -> AgentExperimentInput:
     )
 
 
-@pytest.fixture
+# One time-skipping server and its workers for the whole module: starting a server takes about a
+# second. Every test that uses it runs on the module's event loop.
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def experiment_env():
-    async with await WorkflowEnvironment.start_local(
+    async with await WorkflowEnvironment.start_time_skipping(
         plugins=[
             AgentKitPlugin(
                 evaluators=[
                     *ExperimentTestEvals.evaluators,
                     *SlowExperimentEvals.evaluators,
                     *ParameterizedEvals.evaluators,
+                    *SandboxEvals.evaluators,
                 ]
             )
         ]
     ) as env:
         client = env.client
         async with (
-            Worker(client, task_queue="experiment-agents", workflows=[ExperimentTestAgent]),
+            Worker(
+                client,
+                task_queue="experiment-agents",
+                workflows=[ExperimentTestAgent],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
             Worker(
                 client,
                 task_queue="experiments",
+                workflow_runner=UnsandboxedWorkflowRunner(),
                 workflows=[
                     AgentExperiment,
                     ExperimentTestEvals,
                     SlowExperimentEvals,
                     ParameterizedEvals,
                     RoundTripEvals,
+                    SandboxEvals,
                 ],
             ),
         ):
@@ -285,6 +328,7 @@ def _waiting_tasks(count: int) -> list[ExperimentTask]:
     ]
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_experiment_applies_typed_task_params_and_records_resolved_criteria(experiment_env):
     request = (
         ExperimentBuilder(
@@ -341,6 +385,7 @@ async def test_experiment_applies_typed_task_params_and_records_resolved_criteri
     assert standalone.checks["reply_json"].outcome is CheckOutcome.FAIL
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_typed_params_round_trip_in_experiment_and_standalone_suite(experiment_env):
     params = RoundTripParams(
         expected_json='{"text": "alpha!"}', as_of=date(2026, 4, 18), max_replies=1
@@ -377,6 +422,90 @@ async def test_typed_params_round_trip_in_experiment_and_standalone_suite(experi
     assert scored.checks["reply_json"].criterion == standalone.checks["reply_json"].criterion == expected
 
 
+@pytest.mark.asyncio(loop_scope="module")
+async def test_each_trial_shares_its_own_id_with_its_agent_suite_params_and_evaluators(
+    experiment_env,
+):
+    request = (
+        ExperimentBuilder(
+            agent="ExperimentTestAgent",
+            agent_task_queue="experiment-agents",
+            default_eval_suite=SandboxEvals,
+            repetitions=2,
+        )
+        .variant(AgentVariant(id="default", start_data={"suffix": TRIAL_UUID}))
+        .task(
+            "alpha",
+            handler="reply",
+            payload={"text": "alpha"},
+            eval_params=SandboxParams(labels=[TRIAL_UUID, "fixed"]),
+        )
+        .build()
+    )
+    experiment = await experiment_env.execute_workflow(
+        AgentExperiment.run, request, id="trial-ids", task_queue="experiments"
+    )
+
+    trial_uuids = [row.trial.trial_uuid for row in experiment.trials]
+    assert len(set(trial_uuids)) == 2
+    for row in experiment.trials:
+        assert isinstance(row.outcome, TrialScored)
+        # The agent's reply ends with the ID it was started with, both evaluators receive the
+        # same ID, and the suite's params hold it.
+        checks = row.outcome.result.checks
+        assert {name: check.outcome for name, check in checks.items()} == {
+            "reply_text": CheckOutcome.PASS,
+            "inline_trial_uuid": CheckOutcome.PASS,
+            "activity_trial_uuid": CheckOutcome.PASS,
+        }
+        assert checks["activity_trial_uuid"].result.value == row.trial.trial_uuid
+        assert row.outcome.result.params == {
+            "sandbox_id": row.trial.trial_uuid,
+            "labels": [row.trial.trial_uuid, "fixed"],
+        }
+    # The recorded input keeps the placeholder.
+    assert request.variants[0].start_data == {"suffix": TRIAL_UUID}
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_suite_outside_an_experiment_generates_one_trial_uuid_for_params_and_evaluators(
+    experiment_env,
+):
+    experiment = await experiment_env.execute_workflow(
+        AgentExperiment.run,
+        _input(default_eval_suite="ExperimentTestEvals"),
+        id="standalone-trial-id-source",
+        task_queue="experiments",
+    )
+    [row] = experiment.trials
+    assert isinstance(row.outcome, TrialScored)
+
+    standalone = await experiment_env.execute_workflow(
+        SandboxEvals.run,
+        EvalSuiteInput(source=row.outcome.result.source),
+        id="standalone-trial-id",
+        task_queue="experiments",
+    )
+
+    trial_uuid = standalone.params["sandbox_id"]
+    assert isinstance(trial_uuid, str) and trial_uuid not in (TRIAL_UUID, row.trial.trial_uuid)
+    assert standalone.checks["inline_trial_uuid"].result.value == trial_uuid
+    assert standalone.checks["activity_trial_uuid"].result.value == trial_uuid
+
+
+def test_trial_uuid_fills_only_whole_string_values():
+    value = {
+        "id": TRIAL_UUID,
+        "nested": [TRIAL_UUID, {"deep": TRIAL_UUID}],
+        "prefixed": f"x-{TRIAL_UUID}",
+    }
+    assert _fill_trial_uuid(value, "u") == {
+        "id": "u",
+        "nested": ["u", {"deep": "u"}],
+        "prefixed": f"x-{TRIAL_UUID}",
+    }
+
+
 @pytest.mark.parametrize(
     ("default_suite", "first_task_suite"),
     [
@@ -385,6 +514,7 @@ async def test_typed_params_round_trip_in_experiment_and_standalone_suite(experi
     ],
     ids=["default-with-override", "per-task-only"],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_experiment_runs_the_suite_selected_by_each_task(
     experiment_env, default_suite, first_task_suite
 ):
@@ -426,6 +556,7 @@ class RemoteQueueEvals(EvalSuite):
     checks = (Check(count_replies, criterion=AtMost(1)),)
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_a_suite_runs_on_the_task_queue_its_worker_polls(experiment_env):
     request = (
         ExperimentBuilder(
@@ -442,7 +573,12 @@ async def test_a_suite_runs_on_the_task_queue_its_worker_polls(experiment_env):
     assert request.eval_task_queues == {"RemoteQueueEvals": "remote-evals"}
 
     # Only this worker knows RemoteQueueEvals, so its trial scores only if it runs here.
-    async with Worker(experiment_env, task_queue="remote-evals", workflows=[RemoteQueueEvals]):
+    async with Worker(
+        experiment_env,
+        task_queue="remote-evals",
+        workflows=[RemoteQueueEvals],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
         result = await experiment_env.execute_workflow(
             AgentExperiment.run, request, id="remote-suite", task_queue="experiments"
         )
@@ -561,6 +697,7 @@ def test_builder_rejects_a_queue_for_a_suite_no_task_uses():
         ),
     ],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_suite_rejects_invalid_wire_params_and_records_source(
     experiment_env, suite, params, error_type, reason
 ):
@@ -599,6 +736,7 @@ async def test_suite_rejects_invalid_wire_params_and_records_source(
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     experiment_env,
 ):
@@ -693,8 +831,23 @@ async def test_experiment_runs_matrix_and_scores_even_completed_handler_errors(
     await Replayer(
         workflows=[AgentExperiment], data_converter=client.data_converter
     ).replay_workflow(history)
+    # The workers run unsandboxed for speed. Replaying in the sandbox, the Replayer's default,
+    # still checks the experiment, a suite, and an agent for code that is unsafe in a workflow.
+    first = scored[0]
+    assert isinstance(first, TrialScored)
+    for workflow_class, execution in (
+        (ExperimentTestEvals, first.eval),
+        (ExperimentTestAgent, first.agent),
+    ):
+        trial_history = await client.get_workflow_handle(
+            execution.workflow_id, run_id=execution.run_id
+        ).fetch_history()
+        await Replayer(
+            workflows=[workflow_class], data_converter=client.data_converter
+        ).replay_workflow(trial_history)
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_experiment_memo_summarizes_its_agent_suite_and_matrix(experiment_env):
     client = experiment_env
     handle = await client.start_workflow(
@@ -722,6 +875,7 @@ async def _unpriceable_usage(models: list[ModelTokens]) -> TrialUsage:
     raise ApplicationError("prices unavailable", type="PricingUnavailable", non_retryable=True)
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_pricing_failure_is_recorded_without_failing_the_trial_or_its_scores(
     experiment_env, monkeypatch
 ):
@@ -731,6 +885,7 @@ async def test_pricing_failure_is_recorded_without_failing_the_trial_or_its_scor
         client,
         task_queue="experiments-without-usage",
         workflows=[AgentExperiment, ExperimentTestEvals],
+        workflow_runner=UnsandboxedWorkflowRunner(),
     ):
         (trial,) = (
             await client.execute_workflow(
@@ -755,6 +910,7 @@ async def test_pricing_failure_is_recorded_without_failing_the_trial_or_its_scor
     [({}, False), ({"stream_model_deltas": True}, True)],
     ids=["off_by_default", "turned_on"],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_trial_agents_stream_model_deltas_only_when_the_experiment_asks(
     experiment_env, overrides, expected
 ):
@@ -780,6 +936,7 @@ async def test_trial_agents_stream_model_deltas_only_when_the_experiment_asks(
     assert agent_config["stream_model_deltas"] is expected
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     client = experiment_env
     request = _input(
@@ -806,6 +963,7 @@ async def test_rejection_and_turn_timeout_have_no_scores(experiment_env):
     assert "timeout" in stalled.error
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_a_suite_past_the_trial_timeout_fails_the_eval_but_not_the_agent(experiment_env):
     client = experiment_env
     (trial,) = (
@@ -825,6 +983,7 @@ async def test_a_suite_past_the_trial_timeout_fails_the_eval_but_not_the_agent(e
     assert (await agent.describe()).status == WorkflowExecutionStatus.COMPLETED
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_invalid_start_data_is_attributed_to_its_variant(experiment_env):
     client = experiment_env
     request = _input(
@@ -1087,6 +1246,7 @@ def test_builder_summary_names_effective_shared_suite():
         "tasks-missing-suite",
     ],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_invalid_wire_input_fails_experiment(experiment_env, invalid_fields, message):
     client = experiment_env
     handle = await client.start_workflow(
@@ -1110,6 +1270,7 @@ async def test_invalid_wire_input_fails_experiment(experiment_env, invalid_field
     )
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_experiment_publishes_each_trial_phase_and_its_result(experiment_env):
     client = experiment_env
     request = _input(
@@ -1149,6 +1310,7 @@ async def test_experiment_publishes_each_trial_phase_and_its_result(experiment_e
     assert timestamps == sorted(timestamps)
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_stop_cancels_running_agents_and_lists_trials_that_never_ran(experiment_env):
     client = experiment_env
     handle = await client.start_workflow(
@@ -1199,6 +1361,7 @@ async def test_stop_cancels_running_agents_and_lists_trials_that_never_ran(exper
     ).replay_workflow(await handle.fetch_history())
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_stop_cancels_a_running_eval_suite_after_the_agent_completed(experiment_env):
     client = experiment_env
     handle = await client.start_workflow(
@@ -1228,6 +1391,7 @@ async def test_stop_cancels_a_running_eval_suite_after_the_agent_completed(exper
     assert (await suite.describe()).status == WorkflowExecutionStatus.CANCELED
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_a_second_stop_keeps_the_first_reason(experiment_env):
     client = experiment_env
     handle = await client.start_workflow(
@@ -1255,6 +1419,7 @@ async def test_a_second_stop_keeps_the_first_reason(experiment_env):
     assert [type(trial.outcome) for trial in result.trials] == [TrialStopped, TrialNotRun]
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_cancelling_the_experiment_still_ends_it_without_a_result(experiment_env):
     client = experiment_env
     handle = await client.start_workflow(

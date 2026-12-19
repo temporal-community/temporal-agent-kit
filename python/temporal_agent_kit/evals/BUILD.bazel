@@ -84,6 +84,7 @@ py_library(
     deps = [
         ":agent_experiment_events",
         ":eval_workflow",
+        ":suite_params",
         ":trajectory_activities",
         ":trial_usage",
         "//python/temporal_agent_kit/agent_protocol:__init__",

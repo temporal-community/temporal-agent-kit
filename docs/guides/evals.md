@@ -275,6 +275,11 @@ selects the source agent across the capture. To select another agent in the capt
 `evaluation.events.for_agent(subagent_id)`.
 See the [OpenAI Hello evaluators](../../python/examples/openai_hello/evaluators.py).
 
+The input also carries `trial_uuid`: the experiment trial being scored, or an ID the suite
+generated for a run outside an experiment. Use it to find what the trial's agent left behind,
+such as a sandbox named by it; see [Share a per-trial ID between the agent and its
+suite](#share-a-per-trial-id-between-the-agent-and-its-suite).
+
 An evaluator can return `skipped` or `error` with a reason. The Kit sets
 `error_kind="reported"` when an evaluator returns an error. If an evaluator raises,
 returns an invalid result, or cannot load, the Kit records `error_kind="execution"`
@@ -408,6 +413,25 @@ A stand-alone suite also takes `EvalSuiteInput`. Build it with `EvalSuiteInput.o
 
 Params models are frozen, strict, and forbid unknown fields. Params arrive as JSON, so a suite validates them as JSON: a `date` field accepts an ISO date string, but `true` or `"20"` never becomes the number 20.
 
+### Share a per-trial ID between the agent and its suite
+
+Some checks need an ID that is different for every trial but the same for the trial's agent and its suite, such as the sandbox the agent worked in. Put `TRIAL_UUID` where that ID goes, in a variant's `start_data` or in the suite's params, as a field default or a task's value. Before each trial the experiment generates a UUID, records it as the trial's `trial_uuid`, and the agent and the suite each receive it in place of every `TRIAL_UUID`.
+
+```python
+from temporal_agent_kit.evals import TRIAL_UUID
+
+
+class SandboxParams(EvalSuiteParams):
+    sandbox_id: str = TRIAL_UUID
+
+
+AgentVariant(id="baseline", start_data={"sandbox_id": TRIAL_UUID})
+```
+
+Evaluators receive the same ID as `evaluation.trial_uuid`, so an evaluator can find what the trial's agent left behind without taking any params: an evaluator always measures the same way, and only the checks' criteria vary with the params.
+
+`TRIAL_UUID` is the string `"{{AGENT_KIT_TRIAL_UUID}}"`, so it can be typed into JSON as well. Only a whole string value is replaced, at any depth in objects and arrays: `"sandbox-{{AGENT_KIT_TRIAL_UUID}}"` stays as it is. A field that takes it must accept a string, not a `UUID`. The experiment's recorded input keeps the placeholder; each trial's agent and suite inputs hold its UUID, and the suite's `result.params` show it. A suite run outside an experiment generates its own trial ID, or takes one as `EvalSuiteInput.trial_uuid`, and uses it the same way.
+
 ### Experiment results
 
 The workflow returns `AgentExperimentResult` with four fields.
@@ -415,8 +439,8 @@ The workflow returns `AgentExperimentResult` with four fields.
 - `experiment_id` is the experiment's Workflow ID.
 - `experiment_run_id` is the experiment's Run ID.
 - `trials` lists every trial in the matrix, in task, variant, then repetition order. Each is an
-  `ExperimentTrialResult`: its `trial`, a `TrialRef` with its `index`, `task_id`, `variant_id`
-  and `repetition`, and its `outcome`, one of the types below by `status`.
+  `ExperimentTrialResult`: its `trial`, a `TrialRef` with its `index`, `task_id`, `variant_id`,
+  `repetition` and `trial_uuid`, and its `outcome`, one of the types below by `status`.
 - `stop` is the `ExperimentStop` that stopped the experiment, with its `reason` and
   `requested_at`, or `null` when every trial ran. See [Stop an experiment](#stop-an-experiment).
 

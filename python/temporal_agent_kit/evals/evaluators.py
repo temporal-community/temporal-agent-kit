@@ -36,10 +36,14 @@ __all__ = [
 
 @dataclass(frozen=True)
 class EvaluatorInput:
-    """The requested turn ID and the retained events captured through that turn."""
+    """The requested turn ID, the retained events captured through that turn, and the trial
+    being scored."""
 
     turn_id: str
     events: AgentEvents
+    # The experiment trial's ID, or one the suite generated for a run outside an experiment:
+    # for finding what the trial's agent left behind, such as a sandbox named by it.
+    trial_uuid: str
 
     @property
     def turn_events(self) -> AgentEvents:
@@ -227,8 +231,12 @@ def _define_evaluator(
         decorated = evaluate
         if kind == "activity":
 
-            async def run(events: list[AgentEvent], turn_id: str) -> EvaluatorResult[_Value]:
-                return await evaluate(EvaluatorInput(turn_id=turn_id, events=AgentEvents(events)))
+            async def run(
+                events: list[AgentEvent], turn_id: str, trial_uuid: str
+            ) -> EvaluatorResult[_Value]:
+                return await evaluate(
+                    EvaluatorInput(turn_id=turn_id, events=AgentEvents(events), trial_uuid=trial_uuid)
+                )
 
             # The SDK uses the Activity annotation to decode the result in the Workflow.
             run.__annotations__["return"] = result_type
@@ -243,7 +251,7 @@ def _define_evaluator(
             async def dispatch(evaluation: EvaluatorInput) -> EvaluatorResult[_Value]:
                 return await workflow.execute_activity(
                     activity_body,
-                    args=[evaluation.events.all, evaluation.turn_id],
+                    args=[evaluation.events.all, evaluation.turn_id, evaluation.trial_uuid],
                     **config,
                 )
 

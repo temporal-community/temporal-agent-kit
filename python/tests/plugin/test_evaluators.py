@@ -435,13 +435,17 @@ async def test_hello_judges_receive_the_selected_request_and_earlier_context(mon
     )
     trailing_child = child_message.model_copy(update={"turn_id": "later-child-turn"})
     second_tree = [*second[:2], child_message, child_tool, *second[2:]]
-    first_turn = EvaluatorInput(turn_id="turn-1", events=AgentEvents(first))
+    first_turn = EvaluatorInput(turn_id="turn-1", events=AgentEvents(first), trial_uuid="trial")
     later_turn = EvaluatorInput(
-        turn_id="turn-2", events=AgentEvents([*first, *second_tree, trailing, trailing_child])
+        turn_id="turn-2",
+        events=AgentEvents([*first, *second_tree, trailing, trailing_child]),
+        trial_uuid="trial",
     )
 
     async def run_activity(evaluator, evaluation: EvaluatorInput) -> EvaluatorResult:
-        return await evaluator.activity(evaluation.events.all, evaluation.turn_id)
+        return await evaluator.activity(
+            evaluation.events.all, evaluation.turn_id, evaluation.trial_uuid
+        )
 
     assert later_turn.turn_events.all == second_tree
     assert later_turn.turn_events.source_events.all == second
@@ -499,7 +503,7 @@ async def test_context_judge_skips_completed_turn_without_reply(monkeypatch):
         event(2, TurnEnded()),
     ]
 
-    result = await hello_evals.full_context_understanding.activity(events, "turn-2")
+    result = await hello_evals.full_context_understanding.activity(events, "turn-2", "trial")
 
     assert result == EvaluatorResult(
         status="skipped", reasoning="No request and reply pair to judge."
@@ -789,7 +793,7 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
     ]
     assert len(evaluator_inputs) == 7
     trajectory_payloads = [capture_payload]
-    for events_payload, turn_id_payload in evaluator_inputs:
+    for events_payload, turn_id_payload, _ in evaluator_inputs:
         assert await client.data_converter.decode([turn_id_payload], [str]) == [clean.turn_id]
         [events] = await client.data_converter.decode([events_payload], [list[AgentEvent]])
         assert events == captured.events

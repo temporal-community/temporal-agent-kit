@@ -43,6 +43,7 @@ from temporal_agent_kit.evals.eval_workflow import (
     EvalSuiteResult,
     _error_message,
 )
+from temporal_agent_kit.evals.suite_params import _fill_trial_uuid
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import TrialUsage, price_usage
 
@@ -235,7 +236,11 @@ class AgentExperiment:
         self._trials = [
             _Trial(
                 ref=TrialRef(
-                    index=index, task_id=task.id, variant_id=variant.id, repetition=repetition
+                    index=index,
+                    task_id=task.id,
+                    variant_id=variant.id,
+                    repetition=repetition,
+                    trial_uuid=str(workflow.uuid4()),
                 ),
                 task=task,
                 variant=variant,
@@ -354,7 +359,7 @@ class AgentExperiment:
                     )
                 ]
                 if trial.variant.start_data is not None:
-                    args.append(trial.variant.start_data)
+                    args.append(_fill_trial_uuid(trial.variant.start_data, trial.ref.trial_uuid))
                 handle = await workflow.start_child_workflow(
                     request.agent,
                     args=args,
@@ -376,7 +381,11 @@ class AgentExperiment:
                 source = AgentTurn(workflow_id=agent.workflow_id, run_id=agent.run_id, turn_number=1)
                 suite = await workflow.start_child_workflow(
                     cast(str, trial.task.eval_suite or request.default_eval_suite),
-                    EvalSuiteInput(source=source, params=trial.task.eval_params),
+                    EvalSuiteInput(
+                        source=source,
+                        params=trial.task.eval_params,
+                        trial_uuid=trial.ref.trial_uuid,
+                    ),
                     id=f"{trial_id}/eval",
                     task_queue=request.eval_task_queue(trial.task),
                     result_type=EvalSuiteResult,

@@ -343,6 +343,8 @@ export interface TrialRef {
   variant_id: string;
   /** One-based. */
   repetition: number;
+  /** A UUID generated for this trial; replaces "{{AGENT_KIT_TRIAL_UUID}}" in its start data and eval params. */
+  trial_uuid: string;
 }
 
 /** The trial had not started when the experiment stopped. */

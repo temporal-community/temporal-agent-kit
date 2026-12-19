@@ -50,7 +50,7 @@ from temporal_agent_kit.evals.eval_workflow import (
 )
 from temporal_agent_kit.evals.experiment_builder import ExperimentBuilder
 from temporal_agent_kit.evals.evaluators import EvaluatorInput, EvaluatorResult
-from temporal_agent_kit.evals.suite_params import EvalSuiteParams, NoParams
+from temporal_agent_kit.evals.suite_params import TRIAL_UUID, EvalSuiteParams, NoParams
 from temporal_agent_kit.evals.trajectory_activities import AgentTurn
 from temporal_agent_kit.evals.trial_usage import (
     ModelPriceRef,
@@ -68,6 +68,7 @@ __all__ = [
     "EXPERIMENT_MEMO",
     "EXPERIMENT_STOP_MEMO",
     "STOP_EXPERIMENT_UPDATE",
+    "TRIAL_UUID",
     "AgentEvents",
     "AgentExperiment",
     "AgentExperimentResult",

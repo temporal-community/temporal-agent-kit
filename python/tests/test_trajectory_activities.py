@@ -197,7 +197,8 @@ async def test_capture_includes_nested_subagent_turns_after_the_parent_closes(wo
 
     assert captured.turn_id == accepted.turn_id
     events = AgentEvents(captured.events)
-    turn_events = EvaluatorInput(turn_id=captured.turn_id, events=events).turn_events
+    evaluation = EvaluatorInput(turn_id=captured.turn_id, events=events, trial_uuid="trial")
+    turn_events = evaluation.turn_events
     assert events.missing_subagent_turns == ()
     assert turn_events.missing_subagent_turns == ()
     source = turn_events.source_events
@@ -271,7 +272,9 @@ async def test_capture_exposes_incomplete_child_turn(worker, monkeypatch, unavai
 
     assert captured.turn_id == parent_start.turn_id
     assert captured.events[-1] == parent_end
-    evaluation = EvaluatorInput(turn_id=captured.turn_id, events=AgentEvents(captured.events))
+    evaluation = EvaluatorInput(
+        turn_id=captured.turn_id, events=AgentEvents(captured.events), trial_uuid="trial"
+    )
     assert evaluation.events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
     assert evaluation.turn_events.missing_subagent_turns == (("a1b2c3-d4e5f6", 2),)
 

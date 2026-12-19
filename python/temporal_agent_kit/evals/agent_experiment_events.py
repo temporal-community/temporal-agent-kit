@@ -52,6 +52,9 @@ class TrialRef(BaseModel):
     task_id: str
     variant_id: str
     repetition: int
+    # A UUID generated for this trial. It replaces every ``TRIAL_UUID`` in its variant's start
+    # data and its eval suite params, and the suite's evaluators receive it as ``trial_uuid``.
+    trial_uuid: str
 
 
 class TrialNotRun(BaseModel):

@@ -11,6 +11,7 @@ manifest:
     aiosignal: aiosignal
     annotated_doc: annotated_doc
     annotated_types: annotated_types
+    anthropic: anthropic
     antlr4: antlr4_python3_runtime
     anyio: anyio
     attr: attrs
@@ -19,6 +20,7 @@ manifest:
     blinker: blinker
     boto3: boto3
     botocore: botocore
+    cbor2: cbor2
     certifi: certifi
     cffi: cffi
     cfnlint: cfn_lint
@@ -50,13 +52,17 @@ manifest:
     google.protobuf: protobuf
     graphql: graphql_core
     griffe: griffelib
+    grpclib: grpclib
     h11: h11
+    h2: h2
+    hpack: hpack
     httpcore: httpcore
     httpcore2: httpcore2
     httptools: httptools
     httpx: httpx
     httpx2: httpx2
     httpx2_jsfetch: httpx2_jsfetch
+    hyperframe: hyperframe
     hypothesis: hypothesis
     idna: idna
     iniconfig: iniconfig
@@ -81,6 +87,10 @@ manifest:
     mcp: mcp
     mcp_types: mcp_types
     mdurl: mdurl
+    modal: modal
+    modal_docs: modal
+    modal_proto: modal
+    modal_version: modal
     moto: moto
     mpmath: mpmath
     multidict: multidict
@@ -160,6 +170,7 @@ manifest:
     starlette: starlette
     strands: strands_agents
     sympy: sympy
+    synchronicity: synchronicity
     temporalio.activity: temporalio
     temporalio.api: temporalio
     temporalio.bridge: temporalio

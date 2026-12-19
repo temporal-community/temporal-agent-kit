@@ -1,264 +1,129 @@
 import asyncio
 import json
-import os
-import shutil
-from datetime import timedelta
-from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID
 
-import pytest
-from examples.terminal_bench import docker, evaluators, run
-from temporal_agent_kit.evals import ExperimentTask, TaskInput, TrialScored
+from examples.terminal_bench import modal_sandbox, run
+from temporal_agent_kit.evals import TRIAL_UUID, DatasetRef, FolderDatasetLoader, TrialScored
 from temporalio import activity
-from temporalio.claude_agent_sdk import ConnectActivityInput
 from temporalio.client import WorkflowExecutionStatus
 from tests.ai_sdks.claude_agent_sdk._helpers import (
     MockAnthropic,
     call_tools_then_reply,
-    tool_results,
     tool_use,
 )
 
-TASK_IMAGES = docker.TaskImages(
-    environment="benchmark:workspace", verifier="benchmark:verifier"
-)
 
-
-async def test_claude_connector_routes_stdio_to_task_container(monkeypatch):
-    connect = AsyncMock()
-    monkeypatch.setattr(docker.SubprocessConnector, "connect", connect)
-    container = "tbench-00000000-0000-0000-0000-000000000000"
-    request = ConnectActivityInput(
-        args=["--output-format", "stream-json"],
-        env={
-            "TAK_CLAUDE_CONTAINER": container,
-            "ANTHROPIC_API_KEY": "workflow-api-key",
-        },
-        cli_path=None,
-        cwd="/worker",
-        user="worker",
-        max_buffer_size=100_000,
+def test_build_uses_the_pinned_task_and_infers_its_handler_input():
+    experiment = run.build_experiment()
+    assert experiment.tasks is None
+    assert experiment.dataset is not None
+    assert experiment.dataset.ref == run.CARGO_FLIGHT_DISPATCH
+    assert experiment.dataset.handler == "solve"
+    assert experiment.dataset.instruction_field == "instructions"
+    assert set(experiment.dataset.payload_schema["properties"]) == {"instructions"}
+    assert all(
+        variant.start_data is not None
+        and variant.start_data["sandbox_id"] == TRIAL_UUID
+        for variant in experiment.variants
     )
 
-    assert await docker.DockerClaudeConnector().connect(request) is connect.return_value
 
-    [routed] = connect.await_args.args
-    assert routed.cli_path == "docker"
-    assert routed.cwd is None
-    assert routed.user is None
-    assert routed.env == {}
-    assert routed.max_buffer_size == request.max_buffer_size
-    assert routed.args[:2] == ["exec", "--interactive"]
-    env_flags = [
-        value
-        for option, value in zip(routed.args, routed.args[1:])
-        if option == "--env"
-    ]
-    assert "ANTHROPIC_API_KEY" in env_flags
-    assert routed.args[-4:] == [
-        container,
-        "/usr/local/bin/agent-kit-claude",
-        *request.args,
-    ]
-    assert all("workflow-api-key" not in arg for arg in routed.args)
-
-
-@pytest.mark.skipif(
-    os.getenv("TAK_TEST_DOCKER") != "1", reason="requires Docker and published images"
-)
-async def test_experiment_runs_claude_in_task_image_and_scores_after_close(
+async def test_model_tools_and_the_grader_share_one_sandbox_per_trial(
     tmp_path, monkeypatch
 ):
-    task_id = "cargo-flight-dispatch"
-    task = tmp_path / "tasks" / task_id
-    task.mkdir(parents=True)
-    (task / "task.toml").write_text("[environment]\ncpus = 1\nmemory_mb = 512\n")
-    logs = tmp_path / "logs"
-    logs.mkdir()
-    executions = {}
-    start_workspace = docker.start_workspace
-
-    async def record_workspace(workspace, claude_binary):
-        await start_workspace(workspace, claude_binary)
-        _, output, _ = await docker.docker("inspect", workspace.name)
-        [container] = json.loads(output)
-        assert container["Config"]["Image"] == workspace.images.environment
-        [mount] = container["Mounts"]
-        assert mount["Destination"] == "/usr/local/bin/agent-kit-claude"
-        assert mount["RW"] is False
-        info = activity.info()
-        executions[workspace.name] = (info.workflow_id, info.workflow_run_id)
-
-    async def verify(workspace):
-        workflow_id, run_id = executions[workspace.name]
-        handle = activity.client().get_workflow_handle(workflow_id, run_id=run_id)
-        assert (await handle.describe()).status == WorkflowExecutionStatus.COMPLETED
-        _, output, _ = await docker.docker(
-            "exec", workspace.name, "cat", "/app/flight_plan.json"
-        )
-        assert output == '{"ready": true}'
-        return 1.0
-
-    monkeypatch.setattr(docker, "start_workspace", record_workspace)
-    monkeypatch.setattr(evaluators, "_verify_workspace", verify)
-    respond = call_tools_then_reply(
-        tool_use(
-            "toolu_benchmark_shell",
-            "Bash",
-            {
-                "command": """test "$PWD" = /app && printf '{"ready": true}' > flight_plan.json"""
-            },
-        )
+    task = tmp_path / "cargo-flight-dispatch"
+    task.mkdir()
+    (task / "instruction.md").write_text("Fix the flight plan.")
+    (task / "task.toml").write_text(
+        '[task]\nname = "terminal-bench/cargo-flight-dispatch"\n'
+        '[environment]\ndocker_image = "python:3.13-slim"\ncpus = 2\nmemory_mb = 4096\n'
     )
-    async with MockAnthropic(respond) as api:
-        monkeypatch.setenv(
-            "ANTHROPIC_BASE_URL", api.url.replace("127.0.0.1", "host.docker.internal")
+    sandboxes = {}
+
+    async def create(**kwargs):
+        info = activity.info()
+        name = kwargs["name"]
+        assert UUID(name).version == 4
+        assert name not in sandboxes
+        assert kwargs["cpu"] == 2
+        assert kwargs["memory"] == 4096
+        sandbox = SimpleNamespace(
+            id=name,
+            workflow_id=info.workflow_id,
+            run_id=info.workflow_run_id,
+            commands=[],
+            terminate=SimpleNamespace(aio=AsyncMock()),
         )
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-api-key")
-        experiment_task = ExperimentTask(
-            id=task_id,
-            input=TaskInput(instructions="Write the flight plan."),
+        sandboxes[name] = sandbox
+        return sandbox
+
+    async def attach(name):
+        return sandboxes[name]
+
+    async def shell(sandbox, *args, timeout, stdin=None, workdir=None):
+        if args[0] == "/bin/sh":
+            assert timeout == 120
+            sandbox.commands.append("tool")
+            return 0, "submission wrote the file", ""
+
+        assert args[:3] == ("python", "-I", "-c")
+        assert stdin is not None
+        data = json.loads(stdin)
+        assert "test_optimal_route_order" in data["checks"]
+        assert set(data["data"]) == {
+            "aircraft.json",
+            "airports.json",
+            "manifest.json",
+            "weather.json",
+        }
+        hub = activity.client().get_workflow_handle(
+            sandbox.workflow_id, run_id=sandbox.run_id
         )
-        request = run.build_experiment([experiment_task], ["claude-test-model"])
-        images = docker.TaskImages(
-            environment=run.CARGO_FLIGHT_DISPATCH_IMAGES.environment,
-            verifier=TASK_IMAGES.verifier,
-        )
-        result = await asyncio.wait_for(
-            run.run_experiment(request, tmp_path, logs, {task_id: images}),
-            timeout=180,
+        assert (await hub.describe()).status == WorkflowExecutionStatus.COMPLETED
+        assert sandbox.commands == ["tool"]
+        sandbox.commands.append("grade")
+        return (
+            (0, "checks passed", "")
+            if len(sandboxes) == 1
+            else (1, "checks failed", "")
         )
 
-    [trial] = result.trials
-    assert result.dataset_id == request.dataset.id
-    assert trial.trial.task_id == task_id
-    assert isinstance(trial.outcome, TrialScored), trial.model_dump()
-    assert trial.outcome.result.verdict == "pass"
-    assert "Write the flight plan." in str(api.requests[0]["messages"])
-    [tool_result] = tool_results(api.requests[-1]).values()
-    assert not tool_result.is_error, tool_result.content
-
-
-async def test_docker_timeout_names_operation_and_deadline(monkeypatch):
-    process = Mock(
-        returncode=None,
-        communicate=AsyncMock(side_effect=TimeoutError),
-        wait=AsyncMock(),
+    monkeypatch.setattr(
+        modal_sandbox.modal.App, "lookup", SimpleNamespace(aio=AsyncMock())
     )
     monkeypatch.setattr(
-        asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+        modal_sandbox.modal.Sandbox, "create", SimpleNamespace(aio=create)
     )
+    monkeypatch.setattr(modal_sandbox, "get_sandbox", attach)
+    monkeypatch.setattr(modal_sandbox, "run_command", shell)
 
-    with pytest.raises(TimeoutError, match=r"Docker cp timed out after 12s"):
-        await docker.docker("cp", "trial:/app/output.json", "output.json", timeout=12)
-
-    process.kill.assert_called_once()
-    process.wait.assert_awaited_once()
-
-
-def test_bundled_task_can_be_loaded_into_an_experiment():
-    task_ids = ["cargo-flight-dispatch"]
-    tasks = run.load_tasks(run.DATASET_DIR, task_ids)
-    request = run.build_experiment(tasks, list(run.MODELS))
-
-    [source_task] = tasks
-    assert source_task.input is not None
-    assert "A cargo airline's flight dispatch planner" in source_task.input.instructions
-
-    [task] = request.dataset.tasks
-    assert task.id == "cargo-flight-dispatch"
-    assert task.input is None
-    assert task.message is not None
-    assert task.message.type == "solve"
-    assert task.message.payload == {
-        "instructions": source_task.input.instructions,
-        "workspace_id": "cargo-flight-dispatch",
-    }
-
-
-def test_experiment_reserves_time_for_verification():
-    task = ExperimentTask(
-        id="cargo-flight-dispatch",
-        input=TaskInput(instructions="Write the flight plan."),
+    request = run.build_experiment(
+        ("claude-first", "claude-second"), dataset=DatasetRef(task.as_uri())
     )
-    request = run.build_experiment([task], ["test-model"])
-
-    assert timedelta(seconds=request.trial_timeout_seconds) > timedelta(
-        hours=3, minutes=40
+    respond = call_tools_then_reply(
+        tool_use("toolu_cargo", "run_command", {"command": "python /app/dispatch.py"})
     )
+    async with MockAnthropic(respond) as api:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", api.url)
+        result = await asyncio.wait_for(
+            run.run_experiment(request, loader=FolderDatasetLoader()), timeout=45
+        )
 
-
-def test_verifier_reads_saved_artifacts_at_their_original_paths(tmp_path, monkeypatch):
-    logs = tmp_path / "trial"
-    artifacts = logs / "artifacts"
-    report = artifacts / "app/output/report.json"
-    report.parent.mkdir(parents=True)
-    report.write_text('{"total": 42}')
-    results = artifacts / "workspace/results"
-    results.mkdir(parents=True)
-    (results / "summary.txt").write_text("completed\n")
-
-    container = tmp_path / "container"
-    stale_results = container / "workspace/results"
-    stale_results.mkdir(parents=True)
-    (stale_results / "stale.txt").touch()
-    workspace = docker.Workspace(
-        logs=logs,
-        name="trial",
-        config={
-            "artifacts": ["/app/output/report.json", "/workspace/results"],
-            "environment": {"cpus": 1, "memory_mb": 256},
-            "verifier": {"timeout_sec": 60},
-        },
-        images=TASK_IMAGES,
-    )
-
-    async def fake_docker(*args, **_options):
-        name = "trial-verifier"
-        match args:
-            case ("run", *options, image, "infinity"):
-                assert image == TASK_IMAGES.verifier
-                assert options[options.index("--network") + 1] == "none"
-            case ("exec", _, "mkdir", "-p", *paths) | (
-                "exec",
-                "-w",
-                "/",
-                _,
-                "mkdir",
-                "-p",
-                *paths,
-            ):
-                for path in paths:
-                    (container / path.lstrip("/")).mkdir(parents=True, exist_ok=True)
-            case ("exec", "-w", "/", _, "rm", "-rf", path):
-                shutil.rmtree(container / path.lstrip("/"))
-            case ("cp", source, destination) if destination.startswith(f"{name}:/"):
-                target = container / destination.removeprefix(f"{name}:/")
-                if target.is_dir() and not source.endswith("/."):
-                    target /= Path(source).name
-                if Path(source).is_dir():
-                    shutil.copytree(source, target, dirs_exist_ok=True)
-                else:
-                    shutil.copyfile(source, target)
-            case ("exec", _, "bash", "/tests/test.sh"):
-                assert (
-                    container / "app/output/report.json"
-                ).read_text() == '{"total": 42}'
-                assert sorted(path.name for path in stale_results.iterdir()) == [
-                    "summary.txt"
-                ]
-                assert (stale_results / "summary.txt").read_text() == "completed\n"
-                (container / "logs/verifier/reward.txt").write_text("1\n")
-            case ("cp", "trial-verifier:/logs/verifier", destination):
-                shutil.copytree(
-                    container / "logs/verifier", Path(destination) / "verifier"
-                )
-            case ("rm", "--force", "trial-verifier"):
-                shutil.rmtree(container)
-            case _:
-                raise AssertionError(f"Unexpected Docker command: {args!r}")
-        return 0, "", ""
-
-    monkeypatch.setattr(evaluators, "docker", fake_docker)
-
-    assert asyncio.run(evaluators._verify_artifacts(workspace, artifacts)) == 1
+    assert result.dataset is not None
+    assert result.dataset.ref == DatasetRef(task.as_uri())
+    assert len(api.requests) >= 4
+    assert len(sandboxes) == 2
+    for trial, verdict, (sandbox_id, sandbox) in zip(
+        result.trials, ("pass", "fail"), sandboxes.items(), strict=True
+    ):
+        assert isinstance(trial.outcome, TrialScored), trial.model_dump()
+        assert trial.outcome.result.verdict == verdict, (
+            trial.outcome.result.model_dump_json(indent=2)
+        )
+        assert trial.trial.trial_uuid == sandbox_id
+        assert sandbox.commands == ["tool", "grade"]
+        sandbox.terminate.aio.assert_awaited_once()

@@ -1,74 +1,45 @@
-# Terminal-Bench agent experiment
+# Terminal-Bench dataset experiment
 
-Compare two Claude model variants on Cargo Flight Dispatch from Terminal-Bench v4.1.0.
-The [loader](run.py) reads the task's `instruction.md` into the shared
-`TaskInput` model. When building the experiment, the runner constructs a typed
-`CodingTask` from the instructions and task ID. `ExperimentBuilder` uses its payload
-to create a message for the [coding agent's](workflow.py) `solve` handler and sets
-`TerminalBenchEvals` as the dataset's default suite. The [Claude SDK connector](docker.py)
-starts Claude Code and its built-in
-tools inside the published task container. The runner downloads a pinned Linux
-Claude Code executable once per experiment and bind-mounts it read-only into
-each trial container. Claude Code calls the Anthropic API from the container.
-Agent Kit records model interactions and tool calls on the turn. After the
-agent workflow closes, the [eval suite](evaluators.py) copies the task's
-declared artifacts to the same absolute paths in a fresh, offline verifier container.
-The published verifier supplies the reward. The suite's check passes when the reward equals 1.
+Run Cargo Flight Dispatch from a pinned Terminal-Bench commit with two Claude
+model variants. The worker loads the original task through `GitHubDatasetLoader`.
+`ExperimentBuilder.from_dataset` maps its `instruction.md` into the coding
+agent's typed input. `CargoFlightDispatchEvals` registers for the task's Harbor
+name.
 
-## Task files and images
+The agent creates a named Modal sandbox from `AgentConfig.task_setup`. Pydantic
+AI runs on the worker and its shell tool executes in that sandbox. The model
+credentials stay on the worker. The experiment gives the agent and its
+evaluator the same per-trial UUID.
 
-The [Cargo Flight Dispatch directory](tasks/cargo-flight-dispatch/) comes from the
-[Terminal-Bench v4.1.0 release](https://github.com/harbor-framework/terminal-bench/releases/tag/v4.1.0)
-at commit `4070d6cef56a7d20cb5dc98d5e10ada88a6b9440`. It contains
-the upstream instructions, configuration, environment, tests, and solution.
-See the [upstream license](TERMINAL-BENCH-LICENSE).
+After the agent workflow closes, the evaluator attaches to that sandbox,
+restores the reference input data and reruns the submitted planner. It grades
+the output against the converted upstream checks and terminates the sandbox
+after scoring. Modal expires a sandbox if its trial ends before grading.
+The [converted checks and fixtures](cargo_flight_dispatch/) come from
+Terminal-Bench under the [upstream license](TERMINAL-BENCH-LICENSE).
 
-- `instruction.md` supplies the prompt for each experiment task.
-- `task.toml` supplies the container resource limits, artifact paths, and verifier timeout.
-- `environment/`, `tests/`, and `solution/` are included for reference. [run.py](run.py)
-  pins the published environment and verifier images by digest. The runner uses
-  the environment image for Claude Code and starts the verifier separately
-  after the agent closes.
+The pinned reference selects one task because this example ships one converted
+suite. Additional tasks need their own suite. This example uses a
+single-container Modal workspace.
 
 ## Run from Python
 
-From the Agent Kit repository root, run the example against the included task.
+Install and authenticate the Temporal and Modal CLIs, then set
+`ANTHROPIC_API_KEY`. For an Anthropic-compatible gateway, set
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` on the worker.
 
-Start Docker, make sure `temporal` is on your PATH, and set `ANTHROPIC_API_KEY`.
-The runner starts a local Temporal dev server and worker. Claude Code and its
-tools can access the key inside the task container. Docker pulls the
-digest-pinned `linux/amd64` images as needed. Use an amd64 host for verifiers
-that measure runtime.
+From the repository root:
 
 ```sh
-uv run --directory python --python 3.13 --locked --no-dev --extra claude-agent-sdk --extra experiments python - <<'PYTHON'
+uv run --directory python --python 3.13 --locked --no-dev --group examples --extra experiments python - <<'PYTHON'
 import asyncio
-from pathlib import Path
-from tempfile import mkdtemp
 
-from examples.terminal_bench.run import (
-    CARGO_FLIGHT_DISPATCH_IMAGES,
-    DATASET_DIR,
-    MODELS,
-    build_experiment,
-    load_tasks,
-    run_experiment,
-)
+from examples.terminal_bench.run import build_experiment, run_experiment
 
-dataset = DATASET_DIR
-task_id = "cargo-flight-dispatch"
-tasks = load_tasks(dataset, [task_id])
-images = {task_id: CARGO_FLIGHT_DISPATCH_IMAGES}
-experiment = build_experiment(tasks, list(MODELS))
-
-logs = Path(mkdtemp(prefix="terminal-bench-results-"))
-print(f"Trial logs will be saved to {logs}", flush=True)
-result = asyncio.run(run_experiment(experiment, dataset, logs, images))
-output = logs / "experiment.json"
-output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
-print(f"Experiment result saved to {output}")
+result = asyncio.run(run_experiment(build_experiment()))
+print(result.model_dump_json(indent=2))
 PYTHON
 ```
 
-Pass a different list of Claude model IDs to `build_experiment` to compare other
-models.
+The worker uses a named Modal app, `tak-terminal-bench` by default. Set
+`TAK_TERMINAL_BENCH_MODAL_APP` to use a different app.

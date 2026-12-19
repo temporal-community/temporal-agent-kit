@@ -5,14 +5,11 @@ agent_kit_pytest_test(
     srcs = ["test_benchmark.py"],
     imports = ["../../.."],
     deps = [
-        "//python/examples/terminal_bench:docker",
-        "//python/examples/terminal_bench:evaluators",
+        "//python/examples/terminal_bench:modal_sandbox",
         "//python/examples/terminal_bench:run",
         "//python/temporal_agent_kit/evals:__init__",
         "//python/tests:conftest",
         "//python/tests/ai_sdks/claude_agent_sdk:_helpers",
-        "@pypi//pytest",
         "@pypi//temporalio",
-        "@pypi//temporalio_claude_agent_sdk",
     ],
 )

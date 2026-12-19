@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import tempfile
 
 import pytest
-
-from verify import run_submission
 
 PLAN_PATH = Path("/output/flight_plan.json")
 AIRPORTS_PATH = Path("/app/data/airports.json")
@@ -92,7 +92,15 @@ def _assert_complete_route(plan: dict, manifest: dict):
 
 def _run_planner() -> dict:
     manifest = json.loads(MANIFEST_PATH.read_text())
-    assert run_submission() == 0, "Planner worker setup failed"
+    PLAN_PATH.unlink(missing_ok=True)
+    result = subprocess.run(
+        [os.environ["TAK_SUBMISSION_PYTHON"], "/app/dispatch.py", "--output", str(PLAN_PATH)],
+        cwd="/",
+        check=False,
+        timeout=90,
+    )
+    assert result.returncode == 0, "Planner did not complete successfully"
+    assert PLAN_PATH.is_file() and not PLAN_PATH.is_symlink() and PLAN_PATH.stat().st_size <= 1_000_000
     plan = json.loads(PLAN_PATH.read_text())
     _assert_complete_route(plan, manifest)
     return plan

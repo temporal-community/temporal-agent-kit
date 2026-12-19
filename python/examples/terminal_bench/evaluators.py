@@ -1,152 +1,140 @@
-"""Score the files produced by a completed Terminal-Bench agent turn."""
+"""Grade the Cargo Flight Dispatch submission in the agent's Modal workspace."""
 
 import json
-import math
-import stat
-from itertools import chain
-from pathlib import Path, PurePosixPath
+from datetime import timedelta
+from pathlib import Path
 
+from modal.exception import NotFoundError
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 
 with workflow.unsafe.imports_passed_through():
-    from examples.terminal_bench.docker import (
-        CONTAINER_START_TIMEOUT_SECONDS,
-        VERIFIER_ACTIVITY_TIMEOUT,
-        Workspace,
-        current_benchmark,
-        docker,
-        remove_workspace,
-    )
+    from examples.terminal_bench import modal_sandbox
     from temporal_agent_kit import agent
-    from temporal_agent_kit.agent_protocol import MessageHandlerError
-    from temporal_agent_kit.evals import Check, Equals, EvalSuite, EvaluatorInput, EvaluatorResult
+    from temporal_agent_kit.evals import (
+        Check,
+        Equals,
+        EvalSuite,
+        EvaluatorInput,
+        EvaluatorResult,
+    )
+
+
+_GRADE = r"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+def grade():
+    payload = json.load(sys.stdin)
+    data = Path("/app/data")
+    if data.is_symlink() or (data.exists() and not data.is_dir()):
+        data.unlink()
+    elif data.exists():
+        shutil.rmtree(data)
+    data.mkdir()
+    for name, content in payload["data"].items():
+        (data / name).write_text(content)
+    output = Path("/output")
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        output.unlink()
+    output.mkdir(exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="tak-cargo-grade-") as directory:
+        root = Path(directory)
+        checks = root / "test_cargo.py"
+        checks.write_text(payload["checks"])
+        grader = root / "grader"
+        subprocess.run([sys.executable, "-I", "-m", "venv", str(grader)], check=True)
+        grader_python = str(grader / "bin/python")
+        subprocess.run([grader_python, "-I", "-m", "pip", "install", "-q", "pytest==9.1.1"], check=True)
+
+        try:
+            apt_list = Path("/app/apt-packages.txt")
+            if apt_list.is_file():
+                packages = [line.strip() for line in apt_list.read_text().splitlines()
+                            if line.strip() and not line.lstrip().startswith("#")]
+                if not all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?(=[a-z0-9:~+.-]*)?", package)
+                           for package in packages):
+                    raise ValueError("invalid apt package list")
+                if packages:
+                    subprocess.run(["apt-get", "update"], check=True)
+                    subprocess.run(["apt-get", "install", "-y", "--no-install-recommends", *packages], check=True)
+            python = sys.executable
+            requirements = Path("/app/requirements.txt")
+            if requirements.is_file() and requirements.stat().st_size:
+                submission = root / "submission"
+                subprocess.run([sys.executable, "-I", "-m", "venv", str(submission)], check=True)
+                python = str(submission / "bin/python")
+                subprocess.run([python, "-I", "-m", "pip", "install", "-q", "-r", str(requirements)], check=True)
+        except (ValueError, subprocess.CalledProcessError) as error:
+            print(f"Submission dependency setup failed: {error}", file=sys.stderr)
+            sys.exit(1)
+
+        run = subprocess.run(
+            [grader_python, "-I", "-m", "pytest", "-q", str(checks)],
+            cwd=root,
+            env={**os.environ, "TAK_SUBMISSION_PYTHON": python, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        )
+        return run.returncode
+
+try:
+    sys.exit(grade())
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    print(f"Could not run the grader: {error}", file=sys.stderr)
+    sys.exit(2)
+"""
 
 
 @agent.activity_evaluator_defn(
-    activity_config=workflow.ActivityConfig(
-        start_to_close_timeout=VERIFIER_ACTIVITY_TIMEOUT,
-        retry_policy=RetryPolicy(maximum_attempts=1),
-    ),
+    activity_config={
+        "start_to_close_timeout": timedelta(minutes=10),
+        "retry_policy": RetryPolicy(maximum_attempts=1),
+    }
 )
-async def terminal_bench_reward(evaluation: EvaluatorInput) -> EvaluatorResult[float]:
-    errors = evaluation.turn_events.source_events.of_type(MessageHandlerError).errors
-    local = current_benchmark.get()
-    workspace = local.workspaces.get(evaluation.turn_id)
+async def grade_cargo_flight_dispatch(
+    evaluation: EvaluatorInput,
+) -> EvaluatorResult[float]:
+    sandbox_id = evaluation.trial_uuid
     try:
-        if errors:
-            return EvaluatorResult(status="error", reasoning=errors[0])
-        if workspace is None:
+        sandbox = await modal_sandbox.get_sandbox(sandbox_id)
+    except NotFoundError:
+        return EvaluatorResult(
+            status="error", reasoning=f"Trial sandbox {sandbox_id} is unavailable"
+        )
+    try:
+        fixture = Path(__file__).with_name("cargo_flight_dispatch")
+        payload = json.dumps(
+            {
+                "checks": (fixture / "checks.py").read_text(),
+                "data": {
+                    path.name: path.read_text()
+                    for path in sorted(fixture.glob("*.json"))
+                },
+            }
+        )
+        status, stdout, stderr = await modal_sandbox.run_command(
+            sandbox, "python", "-I", "-c", _GRADE, timeout=580, stdin=payload
+        )
+        if status in (0, 1):
             return EvaluatorResult(
-                status="error", reasoning="No local trial for this turn."
+                status="completed",
+                value=float(status == 0),
+                reasoning=stdout[-3000:] or stderr[-3000:],
             )
-        reward = await _verify_workspace(workspace)
-        return EvaluatorResult(status="completed", value=reward)
+        return EvaluatorResult(
+            status="error",
+            reasoning=stderr[-3000:] or f"Grader exited with status {status}",
+        )
     finally:
-        if workspace is not None:
-            await remove_workspace(workspace)
-            del local.workspaces[evaluation.turn_id]
+        await sandbox.terminate.aio()
 
 
-@agent.eval_suite_defn
-class TerminalBenchEvals(EvalSuite):
-    checks = (Check(terminal_bench_reward, criterion=Equals(1)),)
-
-
-async def _verify_workspace(workspace: Workspace) -> float:
-    artifacts = workspace.logs / "artifacts"
-    artifacts.mkdir()
-    for source in workspace.config["artifacts"]:
-        target = artifacts / source.lstrip("/")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        status, _, error = await docker(
-            "cp",
-            f"{workspace.name}:{source.rstrip('/')}",
-            str(target),
-            timeout=300,
-            check=False,
-        )
-        if status and "Could not find the file" not in error:
-            raise RuntimeError(f"Could not collect {source}: {error.strip()}")
-
-    return await _verify_artifacts(workspace, artifacts)
-
-
-async def _verify_artifacts(workspace: Workspace, artifacts: Path) -> float:
-    verifier = workspace.config["verifier"]
-    resources = workspace.config["environment"] | verifier.get("environment", {})
-    name = f"{workspace.name}-verifier"
-    try:
-        await docker(
-            "run",
-            "--detach",
-            "--platform=linux/amd64",
-            "--name",
-            name,
-            "--network",
-            "none",
-            "--cpus",
-            str(resources["cpus"]),
-            "--memory",
-            f"{resources['memory_mb']}m",
-            "--entrypoint",
-            "/bin/sleep",
-            workspace.images.verifier,
-            "infinity",
-            timeout=CONTAINER_START_TIMEOUT_SECONDS,
-        )
-        await docker("exec", name, "mkdir", "-p", "/logs/artifacts", "/logs/verifier")
-        for source in workspace.config["artifacts"]:
-            destination = PurePosixPath(source)
-            if (
-                destination.parts[:2] not in (("/", "app"), ("/", "workspace"))
-                or ".." in destination.parts
-            ):
-                raise ValueError(f"Unexpected artifact path: {source}")
-            artifact = artifacts / source.lstrip("/")
-            if not artifact.exists() and not artifact.is_symlink():
-                continue
-            for entry in chain((artifact,), artifact.rglob("*")):
-                mode = entry.lstat().st_mode
-                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)) or mode & (
-                    stat.S_ISUID | stat.S_ISGID
-                ):
-                    raise ValueError(f"Unexpected artifact file type or mode: {entry}")
-            # A collected directory replaces the image's copy, including any stale files.
-            if artifact.is_dir():
-                await docker("exec", "-w", "/", name, "rm", "-rf", str(destination))
-            await docker(
-                "exec", "-w", "/", name, "mkdir", "-p", str(destination.parent)
-            )
-            await docker("cp", str(artifact), f"{name}:{destination}", timeout=300)
-        status, out, err = await docker(
-            "exec",
-            name,
-            "bash",
-            "/tests/test.sh",
-            timeout=verifier["timeout_sec"],
-            check=False,
-        )
-        (workspace.logs / "verifier-stdout.log").write_text(out)
-        (workspace.logs / "verifier-stderr.log").write_text(err)
-        await docker("cp", f"{name}:/logs/verifier", str(workspace.logs), timeout=300)
-    finally:
-        await docker("rm", "--force", name, check=False)
-
-    logs = workspace.logs / "verifier"
-    reward_json, reward_txt = logs / "reward.json", logs / "reward.txt"
-    if reward_json.is_file():
-        value = json.loads(reward_json.read_text())["reward"]
-    elif reward_txt.is_file():
-        value = float(reward_txt.read_text())
-    else:
-        raise RuntimeError(
-            f"Verifier exited with status {status} and produced no reward."
-        )
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
-        raise ValueError(f"Invalid verifier reward: {value!r}")
-    return float(value)
+@agent.eval_suite_defn(task="terminal-bench/cargo-flight-dispatch")
+class CargoFlightDispatchEvals(EvalSuite):
+    checks = (Check(grade_cargo_flight_dispatch, criterion=Equals(1)),)

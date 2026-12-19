@@ -1,152 +1,84 @@
-"""Run a Claude Code agent on a pinned Terminal-Bench 4.1.0 dataset."""
+"""Run the Cargo Flight Dispatch dataset task on a local worker with Modal workspaces."""
 
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
-from datetime import timedelta
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from examples.terminal_bench.docker import (
-    VERIFIER_ACTIVITY_TIMEOUT,
-    DockerClaudeConnector,
-    LocalBenchmark,
-    TaskImages,
-    current_benchmark,
-    download_claude_code,
-    remove_workspace,
-)
-from examples.terminal_bench.evaluators import TerminalBenchEvals
-from examples.terminal_bench.workflow import SOLVE_TIMEOUT, CodingAgent, CodingTask
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import (
-    AgentKitConnectionHooks,
-    ClaudeAgentSDKPlugin,
-)
-from temporal_agent_kit.evals import (
-    AgentExperiment,
-    AgentExperimentResult,
-    AgentVariant,
-    ExperimentBuilder,
-    ExperimentTask,
-    TaskInput,
-)
-from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput
-from temporal_agent_kit.plugin import AgentKitPlugin
+from pydantic_ai.durable_exec.temporal import AgentPlugin, PydanticAIPlugin
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-DATASET_DIR = Path(__file__).parent
-REVISION = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
+from examples.terminal_bench.evaluators import CargoFlightDispatchEvals
+from examples.terminal_bench.modal_sandbox import SandboxActivities
+from examples.terminal_bench.workflow import CODING_AGENT, CodingAgent
+from temporal_agent_kit.evals import (
+    TRIAL_UUID,
+    AgentExperiment,
+    AgentExperimentResult,
+    AgentVariant,
+    DatasetLoader,
+    DatasetRef,
+    ExperimentBuilder,
+    GitHubDatasetLoader,
+)
+from temporal_agent_kit.evals.agent_experiment import AgentExperimentInput
+from temporal_agent_kit.plugin import AgentKitPlugin
+
+CARGO_FLIGHT_DISPATCH = DatasetRef(
+    "github://harbor-framework/terminal-bench"
+    "@4070d6cef56a7d20cb5dc98d5e10ada88a6b9440/tasks/cargo-flight-dispatch"
+)
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 TASK_QUEUE = "terminal-bench"
-# Reserve a minute for the child workflows to start and close.
-TRIAL_TIMEOUT = SOLVE_TIMEOUT + VERIFIER_ACTIVITY_TIMEOUT + timedelta(minutes=1)
-CARGO_FLIGHT_DISPATCH_IMAGES = TaskImages(
-    environment=(
-        "harborframework/terminal-bench:"
-        "cargo-flight-dispatch-environment-d56b93286a34dcf7"
-        "@sha256:1f78d169d5540528f327d437df1c595e478ad658760f9540d0aad3e83a136532"
-    ),
-    verifier=(
-        "harborframework/terminal-bench:"
-        "cargo-flight-dispatch-verifier-acb392c4f5a72ea3"
-        "@sha256:a9fbfd45edb180294b8a2f17b9c2bb04017e150df6999f9a92a5152c4cc4cfdf"
-    ),
-)
-
-
-def load_tasks(dataset: Path, task_ids: list[str]) -> list[ExperimentTask]:
-    for task_id in task_ids:
-        task_dir = dataset / "tasks" / task_id
-        for filename in ("instruction.md", "task.toml"):
-            if not (task_dir / filename).is_file():
-                raise FileNotFoundError(
-                    f"Terminal-Bench task file is missing: {task_dir / filename}"
-                )
-
-    return [
-        ExperimentTask(
-            id=task_id,
-            input=TaskInput(
-                instructions=(dataset / "tasks" / task_id / "instruction.md").read_text(
-                    encoding="utf-8"
-                )
-            ),
-        )
-        for task_id in task_ids
-    ]
 
 
 def build_experiment(
-    tasks: list[ExperimentTask],
-    models: list[str],
+    models: tuple[str, ...] = MODELS, *, dataset: DatasetRef = CARGO_FLIGHT_DISPATCH
 ) -> AgentExperimentInput:
-    builder = ExperimentBuilder(
-        agent="CodingAgent",
+    builder = ExperimentBuilder.from_dataset(
+        dataset,
+        agent=CodingAgent,
         agent_task_queue=TASK_QUEUE,
-        default_eval_suite=TerminalBenchEvals,
-        dataset_id=f"terminal-bench@{REVISION}",
+        handler=CodingAgent.solve,
         max_concurrency=1,
-        trial_timeout_seconds=int(TRIAL_TIMEOUT.total_seconds()),
     )
     for model in models:
-        builder.variant(AgentVariant(id=model, start_data={"model": model}))
-    for task in tasks:
-        if task.input is None:
-            raise ValueError(f"Missing Terminal-Bench input: {task.id}")
-        payload = CodingTask(instructions=task.input.instructions, workspace_id=task.id)
-        builder.task(task.id, handler="solve", payload=payload.model_dump(mode="json"))
+        builder.variant(
+            AgentVariant(
+                id=model,
+                start_data={"model": model, "sandbox_id": TRIAL_UUID},
+            )
+        )
     return builder.build()
 
 
 async def run_experiment(
-    request: AgentExperimentInput,
-    dataset: Path,
-    logs: Path,
-    images: dict[str, TaskImages],
+    request: AgentExperimentInput, *, loader: DatasetLoader | None = None
 ) -> AgentExperimentResult:
-    with TemporaryDirectory(prefix="terminal-bench-claude-") as directory:
-        claude_binary = Path(directory) / "claude"
-        await asyncio.to_thread(download_claude_code, claude_binary)
-        benchmark = LocalBenchmark(dataset, logs, images, claude_binary)
-        token = current_benchmark.set(benchmark)
-        try:
-            async with (
-                await WorkflowEnvironment.start_local(
-                    dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
-                    or shutil.which("temporal"),
-                    plugins=[
-                        AgentKitPlugin(
-                            evaluators=TerminalBenchEvals.evaluators,
-                        )
-                    ],
-                ) as env,
-                Worker(
-                    env.client,
-                    task_queue=TASK_QUEUE,
-                    workflows=[AgentExperiment, CodingAgent, TerminalBenchEvals],
-                    plugins=[
-                        ClaudeAgentSDKPlugin(
-                            connector=DockerClaudeConnector(),
-                            connection_hooks=AgentKitConnectionHooks,
-                        )
-                    ],
-                    activities=[benchmark.prepare_coding_workspace],
+    if loader is None:
+        loader = GitHubDatasetLoader()
+    workspace = SandboxActivities(loader)
+    async with (
+        await WorkflowEnvironment.start_local(
+            dev_server_existing_path=os.getenv("TEMPORAL_CLI_PATH")
+            or shutil.which("temporal"),
+            plugins=[
+                PydanticAIPlugin(),
+                AgentKitPlugin(
+                    dataset_loader=loader,
+                    evaluators=CargoFlightDispatchEvals.evaluators,
                 ),
-            ):
-                return await env.client.execute_workflow(
-                    AgentExperiment.run,
-                    request,
-                    id="terminal-bench",
-                    task_queue=TASK_QUEUE,
-                )
-        finally:
-            current_benchmark.reset(token)
-            await asyncio.gather(
-                *(
-                    remove_workspace(workspace)
-                    for workspace in benchmark.workspaces.values()
-                )
-            )
+            ],
+        ) as env,
+        Worker(
+            env.client,
+            task_queue=TASK_QUEUE,
+            workflows=[AgentExperiment, CodingAgent, CargoFlightDispatchEvals],
+            activities=[workspace.create_trial_sandbox],
+            plugins=[AgentPlugin(CODING_AGENT)],
+        ),
+    ):
+        return await env.client.execute_workflow(
+            AgentExperiment.run, request, id="terminal-bench", task_queue=TASK_QUEUE
+        )

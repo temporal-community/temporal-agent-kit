@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from temporal_agent_kit.agent_protocol.task_setup import Healthcheck, McpServer, NetworkPolicy, TaskSetup
 
@@ -135,7 +135,6 @@ class DatasetLoader(Protocol):
 class _LoadedDatasetTask(BaseModel):
     """The trial's validated inputs without any worker-local files."""
 
-    digest: str
     payload: dict[str, JsonValue]
     eval_suite: str
     eval_params: dict[str, JsonValue] | None = None

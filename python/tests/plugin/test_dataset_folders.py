@@ -88,23 +88,17 @@ async def test_github_datasets_reuse_the_archive_for_a_pinned_commit(monkeypatch
 
 
 def test_task_order_and_ids_follow_the_manifest_or_relative_paths(tmp_path):
-    tasks = []
     for name in ("z/last", "a/first"):
         task = tmp_path / name
         task.mkdir(parents=True)
         (task / "instruction.md").write_text("Write a report.")
-        tasks.append(task)
 
-    entries, errors = dataset_folders._task_paths(tmp_path, None)
-    assert not errors
-    assert entries == [("first", tasks[1]), ("last", tasks[0])]
+    assert dataset_folders._task_ids(tmp_path, None) == ["first", "last"]
 
     manifest = dataset_folders._DatasetSettings.model_validate(
         {"tasks": [{"name": "org/last"}, {"name": "org/missing"}, {"name": "org/first"}]}
     )
-    entries, errors = dataset_folders._task_paths(tmp_path, manifest.tasks)
-    assert not errors
-    assert entries == [("last", tasks[0]), ("missing", tmp_path / "missing"), ("first", tasks[1])]
+    assert dataset_folders._task_ids(tmp_path, manifest.tasks) == ["last", "missing", "first"]
 
 
 def test_digest_normalizes_declared_values_and_tracks_exact_files(tmp_path):
@@ -113,7 +107,12 @@ def test_digest_normalizes_declared_values_and_tracks_exact_files(tmp_path):
     script = environment / "script"
     script.write_bytes(b"echo hello")
     first = dataset_folders._TaskSettings.model_validate(
-        {"environment": {"build_timeout_sec": 600}, "metadata": {"ignored": True}}
+        {
+            "environment": {"build_timeout_sec": 600},
+            "metadata": {"ignored": True},
+            "verifier": {"environment_mode": "separate"},
+            "task": {"description": "Ignored metadata"},
+        }
     )
     second = dataset_folders._TaskSettings.model_validate(
         {"environment": {"build_timeout_sec": 600.0}}

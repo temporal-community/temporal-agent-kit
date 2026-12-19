@@ -1092,7 +1092,6 @@ async def test_dataset_stop_is_accepted_during_either_load(experiment_env, phase
         entered.set()
         await release.wait()
         return _LoadedDatasetTask(
-            digest=request.entry.digest,
             payload={"text": "hello"},
             eval_suite="ExperimentTestEvals",
             task_setup=TaskSetup(
@@ -1174,11 +1173,19 @@ def _write_dataset(root, *, broken: bool = False) -> None:
         (folder / "task.toml").write_text(
             f'[task]\nname = "support/{name}"\n'
             '[environment]\ncpus = 2\nbuild_timeout_sec = 10\nallow_internet = true\n'
-            '[agent]\ntimeout_sec = 20\nnetwork_mode = "no-network"\n'
-            '[verifier]\ntimeout_sec = 30\nenvironment_mode = "separate"\n'
+            f'[agent]\ntimeout_sec = {20 if name == "beta" else 40}\nnetwork_mode = "no-network"\n'
+            f'[verifier]\ntimeout_sec = {30 if name == "beta" else 60}\nenvironment_mode = "separate"\n'
         )
     if broken:
-        (root / "beta" / "task.toml").write_text("[agent]\nunrecognized_setting = true\n")
+        duplicate = root / "nested" / "beta"
+        duplicate.mkdir(parents=True)
+        (duplicate / "instruction.md").write_text("Duplicate task ID")
+        invalid = root / "gamma"
+        invalid.mkdir()
+        (invalid / "instruction.md").write_text("Invalid agent setup")
+        (invalid / "task.toml").write_text("[agent]\nunrecognized_setting = true\n")
+        with (root / "dataset.toml").open("a") as file:
+            file.write('[[tasks]]\nname = "support/gamma"\n[[tasks]]\nname = "support/missing"\n')
         (root / "alpha" / "task.toml").write_text('[eval]\nsuite = "MissingEvals"\n')
     else:
         with (root / "beta" / "task.toml").open("a") as file:
@@ -1234,12 +1241,21 @@ async def test_dataset_passes_task_setup_and_uses_the_registered_suites(
     assert isinstance(alpha, TrialScored)
     suite = experiment_env.get_workflow_handle(alpha.eval.workflow_id, run_id=alpha.eval.run_id)
     assert (await suite.describe()).workflow_type == "NamedDatasetEvals"
+    alpha_eval_started = (await suite.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert alpha_eval_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=60)
+    alpha_agent = experiment_env.get_workflow_handle(alpha.agent.workflow_id, run_id=alpha.agent.run_id)
+    alpha_started = (await alpha_agent.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert alpha_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=55)
     child = experiment_env.get_workflow_handle(beta.agent.workflow_id, run_id=beta.agent.run_id)
     started = (await child.fetch_history()).events[0].workflow_execution_started_event_attributes
     config, data = await experiment_env.data_converter.decode(
         started.input.payloads, type_hints=[AgentConfig, Settings]
     )
     assert data == Settings(suffix="!")
+    assert started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=35)
+    beta_eval = experiment_env.get_workflow_handle(beta.eval.workflow_id, run_id=beta.eval.run_id)
+    beta_eval_started = (await beta_eval.fetch_history()).events[0].workflow_execution_started_event_attributes
+    assert beta_eval_started.workflow_execution_timeout.ToTimedelta() == timedelta(seconds=30)
     setup = config.task_setup
     assert setup is not None
     assert setup.agent.timeout == timedelta(seconds=20)
@@ -1347,8 +1363,9 @@ async def test_dataset_reports_task_errors_before_starting_an_agent(
     error = failure.value.cause.cause
     assert isinstance(error, ApplicationError) and error.non_retryable
     if stage == "validation":
-        assert "beta:" in error.message
-        assert "agent.unrecognized_setting" in error.message
+        assert "beta: more than one task folder has this name" in error.message
+        assert "gamma:" in error.message and "agent.unrecognized_setting" in error.message
+        assert "missing: missing from the dataset" in error.message
         assert "alpha: Invalid handler payload:" in error.message
         assert "alpha: Eval suite 'MissingEvals' is not registered" in error.message
     else:

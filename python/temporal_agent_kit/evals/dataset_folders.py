@@ -86,10 +86,6 @@ class _HarborTaskEntry(BaseModel):
 
     name: str = Field(min_length=1)
 
-    @property
-    def task_id(self) -> str:
-        return self.name.rsplit("/", 1)[-1]
-
 
 class _DatasetSettings(BaseModel):
     model_config = ConfigDict(strict=True)
@@ -122,38 +118,18 @@ def _task_folders(root: Path) -> Iterator[Path]:
             ]
 
 
-def _task_paths(
-    root: Path, declared: list[_HarborTaskEntry] | None
-) -> tuple[list[tuple[str, Path]], list[str]]:
+def _task_ids(root: Path, declared: list[_HarborTaskEntry] | None) -> list[str]:
+    if declared is not None:
+        ids = [entry.name.rsplit("/", 1)[-1] for entry in declared]
+        if len(set(ids)) != len(ids):
+            raise ValueError("dataset.toml lists the same task ID more than once")
+        return ids
+
     folders = sorted(
         _task_folders(root), key=lambda path: path.relative_to(root).as_posix().encode("utf-8")
     )
-    by_name: dict[str, list[Path]] = {}
-    for folder in folders:
-        by_name.setdefault(folder.name, []).append(folder)
-    errors = [
-        f"{name}: more than one task folder has this name"
-        for name, matches in by_name.items()
-        if len(matches) > 1
-    ]
-    if declared is None:
-        return [(folder.name, folder) for folder in folders], errors
-
-    ordered = []
-    seen: set[str] = set()
-    for entry in declared:
-        task_id = entry.task_id
-        found = by_name.get(task_id, [])
-        if task_id in seen:
-            errors.append(f"{task_id}: listed more than once")
-        elif not found:
-            # Keep missing tasks in the manifest input so preflight can report
-            # those alongside the validation errors from other tasks.
-            ordered.append((task_id, root / task_id))
-        elif len(found) == 1:
-            ordered.append((task_id, found[0]))
-        seen.add(task_id)
-    return ordered, errors
+    # Report ambiguous paths alongside other task errors when each ID is loaded.
+    return list(dict.fromkeys(folder.name for folder in folders))
 
 
 def _contained_file(root: Path, path: Path) -> Path:
@@ -233,16 +209,14 @@ class FolderDatasetLoader:
             raise ValueError(f"Dataset folder does not exist: {ref.uri}")
         manifest_file = _contained_file(folder, folder / "dataset.toml")
         settings = _DatasetSettings.model_validate(_read_toml(manifest_file))
-        tasks, errors = _task_paths(folder, settings.tasks)
-        if errors:
-            raise ValueError("\n".join(errors))
-        if not tasks:
+        task_ids = _task_ids(folder, settings.tasks)
+        if not task_ids:
             raise ValueError(f"Dataset has no task folders: {ref.uri}")
         return DatasetHeader(
             name=settings.dataset.name or folder.name,
             version=revision or settings.dataset.version,
             default_eval_suite=settings.eval.default_suite,
-            task_ids=[task_id for task_id, _ in tasks],
+            task_ids=task_ids,
         )
 
     def _load_task(self, ref: DatasetRef, task_id: str) -> TaskSource:
@@ -387,7 +361,7 @@ def _task_digest(
     return _digest(
         {
             "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
-            "tables": tables,
+            "tables": {name: values for name, values in tables.items() if values != {}},
             "environment": environment,
         }
     )

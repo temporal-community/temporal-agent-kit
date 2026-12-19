@@ -245,7 +245,7 @@ class _DatasetActivities:
         default_suite: str | None,
         *,
         expected_digest: str | None = None,
-    ) -> _LoadedDatasetTask:
+    ) -> tuple[str, _LoadedDatasetTask]:
         try:
             source = await self._loader.load_task(mapping.ref, task_id)
         except DatasetTaskError:
@@ -272,8 +272,7 @@ class _DatasetActivities:
             problems.append(str(exc))
         if problems:
             raise DatasetTaskError(task_id, problems)
-        return _LoadedDatasetTask(
-            digest=digest,
+        return digest, _LoadedDatasetTask(
             payload=payload,
             eval_suite=suite,
             eval_params=eval_params,
@@ -296,8 +295,8 @@ class _DatasetActivities:
         for task_id in listing.task_ids:
             activity.heartbeat(task_id)
             try:
-                task = await self._checked_task(mapping, validator, task_id, listing.default_eval_suite)
-                entries.append(TaskEntry(id=task_id, digest=task.digest))
+                digest, _ = await self._checked_task(mapping, validator, task_id, listing.default_eval_suite)
+                entries.append(TaskEntry(id=task_id, digest=digest))
             except DatasetTaskError as exc:
                 errors.extend(f"{task_id}: {problem}" for problem in exc.problems)
         if errors:
@@ -317,13 +316,14 @@ class _DatasetActivities:
     async def load_task(self, request: _DatasetTaskRequest) -> _LoadedDatasetTask:
         try:
             validator = _payload_validator(request.dataset)
-            return await self._checked_task(
+            _, task = await self._checked_task(
                 request.dataset,
                 validator,
                 request.entry.id,
                 request.default_eval_suite,
                 expected_digest=request.entry.digest,
             )
+            return task
         except DatasetTaskError as exc:
             raise _invalid_dataset([f"{exc.task_id}: {problem}" for problem in exc.problems]) from exc
         except ValueError as exc:

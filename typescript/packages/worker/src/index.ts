@@ -9,9 +9,10 @@ export {
   nonRetryable,
   publisherFromActivity,
   toolActivity,
+  withModelInteractionPublisher,
+  type ModelInteractionPublisher,
+  type ModelInteractionPublisherOptions,
   type ToolActivity,
-  type ToolActivityContext,
-  type TurnEventPublisher,
 } from "./agent-workflow.ts";
 export { runSubagentTurn } from "./subagent-activities.ts";
 export {

@@ -297,7 +297,7 @@ describe("tool approvals", () => {
         reason: "superseded",
       },
       { ...evaluationCancelled, evaluation_id: evaluationId },
-      { type: "tool_start", ...gated, tool_input: { text: "S" } },
+      { type: "tool_start", ...gated, tool_input: { text: "S" }, parent: null },
       { type: "tool_end", ...gated, tool_output: "act:S" },
     ]);
     assert.equal(await h.query<boolean>("evaluator_cancelled"), true);

@@ -3,7 +3,7 @@
 // harness's streamed model activity in place of its own.
 
 import { createRequire } from "node:module";
-import type { ModelProvider, StreamEvent } from "@openai/agents-core";
+import type { ModelProvider } from "@openai/agents-core";
 import { OpenAIProvider } from "@openai/agents-openai";
 import {
   OpenAIAgentsPlugin as TemporalOpenAIAgentsPlugin,
@@ -11,8 +11,6 @@ import {
 } from "@temporalio/openai-agents";
 import type { BundleOptions, WorkerOptions } from "@temporalio/worker";
 import OpenAI from "openai";
-import type { ObserverFactory } from "../integration-helpers/stream-observer.ts";
-import { kitObserverFactory, type KitStreamToken } from "./kit.ts";
 import {
   INVOKE_MODEL_STREAM_ACTIVITY,
   createInvokeModelStreamActivity,
@@ -23,8 +21,6 @@ export interface OpenAIAgentsPluginOptions
   extends Omit<TemporalOpenAIAgentsPluginOptions, "modelProvider"> {
   /** Resolves model names to models. Default: OpenAI, with the client's own retries off. */
   modelProvider?: ModelProvider;
-  /** Builds each streamed call's observer from its routing token (kitObserverFactory). */
-  observerFactory?: ObserverFactory<KitStreamToken, StreamEvent>;
 }
 
 /**
@@ -61,7 +57,7 @@ type Activity = (...args: never[]) => Promise<unknown>;
 /**
  * `@temporalio/openai-agents`' `OpenAIAgentsPlugin` for a harness worker: everything the official
  * plugin registers, except that `invokeModelStreamActivity` and each stateless MCP server's call
- * activity are the harness's: the first's per-call observer publishes harness turn events (see
+ * activity are the harness's: the first's per-call publisher publishes harness turn events (see
  * `runStreamed`), the second keeps a failed call's isError flag. Also resolves workflow code's
  * `@openai/agents-core` and `@temporalio/openai-agents/workflow` to the copies the plugin uses.
  *
@@ -77,26 +73,21 @@ export class OpenAIAgentsPlugin extends TemporalOpenAIAgentsPlugin {
 
   constructor({
     modelProvider = defaultModelProvider(),
-    observerFactory = kitObserverFactory,
     ...options
   }: OpenAIAgentsPluginOptions = {}) {
     if (options.hostedToolCredentials !== undefined)
       throw new TypeError(
         "hostedToolCredentials is not supported by Agent Kit's OpenAIAgentsPlugin yet: its " +
-          "streamed model activity does not inject them. Put the credentials on the hosted tools.",
+        "streamed model activity does not inject them. Put the credentials on the hosted tools.",
       );
     if (options.modelParams?.streamingTopic !== undefined)
       throw new TypeError(
-        "modelParams.streamingTopic must be unset: runStreamed() routes each run's model events " +
-          "to its own turn, and a plugin-level topic would override that route.",
+        "modelParams.streamingTopic must be unset: Agent Kit reserves the streaming topic.",
       );
     super({ ...options, modelProvider });
     this.#activities = {
       ...statelessMcpCallToolActivities(options.mcpServerProviders ?? []),
-      [INVOKE_MODEL_STREAM_ACTIVITY]: createInvokeModelStreamActivity(
-        modelProvider,
-        observerFactory,
-      ),
+      [INVOKE_MODEL_STREAM_ACTIVITY]: createInvokeModelStreamActivity(modelProvider),
     };
   }
 

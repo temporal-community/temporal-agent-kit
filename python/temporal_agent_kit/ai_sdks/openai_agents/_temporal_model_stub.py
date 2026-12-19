@@ -48,6 +48,9 @@ from temporal_agent_kit.ai_sdks.openai_agents._invoke_model_activity import (
 )
 from temporal_agent_kit.ai_sdks.openai_agents._model_parameters import ModelActivityParameters
 
+with workflow.unsafe.imports_passed_through():
+    from temporal_agent_kit.agent import model_interaction
+
 
 class _TemporalModelStub(Model):  # type:ignore[reportUnusedClass]
     """A stub that allows invoking models as Temporal activities."""
@@ -233,6 +236,7 @@ class _TemporalModelStub(Model):  # type:ignore[reportUnusedClass]
             priority=self.model_params.priority,
         )
 
+    @model_interaction()
     async def stream_response(
         self,
         system_instructions: str | None,

@@ -28,7 +28,7 @@ from pydantic import TypeAdapter
 from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
-    from temporal_agent_kit.agent_workflow import _current_runner, tool_defn
+    from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, tool_defn
 
     from temporal_agent_kit.code_mode._texts import (
         CONTRACT,
@@ -231,7 +231,7 @@ def _code_mode_tool(
 
     async def _run_code(script: str) -> str:
         driver = CodeModeDriver(
-            _current_runner(),
+            AgentWorkflowRunner.get(),
             tools_by_name,
             coercers,
             injections=injection_values,

@@ -19,11 +19,13 @@ import asyncio
 import contextvars
 import functools
 import inspect
-import math
 import textwrap
-import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
@@ -39,14 +41,11 @@ from typing import (
     overload,
 )
 
-from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
-from pydantic_core import PydanticSerializationError, to_jsonable_python
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from temporalio import activity, workflow
 from temporalio.common import VersioningBehavior
 from temporalio.contrib.workflow_streams import (
-    TopicHandle,
     WorkflowStream,
-    WorkflowStreamClient,
     WorkflowTopicHandle,
 )
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
@@ -92,7 +91,6 @@ from temporal_agent_kit.agent_protocol import (
     MessageHandlerStart,
     MidTurn,
     PendingApproval,
-    ReplyDelta,
     SteeringClaimed,
     SteeringDropped,
     SteeringEnqueued,
@@ -120,10 +118,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolCancelled,
     ToolEndEvent,
     ToolErrorEvent,
-    ToolStartEvent,
-    TextAnnotationDelta,
     TextReply,
-    ThoughtSummaryDelta,
     TurnEnded,
     TurnStarted,
     AgentMessageReply,
@@ -133,12 +128,17 @@ from temporal_agent_kit.agent_protocol import (
 # TurnStreamContext (the activity-side stream-publishing carrier this runner builds + consumes)
 # lives in its own leaf module so the sandbox-safe activity contracts in agent_protocol can embed
 # it without a circular import back through this module.
+from temporal_agent_kit.scopes import (
+    _SCOPE,
+    ModelInteractionScope,
+    ToolScope,
+    ToolScopeOptions,
+    _prepare_tool,
+    _run_with_scope,
+)
 from temporal_agent_kit.stream_context import TurnStreamContext
+from temporal_agent_kit.publishers import ToolExecution, publisher_from_activity
 from temporal_agent_kit.steering import ClaimedSteering, SteeringMessage
-
-# The model text deltas an agent drops when ``stream_model_deltas`` resolves to ``False``. ``ToolProgressDelta`` is
-# a tool event, not model output, so it streams either way.
-_MODEL_DELTA_EVENTS = (ReplyDelta, ThoughtSummaryDelta, TextAnnotationDelta)
 
 # ParamSpec/return-type vars for the tool decorators. They let each be typed as an
 # identity over the wrapped callable (``Callable[P, Awaitable[R]] -> Callable[P,
@@ -318,13 +318,6 @@ async def _cancel_and_settle(task: asyncio.Future[Any]) -> None:
     except (Exception, asyncio.CancelledError):
         pass
 
-# Harness default publish-flush cadence for activity-side stream publishers (see
-# ``AgentWorkflowRunner.publisher_from_activity``). Each flush is one Signal into the
-# workflow, so this is the knob that trades UI snappiness against workflow-history
-# volume. It is only the fallback: a caller that has its own configured cadence — an SDK
-# plugin threading ``streaming_batch_interval``, say — passes that instead.
-DEFAULT_PUBLISH_BATCH_INTERVAL = timedelta(milliseconds=50)
-
 _InjectedT = TypeVar("_InjectedT")
 
 # Annotate a tool parameter ``x: Injected[Foo]`` to have the *workflow* supply it per
@@ -388,33 +381,17 @@ def _injected_param_names(fn: Callable[..., Any]) -> tuple[str, ...]:
 # Ambient per-run / per-tool-call context (sealed inside the harness)
 # ---------------------------------------------------------------------------
 #
-# Two module-level ContextVars carry state the tool machinery needs without the
-# developer threading it through call sites. They are safe across concurrent
-# workflows: each Temporal workflow instance runs its body as its own asyncio Task
-# (its own copied ``contextvars.Context``), and an ``asyncio.gather`` child copies
-# the parent context at creation — so a ``.set()`` in one workflow (or one tool
-# call) can never bleed into another. NEITHER is touched by code outside the harness:
-# they are set/reset only by ``run_tool`` and read only within this module (the
-# workflow-tool path and ``AgentToolContext.for_current_tool_id``).
+# Ambient state for the tool machinery, so developers don't thread it through call sites.
+# ``_run`` sets these in the context of the new task it runs each tool call in, so a value set
+# for one call never reaches its caller or another call.
 
-# Both are set together by ``run_tool``, scoped tightly around the single tool
-# invocation (one synchronous frame, one ``await``), then reset — never held across
-# the long-lived ``async with start()`` body, whose awaits Temporal's event loop runs
-# in copied contexts that would defeat a Token.reset(). They are only ever READ during
-# a tool call (by the workflow-tool path / the plugin's dispatch), which is exactly
-# the window ``run_tool`` keeps them set, so this scope is sufficient.
-
-# The active runner for the in-flight tool call — read to resolve the live turn stream
-# context (``AgentToolContext.for_current_tool_id`` / workflow-tool publishing).
+# The agent's runner, set by the generated workflow ``run`` before ``@agent.setup`` and by the
+# runner's ``run``, so setup, teardown, every message handler task and every task they start
+# inherit it.
 _CURRENT_RUNNER: contextvars.ContextVar[AgentWorkflowRunner | None] = contextvars.ContextVar(
     "agent_workflow_runner", default=None
 )
 
-# The id of the tool call currently being executed. Per-invocation (so the same tool
-# requested several times in one turn each gets its own id).
-_CURRENT_TOOL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "agent_tool_id", default=None
-)
 
 # The id of the inbound message whose dispatch is running in THIS asyncio task — the ambient
 # source for ``AgentEvent.message_id``. Unlike the two above it is NOT scoped to a tool call:
@@ -445,60 +422,9 @@ class _Ambient:
 
 _AMBIENT = _Ambient()
 
-# Workflow-supplied values for the in-flight tool call's *injected* parameters, keyed
-# by parameter name. Set by ``run_tool`` and read at dispatch by the tool machinery
-# (the ``activity_tool_defn`` dispatcher for activity tools, or the ``tool_defn`` path
-# for inline tools) to fill parameters the caller injects rather than the model — see
-# ``_current_tool_injections`` and ``Injected[...]``.
-_CURRENT_TOOL_INJECTIONS: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
-    "agent_tool_injections", default=None
-)
-
-
-def _current_tool_injections() -> Mapping[str, Any]:
-    """The injected-parameter values for the in-flight tool call (empty if none).
-
-    Read at tool dispatch to fill parameters the workflow supplies rather than the
-    model (declared via ``Injected[...]``). Backed by the ambient
-    ``_CURRENT_TOOL_INJECTIONS`` that ``run_tool`` sets for the duration of one call.
-    """
-    return _CURRENT_TOOL_INJECTIONS.get() or {}
-
-
-def _current_tool_id() -> str:
-    """Return the tool id of the in-flight tool call, or raise if there is none.
-
-    Private harness helper backing :meth:`AgentToolContext.for_current_tool_id` — it
-    reads the ambient ``_CURRENT_TOOL_ID`` that ``run_tool`` sets for the duration of
-    one tool invocation. Raises if called outside a ``run_tool`` invocation (i.e. when
-    no tool call is currently being dispatched).
-    """
-    tool_id = _CURRENT_TOOL_ID.get()
-    if tool_id is None:
-        raise RuntimeError(
-            "no current tool id — _current_tool_id() must be called within a "
-            "run_tool(...) invocation"
-        )
-    return tool_id
-
-
-def _current_runner() -> AgentWorkflowRunner:
-    """The runner executing the in-flight tool call, or raise if there is none.
-
-    Private harness helper. Reads the ambient ``_CURRENT_RUNNER`` that ``run_tool`` parks for the
-    duration of one tool invocation. The generated subagent tools (``subagent_toolset``) call
-    this to reach the live runner — and thus its subagent registry + ``start_/stop_/
-    run_subagent_turn`` methods — without a holder object or ``has_self`` plumbing (see the
-    subagent-toolset design). Raises if called outside a ``run_tool(...)`` invocation."""
-    runner = _CURRENT_RUNNER.get()
-    if runner is None:
-        raise RuntimeError(
-            "no current runner — _current_runner() must be called within a run_tool(...) invocation"
-        )
-    return runner
-
 
 async def _apply_approval_policy(
+    tool_id: str,
     tool_name: str,
     tool_input: dict[str, Any],
     *,
@@ -569,15 +495,10 @@ async def _apply_approval_policy(
     update, so whichever id is approved first unblocks immediately — independent of the
     order the calls were requested.
     """
-    runner = _CURRENT_RUNNER.get()
-    if runner is None:
-        raise RuntimeError(
-            f"tool {tool_name!r} has no active runner — it must be invoked via "
-            f"run_tool within an active turn"
-        )
+    runner = AgentWorkflowRunner.get()
     if runner._policy_auto_approves(tool_name, inherently_safe=inherently_safe):
         return  # the serializable policy approves — dispatch, ungated and unpublished.
-    tool_id = _current_tool_id()
+
     ctx = runner.current_stream_context
     if ctx is None:
         raise RuntimeError(
@@ -1139,6 +1060,8 @@ def _generated_run(
 
     async def run(self: Any, *args: Any) -> None:
         runner = _runner_of(self)
+        _CURRENT_RUNNER.set(runner)
+
         if setup_name is not None:
             await getattr(self, setup_name)()
         try:
@@ -1267,102 +1190,6 @@ def defn(
         )(c)
 
     return decorate(cls) if cls is not None else decorate
-
-
-# ---------------------------------------------------------------------------
-# AgentToolContext — the {stream context + tool id} ferried into a tool activity
-# ---------------------------------------------------------------------------
-
-
-class AgentToolContext(BaseModel):
-    """The bundle a tool needs to publish its own lifecycle events from inside its
-    activity: which turn to publish against (:attr:`stream_context`) and the id that
-    correlates this one invocation's events (:attr:`tool_id`).
-
-    A ``ContextVar`` cannot cross the activity process boundary, so for an activity
-    tool this value is serialized and passed as the trailing activity argument by the
-    :func:`activity_tool_defn` dispatcher; the decorator's activity body reads it back to
-    open a :meth:`AgentWorkflowRunner.publisher_from_activity`. (A pure in-workflow tool —
-    :func:`tool_defn` — needs no such carrier, as it publishes in-process, so this type is
-    only built for the activity path.)
-    """
-
-    stream_context: TurnStreamContext
-    tool_id: str
-
-    @classmethod
-    def for_current_tool_id(cls) -> AgentToolContext:
-        """Build the context for the in-flight tool call — both fields resolved implicitly.
-
-        The tool id (the model's per-call id) and the turn (stream context) are both
-        read from the ambient state ``run_tool`` parked for this invocation, so the
-        caller threads nothing. Raises if there is no current tool call or active turn.
-        """
-        tool_id = _current_tool_id()
-        runner = _CURRENT_RUNNER.get()
-        stream_context = runner.current_stream_context if runner is not None else None
-        if stream_context is None:
-            raise RuntimeError(
-                "no active agent turn — AgentToolContext.for_current_tool_id() must "
-                "be called while a turn is in flight"
-            )
-        return cls(stream_context=stream_context, tool_id=tool_id)
-
-
-# ---------------------------------------------------------------------------
-# TurnEventPublisher — minimal activity-side publish interface
-# ---------------------------------------------------------------------------
-
-
-class TurnEventPublisher:
-    """Activity-side handle that publishes events to a workflow's stream.
-
-    Bound to a :class:`TurnStreamContext` at construction so call sites
-    don't have to re-thread turn metadata on every publish. Obtain one
-    via :meth:`AgentWorkflowRunner.publisher_from_activity` (an async
-    context manager that owns the underlying
-    :class:`WorkflowStreamClient` lifecycle so deltas batch and drain
-    correctly).
-    """
-
-    def __init__(
-        self,
-        events: TopicHandle[AgentEvent],
-        context: TurnStreamContext,
-    ) -> None:
-        self._events = events
-        self._context = context
-
-    def publish(self, event: AgentStreamItem) -> None:
-        """Wrap ``event`` in an :class:`AgentEvent` envelope and publish it.
-
-        Producers build the typed payload (e.g.
-        ``ReplyDelta(model_interaction_id=…, text=…)``); the envelope adds the routing metadata only the harness controls — ``turn_id``
-        / ``turn_number`` / ``message_id`` / ``agent_id`` (all from the bound
-        :class:`TurnStreamContext`, which the workflow side threaded into the activity) and
-        ``timestamp`` (wall-clock; the workflow side uses ``workflow.time()`` — both
-        serialize identically).
-
-        ``message_id`` rides in on the carrier because a ``ContextVar`` cannot cross the
-        activity boundary: the workflow side resolved the ambient one when it built the
-        context, so an activity streaming a model call attributes its deltas to the right
-        message without ever knowing there is such a thing.
-
-        Model text deltas are dropped here, before they reach the stream client, when the agent
-        turned them off (``TurnStreamContext.stream_model_deltas``).
-        """
-        if not self._context.stream_model_deltas and isinstance(event, _MODEL_DELTA_EVENTS):
-            return
-        self._events.publish(
-            AgentEvent(
-                event=event,
-                agent_id=self._context.agent_id,
-                turn_id=self._context.turn_id,
-                turn_number=self._context.turn_number,
-                message_id=self._context.message_id,
-                timestamp=time.time(),
-            )
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -1607,20 +1434,8 @@ class _WorkflowStatus:
         return self._current_turn
 
     @property
-    def current_stream_context(self) -> TurnStreamContext | None:
-        """Stream-publishing carrier for the in-flight turn, or ``None`` if idle.
-
-        Distinct from :attr:`current_turn`, which is the monotonic counter
-        and stays pinned at the last turn's number even after that turn
-        completes.
-        """
-        if self._current_turn_id is None:
-            return None
-        return TurnStreamContext(
-            turn_id=self._current_turn_id,
-            turn_number=self._current_turn,
-            agent_id=self._agent_id,
-        )
+    def current_turn_id(self) -> str | None:
+        return self._current_turn_id
 
     @property
     def turn_active(self) -> bool:
@@ -1684,7 +1499,7 @@ class _WorkflowStatus:
 
         The turn id is cleared only at zero, never on the first participant's completion —
         otherwise a still-running joined handler's next tool call would find no active turn
-        and hard-raise (``_apply_approval_policy`` / ``AgentToolContext``)."""
+        and hard-raise (``_apply_approval_policy`` / activity-tool dispatch)."""
         self._turn_participants -= 1
         if self._turn_participants > 0:
             return False
@@ -1994,6 +1809,18 @@ class AgentWorkflowRunner:
     the ``agent_interface`` discovery query (the handlers described tool-style); and drives
     the turn loop via :meth:`run`, publishing each handler's return value as the reply.
     """
+
+    @classmethod
+    def get(cls) -> AgentWorkflowRunner:
+        """The runner whose scope is in flight, or raise if there is none."""
+        runner = _CURRENT_RUNNER.get()
+        if runner is None:
+            raise RuntimeError(
+                "no current runner — AgentWorkflowRunner.get() must be called within "
+                "a message handler"
+            )
+
+        return runner
 
     def __init__(
         self,
@@ -3081,26 +2908,23 @@ class AgentWorkflowRunner:
 
     @property
     def current_stream_context(self) -> TurnStreamContext | None:
-        """Carrier identifying the in-flight turn + message for activity-side publishing.
+        """Carrier identifying the in-flight turn, message and scope for activity-side publishing.
 
-        Read by code dispatching activities that need to publish back
-        to the workflow's stream (e.g. Gemini's streaming request path).
-        Threaded through opaquely — see :class:`TurnStreamContext`.
-
-        The turn half comes from the status; the ``message_id`` half is resolved HERE, from
-        the ambient :data:`_CURRENT_MESSAGE_ID` of the participant task reading the property.
-        That is why an inner loop AI SDK plugin needs no change to attribute its streamed deltas:
-        every plugin already snapshots this carrier from inside the handler it is running for, so
-        it picks up the right message by construction.
+        Read by code dispatching activities that need to publish back to the workflow's stream.
+        ``message_id`` and ``scope`` come from the task reading the property, so a carrier taken
+        inside a handler, tool or model interaction is attributed to it.
         """
-        ctx = self._status.current_stream_context
-        if ctx is None:
+        turn_id = self._status.current_turn_id
+        if turn_id is None:
             return None
-        return ctx.model_copy(
-            update={
-                "message_id": _CURRENT_MESSAGE_ID.get(),
-                "stream_model_deltas": self._stream_model_deltas,
-            }
+
+        return TurnStreamContext(
+            turn_id=turn_id,
+            turn_number=self._status.current_turn,
+            agent_id=self._agent_id,
+            message_id=_CURRENT_MESSAGE_ID.get(),
+            stream_model_deltas=self._stream_model_deltas,
+            scope=_SCOPE.get(),
         )
 
     def _handle_close(self) -> None:
@@ -3147,6 +2971,8 @@ class AgentWorkflowRunner:
         On close, the loop waits for in-flight participants to finish before returning, so a
         joined handler's work is never silently discarded.
         """
+        _CURRENT_RUNNER.set(self)
+
         while not self._closed:
             await self._wait_for_work()
             if self._closed:
@@ -3313,7 +3139,7 @@ class AgentWorkflowRunner:
     # The runner-side surface the generated subagent toolset calls. The generated
     # ``start_<key>`` / ``stop_<key>`` / ``send_<function>`` tools are inline ``tool_defn``
     # closures that resolve the live runner from the ambient ``_CURRENT_RUNNER`` (set by
-    # ``run_tool`` for the duration of every tool call) and delegate here — so all subagent
+    # ``run`` for every message handler) and delegate here — so all subagent
     # state lives on the runner, mutated deterministically in-workflow, with no holder object
     # or ``has_self`` plumbing.
 
@@ -3592,65 +3418,18 @@ class AgentWorkflowRunner:
         """Publish an event against the in-flight turn (for custom intermediate events).
 
         Most agents never need this — streaming (reply deltas, tool lifecycle) is handled
-        by the runner↔SDK integration and ``run_tool``. Use it from inside a handler to
+        by the runner↔SDK integration and tool decorators. Use it from inside a handler to
         emit a bespoke progress event. Raises if no turn is active.
         """
         ctx = self.current_stream_context
         if ctx is None:
             raise RuntimeError("publish() called with no active turn")
+
         self._pub(ctx.turn_id, ctx.turn_number, event)
 
     # -- Activity-side publishing helper -----------------------------------
 
-    @staticmethod
-    @asynccontextmanager
-    async def publisher_from_activity(
-        context: TurnStreamContext,
-        *,
-        batch_interval: timedelta | None = None,
-    ) -> AsyncIterator[TurnEventPublisher]:
-        """Open a :class:`TurnEventPublisher` from inside a Temporal activity.
-
-        Use from within a ``@activity.defn`` that needs to publish
-        turn events (e.g. ``reply_delta`` chunks from a streaming model
-        call) to its parent workflow's :class:`WorkflowStream`.
-
-        Encapsulates the :class:`WorkflowStreamClient` lifecycle (entered
-        for batched flushing, exited so the tail drains before the
-        activity returns) and the topic binding. Activities just call
-        ``publisher.publish(...)``.
-
-        Args:
-            context: Carrier identifying the workflow + turn to publish
-                against. Built on the workflow side via
-                :attr:`AgentWorkflowRunner.current_stream_context` and
-                forwarded opaquely through activity inputs.
-            batch_interval: Background flush cadence on the underlying
-                stream client — each flush is one Signal, so a longer interval
-                trades UI snappiness for fewer workflow-history events. ``None``
-                takes :data:`DEFAULT_PUBLISH_BATCH_INTERVAL` (50ms), which keeps
-                the UI feel snappy. An SDK integration should pass its own
-                configured cadence (e.g. the OpenAI plugin's
-                ``ModelActivityParameters.streaming_batch_interval``).
-
-        Yields:
-            A :class:`TurnEventPublisher` bound to the active workflow
-            (resolved from the activity context) and the given turn.
-        """
-        client = WorkflowStreamClient.from_within_activity(
-            batch_interval=(
-                DEFAULT_PUBLISH_BATCH_INTERVAL if batch_interval is None else batch_interval
-            ),
-        )
-        # ``from_within_activity`` targets the workflow that SCHEDULED this activity (always the
-        # publishing agent), so events land on the right stream. The agent's SHORT id to stamp them
-        # with is not derivable from ``activity.info()`` (which only knows the workflow_id), so it
-        # rides in on the threaded ``context`` (TurnStreamContext.agent_id).
-        async with client:
-            yield TurnEventPublisher(
-                events=client.topic(TURN_EVENTS_TOPIC, type=AgentEvent),
-                context=context,
-            )
+    publisher_from_activity = staticmethod(publisher_from_activity)
 
     # -- Steering -------------------------------------------------------------
 
@@ -3691,10 +3470,9 @@ class AgentWorkflowRunner:
         :meth:`ClaimedSteering.render` to its result. Call it yourself in a model loop you
         write: when building a tool result (pass its ``tool_id``), or before sending other input.
 
-        Returns ``None``, leaving the queue untouched, while a tool call is in flight in the
-        current context: a tool that calls other tools (a Code Mode script's host calls, for
-        one) must not hand its result's consumer the model's steering. Otherwise returns every
-        queued message, oldest first, and empties the queue — or ``None`` if nothing is queued.
+        Only the outer model loop drains the queue, oldest first. A model loop inside a
+        tool leaves steering for the outer loop and returns ``None``, as does an empty queue.
+        Calling directly inside a tool raises ``RuntimeError``.
 
         ``tool_id`` names the tool call whose result will carry the steering, published on
         ``steering_claimed``; leave it ``None`` when the steering goes in some other way.
@@ -3702,8 +3480,10 @@ class AgentWorkflowRunner:
         Synchronous on purpose: with no ``await`` between reading and clearing the queue, two
         concurrent claimants on the workflow's event loop can never take the same message.
         """
-        if _CURRENT_TOOL_ID.get() is not None or not self._steering:
+        scope = ModelInteractionScope.get()
+        if not self._steering or (scope is not None and scope.parent is not None):
             return None
+
         claimed = ClaimedSteering(messages=tuple(self._steering))
         self._steering.clear()
         self.publish(SteeringClaimed(steering_ids=claimed.steering_ids, tool_id=tool_id))
@@ -3711,64 +3491,45 @@ class AgentWorkflowRunner:
 
     # -- Tool execution -----------------------------------------------------
 
-    async def run_tool(
+    def run_tool(
         self,
         call_id: str,
-        tool_callable: Callable[..., Awaitable[Any]],
+        tool_callable: Callable[..., asyncio.Task[_R]],
         /,
         *args: Any,
         injections: Mapping[str, Any] | None = None,
         **kwargs: Any,
-    ) -> Any:
-        """Invoke one tool call, owning the per-call tool id for its lifecycle events.
+    ) -> asyncio.Task[_R]:
+        """Invoke one tool call, forwarding the per-call tool id for its lifecycle events.
 
         ``call_id`` is the stable id correlating every event of this invocation
         (``tool_requested`` → ``tool_start`` → ``tool_end``/``tool_error``). The same
         tool may be requested several times in one turn, each with its own id — which
         is why the id arrives here, per-invocation, rather than being baked into the
-        tool when it is declared to the model. ``run_tool`` parks it in the ambient
-        ``_CURRENT_TOOL_ID`` for the duration of the call, scoped to this asyncio
-        Task's context (so concurrent calls, even of the same tool, never collide).
+        tool when it is declared to the model. The tool decorator runs the call in its own
+        task with the tool call as the call in progress (``_SCOPE``), so concurrent calls,
+        even of the same tool, never collide.
 
         ``injections`` supplies values for the tool's *injected* parameters (declared
         via :data:`Injected`) — keyed by parameter name. These are filled by the
         workflow, not the model, and are hidden from the model's tool schema; ``run_tool``
-        parks them in the ambient ``_CURRENT_TOOL_INJECTIONS`` for the dispatch machinery
-        to read (see :func:`_current_tool_injections`).
+        forwards them to the decorated tool as a keyword-only argument.
 
-        ``tool_callable`` is whatever executes the tool and is responsible for
+        ``tool_callable`` must be an Agent Kit tool and is responsible for
         publishing its own ``tool_start``/``tool_end`` events:
 
         * an **activity tool** — an :func:`activity_tool_defn` object, whose dispatcher
-          calls :meth:`AgentToolContext.for_current_tool_id` to build the context it
-          ferries into the activity, where the decorator's activity body publishes;
-        * a **workflow tool** — a :func:`tool_defn` object, which runs inline and reads
-          the ambient tool id directly to publish in-process.
+          ferries the runner's :attr:`~AgentWorkflowRunner.current_stream_context` into the
+          activity, where the decorator's activity body publishes;
+        * a **workflow tool** — a :func:`tool_defn` object, which runs inline and
+          publishes in-process.
 
         Either applies the agent's tool-approval policy first (gating the call when
         required); that gate lives in the in-workflow prologue, not here. ``run_tool``
-        itself neither
-        dispatches activities nor publishes — that lives in the tool object so
-        ``tool_start`` means "now executing."
+        itself neither dispatches activities nor publishes — that lives in the tool
+        object so ``tool_start`` means "now executing."
         """
-        runner_token = _CURRENT_RUNNER.set(self)
-        tool_id_token = _CURRENT_TOOL_ID.set(call_id)
-        injections_token = _CURRENT_TOOL_INJECTIONS.set(injections)
-        closing = False
-        try:
-            return await tool_callable(*args, **kwargs)
-        except GeneratorExit:
-            # The coroutine is being closed after the workflow was evicted mid-call, from
-            # another context: the tokens cannot be reset there (it raises ValueError, which
-            # would turn the teardown into an ordinary handler error), and the context they
-            # belong to is being discarded anyway.
-            closing = True
-            raise
-        finally:
-            if not closing:
-                _CURRENT_TOOL_INJECTIONS.reset(injections_token)
-                _CURRENT_TOOL_ID.reset(tool_id_token)
-                _CURRENT_RUNNER.reset(runner_token)
+        return tool_callable(call_id, *args, injections=injections or {}, **kwargs)
 
     # -- Internal -----------------------------------------------------------
 
@@ -3813,7 +3574,7 @@ class AgentWorkflowRunner:
 
 
 def _signature_with_tool_ctx(user_sig: inspect.Signature) -> inspect.Signature:
-    """Return ``user_sig`` with a trailing ``tool_ctx: AgentToolContext = None`` param.
+    """Return ``user_sig`` with a trailing ``tool_ctx: TurnStreamContext = None`` param.
 
     This is the wrapper's runtime ``__signature__``, read by ``@activity.defn`` to
     build the activity's ``arg_types`` so Temporal serializes the context as the last
@@ -3828,7 +3589,7 @@ def _signature_with_tool_ctx(user_sig: inspect.Signature) -> inspect.Signature:
             "tool_ctx",
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
             default=None,
-            annotation=AgentToolContext,
+            annotation=TurnStreamContext,
         )
     )
     return user_sig.replace(parameters=params)
@@ -3854,8 +3615,8 @@ def _tool_input(
 # and ``tool_defn`` (inline in the workflow). Each owns a single execution path and bakes
 # the optional human-approval gate into the in-workflow prologue (NEVER the activity), so
 # the wait can sit indefinitely without consuming the tool's activity timeout. ``run_tool``
-# stays a thin per-call funnel that parks the ambient tool id / runner / injections these
-# decorators read.
+# stays a thin per-call funnel that forwards the tool id and injections to the decorator,
+# which opens the tool scope.
 
 
 @dataclass
@@ -3871,12 +3632,25 @@ class _ToolSig:
     """
 
     user_sig: inspect.Signature
+    wrapper_sig: inspect.Signature
     model_sig: inspect.Signature
     model_annotations: dict[str, Any]
     user_params: list[inspect.Parameter]
     inject_names: tuple[str, ...]
     has_self: bool
     return_type: Any  # the tool's declared return type, or None if unannotated
+
+    def model_args(self, args: tuple[Any, ...]) -> tuple[Any, ...]:
+        return args[1:] if self.has_self else args
+
+    def wrap_dispatch(self, dispatch: Callable[..., _R]) -> Callable[..., _R]:
+        if not self.has_self:
+            return dispatch
+
+        def method(receiver: Any, tool_id: str, /, *args: Any, **kwargs: Any) -> _R:
+            return dispatch(tool_id, receiver, *args, **kwargs)
+
+        return method
 
 
 def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
@@ -3885,6 +3659,8 @@ def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
     inject_names = _injected_param_names(user_fn)
     has_self = bool(user_params) and user_params[0].name == "self"
     hidden = set(inject_names) | ({"self"} if has_self else set())
+
+    wrapper_sig = user_sig.replace(parameters=[p for p in user_params if p.name not in inject_names])
     model_sig = user_sig.replace(parameters=[p for p in user_params if p.name not in hidden])
     model_annotations = {
         k: v for k, v in getattr(user_fn, "__annotations__", {}).items() if k not in hidden
@@ -3900,6 +3676,7 @@ def _tool_signatures(user_fn: Callable[..., Any]) -> _ToolSig:
         return_type = None if ret is inspect.Signature.empty else ret
     return _ToolSig(
         user_sig=user_sig,
+        wrapper_sig=wrapper_sig,
         model_sig=model_sig,
         model_annotations=model_annotations,
         user_params=user_params,
@@ -3922,7 +3699,7 @@ def _apply_model_facing_views(
     wrapper.__qualname__ = tool_name
     wrapper.__doc__ = user_fn.__doc__
     wrapper.__module__ = user_fn.__module__
-    wrapper.__signature__ = sig.model_sig
+    wrapper.__signature__ = sig.wrapper_sig
     wrapper.__annotations__ = sig.model_annotations
 
 
@@ -3932,7 +3709,7 @@ def activity_tool_defn(
     auto_approval_criteria: str | None = None,
     activity_config: ActivityConfig | None = None,
     name: str | None = None,
-) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
+) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, asyncio.Task[_R]]]:
     """Define a durable, activity-backed agent tool::
 
         @agent.activity_tool_defn(
@@ -3944,7 +3721,7 @@ def activity_tool_defn(
     The returned object is the **in-workflow dispatcher** — call it (the model's
     function call resolves to it via ``run_tool``) and it binds the model args, applies the
     agent's tool-approval policy (gating the call when required; see
-    :func:`_apply_approval_policy`), fills ``Injected[...]`` params from the ambient
+    :func:`_apply_approval_policy`), fills ``Injected[...]`` params from the supplied
     injections, and executes the tool as a Temporal activity. Its durable body — the
     auto-``@activity.defn``-wrapped function that publishes ``tool_start``/``tool_end``
     from inside the running activity — is obtained with :func:`tool_activity` for worker
@@ -3979,7 +3756,7 @@ def activity_tool_defn(
     evaluation so the typo is visible.
     """
 
-    def decorator(user_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    def decorator(user_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, asyncio.Task[_R]]:
         sig = _tool_signatures(user_fn)
         tool_name = name or user_fn.__name__
         # The prose the model was shown when it chose to make this call. Carried to the
@@ -3990,34 +3767,22 @@ def activity_tool_defn(
         # ---- activity body: runs in the worker, publishes lifecycle from within ----
         async def activity_body(*args: Any, **kwargs: Any) -> Any:
             *user_args, tool_ctx = args
-            if not isinstance(tool_ctx, AgentToolContext):
+            if not isinstance(tool_ctx, TurnStreamContext):
                 raise RuntimeError(
-                    f"agent tool {tool_name!r} ran as an activity without an "
-                    f"AgentToolContext trailing argument"
+                    f"agent tool {tool_name!r} ran as an activity without a "
+                    f"TurnStreamContext trailing argument"
                 )
+
             full_input = _tool_input(sig.user_sig, tuple(user_args), kwargs)
             tool_input = {
                 k: v for k, v in full_input.items() if k not in sig.inject_names and k != "self"
             }
-            async with AgentWorkflowRunner.publisher_from_activity(tool_ctx.stream_context) as pub:
-                pub.publish(
-                    ToolStartEvent(
-                        tool_id=tool_ctx.tool_id,
-                        tool_name=tool_name,
-                        tool_input=tool_input,
-                    )
-                )
 
+            async with AgentWorkflowRunner.publisher_from_activity(tool_ctx) as stream:
+                execution = ToolExecution(tool_ctx.scope, tool_name, tool_input)
+                stream.publish(execution.start())
                 result = await user_fn(*user_args, **kwargs)
-                tool_output = _tool_output_json(tool_name, result)
-
-                pub.publish(
-                    ToolEndEvent(
-                        tool_id=tool_ctx.tool_id,
-                        tool_name=tool_name,
-                        tool_output=tool_output,
-                    )
-                )
+                stream.publish(execution.end(result))
                 return result
 
         activity_body.__name__ = tool_name
@@ -4032,7 +3797,7 @@ def activity_tool_defn(
             user_hints = get_type_hints(user_fn, include_extras=True)
         except Exception:
             user_hints = dict(getattr(user_fn, "__annotations__", {}))
-        activity_body.__annotations__ = {**user_hints, "tool_ctx": AgentToolContext}
+        activity_body.__annotations__ = {**user_hints, "tool_ctx": TurnStreamContext}
         the_activity = activity.defn(name=tool_name)(activity_body)
 
         config: ActivityConfig = {
@@ -4046,110 +3811,86 @@ def activity_tool_defn(
             config["summary"] = "tool_call"
 
         # ---- dispatcher: runs in-workflow (gate + execute_activity) ----
-        async def dispatch(*args: Any, **kwargs: Any) -> Any:
-            bound = sig.model_sig.bind(*args, **kwargs)
-            bound.apply_defaults()
-            model_input = dict(bound.arguments)
-            await _apply_approval_policy(
-                tool_name,
-                model_input,
-                inherently_safe=inherently_safe,
-                tool_description=tool_description,
-                auto_approval_criteria=auto_approval_criteria,
-            )
+        def dispatch(
+            tool_id: str,
+            /,
+            *args: Any,
+            injections: Mapping[str, Any] = {},
+            **kwargs: Any,
+        ) -> asyncio.Task[_R]:
+            async def _run() -> _R:
+                bound = sig.model_sig.bind(*sig.model_args(args), **kwargs)
+                bound.apply_defaults()
+                model_input = dict(bound.arguments)
 
-            injections = _current_tool_injections() if sig.inject_names else {}
-            activity_args: list[Any] = []
-            for p in sig.user_params:
-                if sig.has_self and p.name == "self":
-                    continue
-                if p.name in sig.inject_names:
-                    if p.name not in injections:
-                        raise ApplicationError(
-                            f"tool {tool_name!r} requires injected argument "
-                            f"{p.name!r}, but run_tool was called without it",
-                            type="MissingInjection",
-                            non_retryable=True,
-                        )
-                    activity_args.append(injections[p.name])
-                else:
-                    activity_args.append(bound.arguments[p.name])
-            tool_ctx = AgentToolContext.for_current_tool_id()
-            activity_args.append(tool_ctx)
-            # Dispatch by activity NAME, so pass result_type explicitly — otherwise a
-            # model/dataclass return comes back as a raw dict (Temporal can't infer the
-            # type from a name the way it would from a function reference).
-            try:
-                return await workflow.execute_activity(
+                await _apply_approval_policy(
+                    tool_id,
                     tool_name,
-                    args=activity_args,
-                    result_type=sig.return_type,
-                    **config,
+                    model_input,
+                    inherently_safe=inherently_safe,
+                    tool_description=tool_description,
+                    auto_approval_criteria=auto_approval_criteria,
                 )
-            except BaseException as e:
-                runner = _CURRENT_RUNNER.get()
-                if runner is None:
+
+                activity_args: list[Any] = []
+                for p in sig.user_params:
+                    if sig.has_self and p.name == "self":
+                        continue
+
+                    if p.name in sig.inject_names:
+                        if p.name not in injections:
+                            raise ApplicationError(
+                                f"tool {tool_name!r} requires injected argument "
+                                f"{p.name!r}, but run_tool was called without it",
+                                type="MissingInjection",
+                                non_retryable=True,
+                            )
+
+                        activity_args.append(injections[p.name])
+                    else:
+                        activity_args.append(bound.arguments[p.name])
+
+                runner = AgentWorkflowRunner.get()
+                _prepare_tool(tool_id)
+                context = runner.current_stream_context
+                if context is None:
+                    raise RuntimeError(f"activity tool {tool_name!r} has no active turn")
+
+                activity_args.append(context)
+
+                # Dispatch by activity NAME, so pass result_type explicitly — otherwise a
+                # model/dataclass return comes back as a raw dict (Temporal can't infer the
+                # type from a name the way it would from a function reference).
+                try:
+                    return await workflow.execute_activity(
+                        tool_name,
+                        args=activity_args,
+                        result_type=sig.return_type,
+                        **config,
+                    )
+                except BaseException as e:
+                    if is_cancelled_exception(e):
+                        runner.publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
+                    elif isinstance(e, Exception):
+                        runner.publish(
+                            ToolErrorEvent(
+                                tool_id=tool_id,
+                                tool_name=tool_name,
+                                message=_exception_text(e),
+                            )
+                        )
+
                     raise
 
-                if is_cancelled_exception(e):
-                    runner._pub(
-                        tool_ctx.stream_context.turn_id,
-                        tool_ctx.stream_context.turn_number,
-                        ToolCancelled(tool_id=tool_ctx.tool_id, tool_name=tool_name),
-                        message_id=tool_ctx.stream_context.message_id,
-                    )
-                elif isinstance(e, ActivityError):
-                    runner._pub(
-                        tool_ctx.stream_context.turn_id,
-                        tool_ctx.stream_context.turn_number,
-                        ToolErrorEvent(
-                            tool_id=tool_ctx.tool_id, tool_name=tool_name, message=_exception_text(e)
-                        ),
-                        message_id=tool_ctx.stream_context.message_id,
-                    )
+            return _run_with_scope(_run(), options=ToolScopeOptions())
 
-                raise
-
-        _apply_model_facing_views(dispatch, user_fn, sig, tool_name)
-        dispatch.activity = the_activity  # type: ignore[attr-defined]
-        dispatch.__agent_activity_tool__ = True  # type: ignore[attr-defined]
-        return cast("Callable[_P, Awaitable[_R]]", dispatch)
+        wrapper = sig.wrap_dispatch(dispatch)
+        _apply_model_facing_views(wrapper, user_fn, sig, tool_name)
+        wrapper.activity = the_activity  # type: ignore[attr-defined]
+        wrapper.__agent_activity_tool__ = True  # type: ignore[attr-defined]
+        return cast("Callable[_P, asyncio.Task[_R]]", wrapper)
 
     return decorator
-
-
-def _tool_output_json(tool_name: str, result: Any) -> JsonValue:
-    """``tool_end``'s ``tool_output``: the result as JSON, encoded as the pydantic data converter
-    encodes it, so an activity tool's output is the value its result carries in history.
-
-    A result with no JSON form fails the call, as does a float that is not finite (which JSON
-    would carry as ``null``): the protocol carries tool results as JSON, and a value that reaches
-    readers changed would mean something other than what the tool returned.
-    """
-
-    def not_json(what: str) -> ApplicationError:
-        return ApplicationError(
-            f"tool {tool_name!r} returned a value with no JSON form{what}",
-            type="ToolOutputNotJson",
-            non_retryable=True,
-        )
-
-    def check_finite(value: JsonValue, path: str) -> None:
-        if isinstance(value, float) and not math.isfinite(value):
-            raise not_json(f" at {path}: {value}")
-        if isinstance(value, list):
-            for i, item in enumerate(value):
-                check_finite(item, f"{path}[{i}]")
-        elif isinstance(value, dict):
-            for k, item in value.items():
-                check_finite(item, f"{path}.{k}")
-
-    try:
-        output = cast("JsonValue", to_jsonable_python(result))
-    except PydanticSerializationError as e:
-        raise not_json(f": {e}") from None
-    check_finite(output, "$")
-    return output
 
 
 def tool_activity(tool: Callable[..., Any]) -> Callable[..., Any]:
@@ -4173,12 +3914,30 @@ def tool_activity(tool: Callable[..., Any]) -> Callable[..., Any]:
             f"register; tool_activity() requires a tool defined with "
             f"@agent.activity_tool_defn (got {type(tool).__name__})."
         )
+
+    if inspect.ismethod(tool):
+        return activity_fn.__get__(tool.__self__)
+
     return cast("Callable[..., Any]", activity_fn)
 
 
+def _default_classify_result(
+    result: object,
+    error: Callable[[str], ToolErrorEvent],
+    end: Callable[[object], ToolEndEvent],
+) -> ToolEndEvent:
+    return end(result)
+
+
 def tool_defn(
-    *, inherently_safe: bool = False, auto_approval_criteria: str | None = None
-) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
+    *,
+    inherently_safe: bool = False,
+    auto_approval_criteria: str | None = None,
+    classify_result: Callable[
+        [_R, Callable[[str], ToolErrorEvent], Callable[[object], ToolEndEvent]],
+        ToolEndEvent | ToolErrorEvent,
+    ] = _default_classify_result,
+) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, asyncio.Task[_R]]]:
     """Define an agent tool that runs INLINE in the workflow (no activity)::
 
         @agent.tool_defn()
@@ -4190,7 +3949,7 @@ def tool_defn(
     The returned object is invoked via ``run_tool`` within an active turn; it applies the
     agent's tool-approval policy (gating the call when required; see
     :func:`_apply_approval_policy`), publishes ``tool_start``/``tool_end`` (or
-    ``tool_error``) in-process, and fills ``Injected[...]`` parameters from the ambient
+    ``tool_error``) in-process, and fills ``Injected[...]`` parameters from the supplied
     injections. ``inherently_safe`` is the same static safety hint as on
     :func:`activity_tool_defn` (the policy, not the tool, decides enforcement), and
     ``auto_approval_criteria`` is the same default criteria-set NAME for auto mode. Use for
@@ -4199,76 +3958,77 @@ def tool_defn(
     nondeterminism, long-running).
     """
 
-    def decorator(user_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    def decorator(user_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, asyncio.Task[_R]]:
         sig = _tool_signatures(user_fn)
         tool_name = user_fn.__name__
+        params = tuple(sig.model_sig.parameters.values())
+        kwargs_only = len(params) == 1 and params[0].kind == inspect.Parameter.VAR_KEYWORD
         # The prose the model was shown when it chose to make this call. Carried to the
         # approval gate so an auto mode evaluator — an AI approver above all — can judge
         # what the tool actually DOES, not just what it is named.
         tool_description = inspect.getdoc(user_fn)
 
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if not workflow.in_workflow():
-                raise RuntimeError(f"workflow tool {tool_name!r} was invoked outside a workflow")
-            runner = _CURRENT_RUNNER.get()
-            ctx = runner.current_stream_context if runner is not None else None
-            tool_id = _CURRENT_TOOL_ID.get()
-            if runner is None or ctx is None or tool_id is None:
-                raise RuntimeError(
-                    f"workflow tool {tool_name!r} must be invoked via run_tool within "
-                    f"an active turn"
+        def dispatch(
+            tool_id: str,
+            /,
+            *args: Any,
+            injections: Mapping[str, Any] = {},
+            **kwargs: Any,
+        ) -> asyncio.Task[_R]:
+            model_args = sig.model_args(args)
+            if (
+                kwargs_only
+                and len(model_args) == 1
+                and isinstance(model_args[0], Mapping)
+                and not kwargs
+            ):
+                kwargs = dict(model_args[0])
+                args = args[:-1]
+
+            async def run() -> _R:
+                runner = AgentWorkflowRunner.get()
+                try:
+                    inject_kwargs = {n: injections[n] for n in sig.inject_names}
+                except KeyError as missing:
+                    raise RuntimeError(
+                        f"workflow tool {tool_name!r} requires injected argument {missing} "
+                        f"but run_tool was called without it in injections="
+                    ) from None
+
+                model_input = (
+                    kwargs if kwargs_only else _tool_input(sig.model_sig, model_args, kwargs)
                 )
-            available = _current_tool_injections()
-            try:
-                inject_kwargs = {n: available[n] for n in sig.inject_names}
-            except KeyError as missing:
-                raise RuntimeError(
-                    f"workflow tool {tool_name!r} requires injected argument {missing} "
-                    f"but run_tool was called without it in injections="
-                ) from None
+                await _apply_approval_policy(
+                    tool_id,
+                    tool_name,
+                    model_input,
+                    inherently_safe=inherently_safe,
+                    tool_description=tool_description,
+                    auto_approval_criteria=auto_approval_criteria,
+                )
 
-            model_input = _tool_input(sig.model_sig, args, kwargs)
-            await _apply_approval_policy(
-                tool_name,
-                model_input,
-                inherently_safe=inherently_safe,
-                tool_description=tool_description,
-                auto_approval_criteria=auto_approval_criteria,
-            )
+                _prepare_tool(tool_id)
+                execution = ToolExecution(ToolScope.get(), tool_name, model_input)
+                runner.publish(execution.start())
 
-            runner._pub(
-                ctx.turn_id,
-                ctx.turn_number,
-                ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=model_input),
-            )
-            try:
-                result = await user_fn(*args, **inject_kwargs, **kwargs)
-                tool_output = _tool_output_json(tool_name, result)
-            except BaseException as e:
-                if is_cancelled_exception(e):
-                    runner._pub(
-                        ctx.turn_id,
-                        ctx.turn_number,
-                        ToolCancelled(tool_id=tool_id, tool_name=tool_name),
-                    )
-                elif isinstance(e, Exception):
-                    runner._pub(
-                        ctx.turn_id,
-                        ctx.turn_number,
-                        ToolErrorEvent(tool_id=tool_id, tool_name=tool_name, message=str(e)),
-                    )
+                try:
+                    result = await user_fn(*args, **inject_kwargs, **kwargs)
+                    runner.publish(classify_result(result, execution.error, execution.end))
+                    return result
+                except BaseException as e:
+                    if is_cancelled_exception(e):
+                        runner.publish(ToolCancelled(tool_id=tool_id, tool_name=tool_name))
+                    elif isinstance(e, Exception):
+                        runner.publish(execution.error(str(e)))
 
-                raise
-            runner._pub(
-                ctx.turn_id,
-                ctx.turn_number,
-                ToolEndEvent(tool_id=tool_id, tool_name=tool_name, tool_output=tool_output),
-            )
-            return result
+                    raise
 
+            return _run_with_scope(run(), options=ToolScopeOptions())
+
+        wrapper = sig.wrap_dispatch(dispatch)
         _apply_model_facing_views(wrapper, user_fn, sig, tool_name)
         wrapper.__agent_tool__ = True  # type: ignore[attr-defined]
-        return cast("Callable[_P, Awaitable[_R]]", wrapper)
+        return cast("Callable[_P, asyncio.Task[_R]]", wrapper)
 
     return decorator
 
@@ -4328,7 +4088,7 @@ def callback_tool_defn(
     auto_approval_criteria: str | None = None,
     name: str | None = None,
     timeout: timedelta | None = None,
-) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
+) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, asyncio.Task[_R]]]:
     r"""Define a CALLBACK tool — one whose work runs on an EXTERNAL CLIENT, not the worker.
 
     Use it when a tool needs state or an environment the agent's worker does not have — e.g. a
@@ -4367,7 +4127,7 @@ def callback_tool_defn(
     toolsets for free.
     """
 
-    def decorator(stub_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    def decorator(stub_fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, asyncio.Task[_R]]:
         _assert_callback_stub(stub_fn)
         tool_name = name or stub_fn.__name__
         sig = _tool_signatures(stub_fn)
@@ -4387,8 +4147,10 @@ def callback_tool_defn(
             tool_input = {
                 k: v for k, v in full_input.items() if k not in sig.inject_names and k != "self"
             }
-            return await _current_runner().await_callback_result(
-                tool_id=_current_tool_id(),
+            scope = ToolScope.get()
+            assert scope.current is not None
+            return await AgentWorkflowRunner.get().await_callback_result(
+                tool_id=scope.current.tool_id,
                 tool_name=tool_name,
                 tool_input=tool_input,
                 output_adapter=output_adapter,

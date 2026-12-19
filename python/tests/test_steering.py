@@ -54,11 +54,15 @@ BLOCK_TAG = "<steering_messages>"
 
 @agent.tool_defn(inherently_safe=True)
 async def wait_for_steering() -> str:
-    """Wait until the agent has been steered, then report what claiming saw from inside."""
+    """Wait until the agent has been steered, then report whether it could claim from inside."""
     probe = cast("SteeringProbeAgent", workflow.instance())
     await workflow.wait_condition(lambda: probe.steered)
-    claimed = probe.runner.claim_steering()
-    return "inside: nothing to claim" if claimed is None else "inside: claimed"
+    try:
+        probe.runner.claim_steering()
+    except RuntimeError:
+        return "inside: cannot claim"
+
+    return "inside: claimed"
 
 
 @agent.tool_defn(inherently_safe=True)
@@ -125,6 +129,21 @@ class SteeringProbeAgent:
             return TextReply(text="held")
         claimed = self.runner.claim_steering()
         return TextReply(text=claimed.append_to("model input") if claimed else "nothing")
+
+    @agent.tool_defn(inherently_safe=True)
+    @agent.react_loop()
+    async def inner_loop(self) -> str:
+        await self.runner.run_tool("wait_for_steering", wait_for_steering)
+        claimed = self.runner.claim_steering(tool_id="wait_for_steering")
+        return "inner claimed" if claimed else "inner skipped"
+
+    @agent.accepts(mid_turn=MidTurn.ENQUEUE)
+    @agent.react_loop()
+    async def outer_loop(self, message: TextMessage) -> TextReply:
+        """Claim steering after the nested loop returns."""
+        await self.runner.run_tool("inner_loop", self.inner_loop)
+        claimed = self.runner.claim_steering(tool_id="inner_loop")
+        return TextReply(text="outer claimed" if claimed else "outer skipped")
 
     @agent.accepts(mid_turn=MidTurn.ENQUEUE)
     async def call_tool(self, message: TextMessage) -> TextReply:
@@ -263,6 +282,15 @@ async def test_a_hand_written_loop_claims_steering_and_the_events_name_both_mess
     assert not _of(events, AgentEventType.STEERING_DROPPED)
 
 
+async def test_only_the_outer_loop_claims_steering_after_nested_tools(client_and_queue):
+    client, task_queue = client_and_queue
+    events, opener, _ = await _steer_one_turn(client, task_queue, "outer_loop", "run")
+    tool_outputs = {e.event.tool_id: e.event.tool_output for e in _of(events, AgentEventType.TOOL_END)}
+
+    assert tool_outputs["inner_loop"] == "inner skipped"
+    assert _reply(events, opener) == "outer claimed"
+
+
 async def test_unclaimed_steering_is_dropped_at_turn_end_and_never_reaches_the_next_turn(
     client_and_queue,
 ):
@@ -294,10 +322,10 @@ async def test_the_openai_tool_adapter_appends_steering_to_the_result_but_not_to
     )
 
     reply = _reply(events, opener)
-    assert reply.startswith("inside: nothing to claim\n\n" + BLOCK_TAG)
+    assert reply.startswith("inside: cannot claim\n\n" + BLOCK_TAG)
     assert "<message>focus on auth</message>" in reply
     [end] = _of(events, AgentEventType.TOOL_END)
-    assert end.event.tool_output == "inside: nothing to claim"
+    assert end.event.tool_output == "inside: cannot claim"
     [claimed] = _of(events, AgentEventType.STEERING_CLAIMED)
     assert claimed.event.tool_id == CALL_ID
     assert claimed.event.steering_ids == _steering_ids(events, steerer)
@@ -317,10 +345,10 @@ async def test_code_mode_host_calls_never_see_steering_but_the_run_code_result_c
     client, task_queue = client_and_queue
     events, opener, steerer = await _steer_one_turn(client, task_queue, "call_tool", "run_code")
 
-    # The host call claimed nothing although steering was queued, and its result reached the
+    # The host call could not claim the queued steering, and its result reached the
     # script untouched; only the run-code tool's result, which goes to the model, carries it.
     reply = _reply(events, opener)
-    assert "inside: nothing to claim" in reply
+    assert "inside: cannot claim" in reply
     assert reply.count(BLOCK_TAG) == 1
     assert reply.rstrip().endswith("</steering_messages>")
     host_end = next(
@@ -328,7 +356,7 @@ async def test_code_mode_host_calls_never_see_steering_but_the_run_code_result_c
         for e in _of(events, AgentEventType.TOOL_END)
         if e.event.tool_name == "wait_for_steering"
     )
-    assert host_end.tool_output == "inside: nothing to claim"
+    assert host_end.tool_output == "inside: cannot claim"
     [claimed] = _of(events, AgentEventType.STEERING_CLAIMED)
     assert claimed.event.tool_id == CALL_ID
     assert claimed.event.steering_ids == _steering_ids(events, steerer)

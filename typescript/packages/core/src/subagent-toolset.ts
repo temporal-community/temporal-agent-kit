@@ -3,7 +3,7 @@
 // `stop_<key>`.
 
 import { z } from "zod";
-import { currentToolCall } from "./agent-workflow.ts";
+import { AgentWorkflowRunner } from "./agent-workflow.ts";
 import { tool, type AgentWorkflow, type AnyKitTool } from "./agent.ts";
 
 export const SubagentToolPolicy = {
@@ -72,7 +72,7 @@ export function subagentToolset(
     inputSchema: z.object({}),
     outputSchema: z.string(),
     execute: async () => {
-      const { runner } = currentToolCall(`start_${key}`);
+      const runner = AgentWorkflowRunner.get();
       let data = options.initData?.();
       if (def.initData !== undefined && data !== undefined && data !== null)
         data = def.initData.schema.parse(data);
@@ -91,7 +91,7 @@ export function subagentToolset(
       inputSchema: z.object({ subagent: z.string(), [h.inputName]: h.input }),
       outputSchema: h.output,
       execute: async (input) => {
-        const { runner } = currentToolCall(`${key}_${name}`);
+        const runner = AgentWorkflowRunner.get();
         const subagent = input.subagent as string;
         const payload = jsonClone(h.input.parse(input[h.inputName])) as Record<string, unknown>;
         return h.output.parse(await runner.runSubagentTurn(subagent, name, payload));
@@ -104,7 +104,7 @@ export function subagentToolset(
     inputSchema: z.object({ subagent: z.string() }),
     outputSchema: z.string(),
     execute: async ({ subagent }) => {
-      await currentToolCall(`stop_${key}`).runner.stopSubagent(subagent);
+      await AgentWorkflowRunner.get().stopSubagent(subagent);
       return `stopped subagent '${subagent}'`;
     },
   });

@@ -26,7 +26,7 @@ const ev = (event: AgentStreamItem): AgentEvent => ({
 /** P's turn is still running: its stream never reaches turn_end and its next poll never answers. */
 const liveTurn = [
   ev({ type: "turn_started" }),
-  ev({ type: "tool_start", tool_id: "t1", tool_name: "x", tool_input: {} }),
+  ev({ type: "tool_start", tool_id: "t1", tool_name: "x", tool_input: {}, parent: null }),
 ];
 
 /** Fakes P's stream as `liveTurn`, recording each close of a subscription to it. */

@@ -55,6 +55,14 @@ async function steerOneTurn(handler: string, text: string, steering = "focus on 
 }
 
 describe("mid-turn steering", () => {
+  it("only the outer loop claims steering after nested tools", async () => {
+    const { events, opener } = await steerOneTurn("outer_loop", "run");
+    const innerLoop = only(events, "tool_end").find((e) => e.event.tool_id === "inner_loop");
+
+    assert.equal(innerLoop?.event.tool_output, "inner skipped");
+    assert.equal(reply(events, opener), "outer claimed");
+  });
+
   it("a hand-written loop claims steering, and the events name both messages", async () => {
     const { events, opener, steerer } = await steerOneTurn("hold", "claim");
 

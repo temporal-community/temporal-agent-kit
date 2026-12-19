@@ -36,7 +36,7 @@ The integration publishes only what a model integration would, and only what the
 | Step | Publishes, then calls |
 | --- | --- |
 | `model` | `model_interaction_started`, a `tool_requested` per `tool_calls` entry, a `reply_delta` per `reply` chunk, `model_interaction_ended` with `usage`; then runs each `tool_calls` entry with `run_tool`, then `claim_steering` for its id, as an AI-SDK adapter does for the result it hands the model |
-| `standalone_tool_call` | nothing; `run_tool` publishes `tool_start` and `tool_end`. Calls `run_tool` with the step's `id` |
+| `standalone_tool_call` | Calls `run_tool` with the step's `id` as the `tool_id`. It publishes `tool_start` and `tool_end` without a preceding `tool_requested`. For `call_model`, each interaction in `model_calls` runs between those events with the tool as its parent. |
 | `state_set`, `state_delete` | nothing; one `mutate()` of the agent's `entries` state |
 | `subagent_start`, `subagent_send`, `subagent_stop` | nothing; the runner's subagent calls |
 | `steer` | nothing; `steer(text)` |
@@ -44,7 +44,7 @@ The integration publishes only what a model integration would, and only what the
 
 Its tools are `add` (an activity tool), `lookup` (an activity tool with a structured result),
 `echo` (a workflow tool), `noop` (a workflow tool with no result), `fail` (raises), `gated` (needs
-approval) and `ask_client` (a callback tool). Its auto mode evaluator never decides, so a person
+approval), `call_model` (runs scripted model interactions) and `ask_client` (a callback tool). Its auto mode evaluator never decides, so a person
 always decides first; it is consulted only when a scenario's `config` turns auto mode on. A failed
 tool call or subagent turn does not end the handler, as in a model loop. `tool_end` carries each
 result as JSON, so `lookup`'s is an object and `noop`'s is `null`, from either SDK.

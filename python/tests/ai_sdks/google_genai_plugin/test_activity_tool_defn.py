@@ -64,7 +64,7 @@ def test_activity_tool_defn_dispatcher_signature_excludes_injected_param():
 
 def test_activity_body_signature_keeps_injected_param_plus_tool_ctx():
     # The registrable activity (via tool_activity()) still receives the injected param
-    # (the workflow supplies it) plus the trailing AgentToolContext the harness ferries in.
+    # (the workflow supplies it) plus the trailing TurnStreamContext the harness ferries in.
     params = list(inspect.signature(agent.tool_activity(sample_tool)).parameters)
     assert params == ["store", "page_url", "limit", "tool_ctx"]
 

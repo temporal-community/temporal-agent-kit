@@ -6,7 +6,7 @@
 #     INSIDE its activity, carrying the call id run_tool parked for it;
 #   * a WORKFLOW tool (@agent.tool_defn) publishes the same lifecycle in-process;
 #   * each invocation's events carry the per-call tool_id (the same tool run twice
-#     gets two distinct ids), proving the ambient _CURRENT_TOOL_ID is per-call.
+#     gets two distinct ids), proving the ambient tool call is per-call.
 #
 # Run with: uv run pytest harness/test_agent_tool.py -v
 
@@ -40,6 +40,7 @@ from temporal_agent_kit.agent_protocol import (
     TextReply,
     ToolApprovalPolicy,
     AgentMessageReply,
+    Tool,
     ToolCancellationRequested,
     ToolCancelled,
     ToolErrorEvent,
@@ -47,7 +48,7 @@ from temporal_agent_kit.agent_protocol import (
     ToolStartEvent,
 )
 from temporal_agent_kit.agent import Injected
-from temporal_agent_kit.agent_workflow import _current_runner, _injected_param_names
+from temporal_agent_kit.agent_workflow import _injected_param_names
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +112,7 @@ async def wait_forever(text: str) -> str:
 @agent.tool_defn()
 async def run_inner_tool(text: str) -> str:
     """A workflow tool that runs another tool, like Code Mode's run_code."""
-    return await _current_runner().run_tool("inner", wait_forever, text)
+    return await AgentWorkflowRunner.get().run_tool("inner", wait_forever, text)
 
 
 @agent.activity_tool_defn()
@@ -159,7 +160,7 @@ class ToolProbeAgent:
 
         # Activity tool: run_tool parks the per-call id, the decorator's
         # dispatcher executes the durable activity and ferries the
-        # AgentToolContext in. Two calls → two distinct ids.
+        # TurnStreamContext in. Two calls → two distinct ids.
         await self._runner.run_tool("act-1", echo_activity_tool, text)
         await self._runner.run_tool("act-2", echo_activity_tool, text)
 
@@ -184,7 +185,8 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel(self, message: CancelMessage) -> TextReply:
         """Cancel a tool while the tool it runs is still in progress, saying why unless told not to."""
-        task = asyncio.create_task(self._runner.run_tool("outer", run_inner_tool, message.text))
+        task = self._runner.run_tool("outer", run_inner_tool, message.text)
+
         await workflow.sleep(1)
         if message.requested:
             self._runner.publish(
@@ -203,9 +205,8 @@ class ToolProbeAgent:
     @agent.accepts
     async def probe_cancel_activity_tool(self, message: CancelMessage) -> TextReply:
         """Cancel an activity tool while its activity is running, saying why unless told not to."""
-        task = asyncio.create_task(
-            self._runner.run_tool("call", activity_until_cancelled, message.text)
-        )
+        task = self._runner.run_tool("call", activity_until_cancelled, message.text)
+
         await workflow.sleep(1)
         if message.requested:
             self._runner.publish(
@@ -422,6 +423,7 @@ async def test_cancelled_tools_publish_cancellations_innermost_first(client_and_
             tool_id="inner",
             tool_name="wait_forever",
             tool_input={"text": "ping"},
+            parent=Tool(tool_id="outer"),
         ),
         ToolCancellationRequested(tool_id="outer", tool_name="run_inner_tool", reason="failover"),
         ToolCancelled(
@@ -494,6 +496,7 @@ async def test_tools_cancelled_without_a_request_publish_cancellations(client_an
             tool_id="inner",
             tool_name="wait_forever",
             tool_input={"text": "ping"},
+            parent=Tool(tool_id="outer"),
         ),
         ToolCancelled(
             tool_id="inner",

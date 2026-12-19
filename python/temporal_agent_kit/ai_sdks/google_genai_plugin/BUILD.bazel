@@ -33,7 +33,7 @@ py_library(
         ":_errors",
         ":_interactions_activity",
         ":_models",
-        "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:publishers",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//google_auth",
         "@pypi//google_genai",
@@ -62,7 +62,7 @@ py_library(
     deps = [
         ":_errors",
         ":_interactions_models",
-        "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:publishers",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "@pypi//google_genai",
@@ -118,6 +118,7 @@ py_library(
     deps = [
         ":_models",
         "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:scopes",
         "@pypi//google_genai",
         "@pypi//temporalio",
     ],
@@ -173,6 +174,7 @@ py_library(
     deps = [
         ":_interactions_models",
         ":_temporal_api_client",
+        "//python/temporal_agent_kit:scopes",
         "@pypi//google_genai",
         "@pypi//temporalio",
     ],

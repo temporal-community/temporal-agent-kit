@@ -30,7 +30,7 @@ export { TemporalAsyncClient } from "./temporal-async-client.ts";
 export {
   GEMINI_INTERACTIONS_CREATE_STREAMED_ACTIVITY,
   TemporalAsyncInteractionStream,
-  TemporalAsyncInteractions,
+  temporalAsyncInteractions,
   type GeminiInteractionsActivity,
   type InteractionCreateParamsStreaming,
 } from "./temporal-interactions.ts";

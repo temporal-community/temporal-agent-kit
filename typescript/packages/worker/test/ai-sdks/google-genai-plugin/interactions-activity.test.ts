@@ -1,19 +1,14 @@
 // The streamed Interactions activity's translation of Gemini's SSE events into turn events, as
 // Python's _interactions_activity.py publishes them: the model-interaction bracket around the
 // call, reply/thought/annotation deltas, one tool_requested per function call when its step stops
-// (its streamed arguments merged), file_search as tool_start/tool_end, and the events returned
-// verbatim.
+// (its streamed arguments merged), file_search and the events returned verbatim.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Interactions } from "@google/genai";
-import type { AgentStreamItem } from "@temporalio/agent-kit/agent-protocol";
-import {
-  InteractionsStreamObserver,
-  makeGeminiInteractionsCreateStreamed,
-} from "../../../src/ai-sdks/google-genai-plugin/index.ts";
-import type { TurnEventPublisher } from "../../../src/agent-workflow.ts";
-import { observeStream } from "../../../src/ai-sdks/integration-helpers/stream-observer.ts";
+import type { TurnStreamContext } from "@temporalio/agent-kit/agent-protocol";
+import { makeGeminiInteractionsCreateStreamed } from "../../../src/ai-sdks/google-genai-plugin/index.ts";
+import { sink } from "../../stream-sink.ts";
 import { ScriptedGemini, call, completed, created, text, type Event } from "./script.ts";
 
 const USAGE = {
@@ -26,18 +21,14 @@ const USAGE = {
   input_tokens_by_modality: [{ modality: "text", tokens: 12 }],
 };
 
-function recordingPublisher() {
-  const published: AgentStreamItem[] = [];
-  let disposed = 0;
-  const publisher: TurnEventPublisher = {
-    publish: (event) => published.push(event),
-    flush: async () => {},
-    [Symbol.asyncDispose]: async () => {
-      disposed += 1;
-    },
-  };
-  return { published, publisher, disposed: () => disposed };
-}
+const CONTEXT: TurnStreamContext = {
+  turn_id: "t-1",
+  turn_number: 1,
+  message_id: null,
+  agent_id: "agent-abc",
+  stream_model_deltas: true,
+  scope: { parent: null, current: { model_interaction_id: "mi-1" } },
+};
 
 async function* failing(events: readonly Event[], error: Error): AsyncGenerator<Event> {
   yield* events;
@@ -45,7 +36,7 @@ async function* failing(events: readonly Event[], error: Error): AsyncGenerator<
 }
 
 describe("the interactions activity's stream translation", () => {
-  it("publishes Python's harness events, in order, for a scripted stream", async () => {
+  it("publishes Python's harness events, in order, for a scripted stream", async (t) => {
     const annotationDelta: Interactions.StepDelta.TextAnnotationDelta = {
       type: "text_annotation_delta",
       annotations: [{ type: "file_citation", document_uri: "doc-1", start_index: 0, end_index: 5 }],
@@ -82,18 +73,18 @@ describe("the interactions activity's stream translation", () => {
       { event_type: "error", error: { code: "unavailable", message: "ignored by the activity" } },
       completed("int-1", USAGE),
     ];
-    const { published, publisher, disposed } = recordingPublisher();
-    const observer = new InteractionsStreamObserver("gemini-test", () => publisher);
-    await observeStream(
-      observer,
-      (async function* () {
-        yield* events;
-      })(),
-    );
+    const { events: published, disposed } = sink(t);
+    const activity = makeGeminiInteractionsCreateStreamed(new ScriptedGemini([events]));
+    await activity({ model: "gemini-test", input: "Hi", stream: true }, CONTEXT);
 
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
+      {
+        type: "model_interaction_started",
+        model_interaction_id: mi,
+        model: "gemini-test",
+        parent: null,
+      },
       {
         type: "thought_summary",
         model_interaction_id: mi,
@@ -104,27 +95,40 @@ describe("the interactions activity's stream translation", () => {
       { type: "text_annotation", model_interaction_id: mi, delta: annotationDelta },
       {
         type: "tool_requested",
-        model_interaction_id: mi,
         tool_id: "call_1",
         tool_name: "get_weather",
         tool_input: { city: "Paris" },
+        parent: { model_interaction_id: mi },
       },
-      { type: "tool_start", tool_id: "fs_1", tool_name: "file_search", tool_input: {} },
+      {
+        type: "tool_requested",
+        tool_id: "fs_1",
+        tool_name: "file_search",
+        tool_input: {},
+        parent: { model_interaction_id: mi },
+      },
+      {
+        type: "tool_start",
+        tool_id: "fs_1",
+        tool_name: "file_search",
+        tool_input: {},
+        parent: { model_interaction_id: mi },
+      },
       { type: "tool_end", tool_id: "fs_1", tool_name: "file_search", tool_output: null },
       {
         type: "tool_requested",
-        model_interaction_id: mi,
         tool_id: "call_2",
         tool_name: "lookup",
         tool_input: { id: 7 },
+        parent: { model_interaction_id: mi },
       },
       // Malformed streamed arguments are shown as {} rather than failing the activity.
       {
         type: "tool_requested",
-        model_interaction_id: mi,
         tool_id: "call_3",
         tool_name: "lookup",
         tool_input: {},
+        parent: { model_interaction_id: mi },
       },
       {
         type: "model_interaction_ended",
@@ -143,24 +147,26 @@ describe("the interactions activity's stream translation", () => {
     assert.equal(disposed(), 1);
   });
 
-  it("closes the model interaction without usage when the stream fails mid-way", async () => {
-    const { published, publisher, disposed } = recordingPublisher();
-    const observer = new InteractionsStreamObserver("gemini-test", () => publisher);
+  it("leaves the model interaction open when the stream fails mid-way", async (t) => {
+    const { events: published, disposed } = sink(t);
     const broken = new Error("connection reset");
+    const activity = makeGeminiInteractionsCreateStreamed({
+      interactions: { create: async () => failing([created(), ...text(0, "Hi")], broken) },
+    });
     await assert.rejects(
-      observeStream(observer, failing([created(), ...text(0, "Hi")], broken)),
+      activity({ model: "gemini-test", input: "Hi", stream: true }, CONTEXT),
       broken,
     );
+
     const mi = (published[0] as { model_interaction_id: string }).model_interaction_id;
     assert.deepStrictEqual(published, [
-      { type: "model_interaction_started", model_interaction_id: mi, model: "gemini-test" },
-      { type: "reply_delta", model_interaction_id: mi, text: "Hi" },
       {
-        type: "model_interaction_ended",
+        type: "model_interaction_started",
         model_interaction_id: mi,
         model: "gemini-test",
-        usage: null,
+        parent: null,
       },
+      { type: "reply_delta", model_interaction_id: mi, text: "Hi" },
     ]);
     assert.equal(disposed(), 1);
   });

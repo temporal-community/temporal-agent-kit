@@ -18,12 +18,10 @@ Further modules:
 
 from temporal_agent_kit import agent
 from temporal_agent_kit.agent_workflow import (
-    AgentToolContext,
     AgentWorkflowRunner,
 )
 
 __all__ = [
-    "AgentToolContext",
     "AgentWorkflowRunner",
     "agent",
 ]

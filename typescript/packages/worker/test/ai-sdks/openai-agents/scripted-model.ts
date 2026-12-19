@@ -67,7 +67,7 @@ export const functionCallItem = (callId: string, name: string, args: string): Ou
   status: "completed",
 });
 
-const messageItem = (text: string): Output[number] => ({
+export const messageItem = (text: string): Output[number] => ({
   type: "message",
   role: "assistant",
   status: "completed",

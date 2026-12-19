@@ -12,6 +12,7 @@ from temporalio.exceptions import ApplicationError
 
 from temporal_agent_kit.agent_protocol import (
     AgentStreamItem,
+    ModelInteraction,
     ModelInteractionCancellationRequested,
     ModelInteractionCancelled,
     ModelInteractionEnded,
@@ -20,6 +21,7 @@ from temporal_agent_kit.agent_protocol import (
     TextAnnotationDelta,
     ThoughtSummaryDelta,
     TokenUsage,
+    Tool,
     ToolRequested,
 )
 from temporal_agent_kit.agent_workflow import AgentWorkflowRunner
@@ -27,6 +29,19 @@ from temporal_agent_kit.ai_sdks.claude_agent_sdk._agent_kit_mcp_server import (
     agent_kit_tool_name,
 )
 from temporal_agent_kit.stream_context import TurnStreamContext
+
+
+def _model_interaction_parent(parent_tool_use_id: str | None, query_context: Any) -> Tool | None:
+    if parent_tool_use_id is not None:
+        return Tool(tool_id=parent_tool_use_id)
+
+    if query_context is None:
+        return None
+
+    scope = TurnStreamContext.model_validate(query_context).scope
+    current = scope.current if scope is not None else None
+    assert current is None or isinstance(current, Tool)
+    return current
 
 
 @dataclass
@@ -107,8 +122,18 @@ class AgentKitConnectionHooks(ConnectionHooks):
 
         for block in assistant.content:
             if isinstance(block, ToolUseBlock):
+                assert self._model_call.id and assistant.message_id == self._model_call.id
                 tool_name = agent_kit_tool_name(block.name) or block.name
-                await self._publish(ToolRequested(model_interaction_id=assistant.message_id or "", tool_id=block.id, tool_name=tool_name, tool_input=block.input), query_context)
+
+                await self._publish(
+                    ToolRequested(
+                        tool_id=block.id,
+                        tool_name=tool_name,
+                        tool_input=block.input,
+                        parent=ModelInteraction(model_interaction_id=self._model_call.id),
+                    ),
+                    query_context,
+                )
 
     async def _publish_stream_event_message(self, message: Output, query_context: Any) -> None:
         """Publish the events for a stream_event message, which wraps one Anthropic API stream event."""
@@ -120,7 +145,15 @@ class AgentKitConnectionHooks(ConnectionHooks):
             case "message_start":
                 self._model_call = _ModelCall(id=event["message"]["id"], model=event["message"].get("model"))
                 self._model_call.add_usage(event["message"].get("usage"))
-                await self._publish(ModelInteractionStarted(model_interaction_id=self._model_call.id, model=self._model_call.model), query_context)
+
+                await self._publish(
+                    ModelInteractionStarted(
+                        model_interaction_id=self._model_call.id,
+                        model=self._model_call.model,
+                        parent=_model_interaction_parent(stream_event.parent_tool_use_id, query_context),
+                    ),
+                    query_context,
+                )
             case "message_delta":
                 if event["delta"].get("stop_reason") is None:
                     await self._publish(ModelInteractionCancellationRequested(model_interaction_id=self._model_call.id, reason="failover"), query_context)

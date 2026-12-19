@@ -88,7 +88,6 @@ from temporal_agent_kit.agent_protocol import (
     ToolApprovalPolicy,
 )
 from temporal_agent_kit.agent_workflow import (
-    AgentToolContext,
     CallbackToolError,
     AutoModeEvaluator,
     Injected,
@@ -122,13 +121,18 @@ from temporal_agent_kit.code_mode import (
 from temporal_agent_kit.evals.eval_workflow import eval_suite_defn
 from temporal_agent_kit.evals.evaluators import activity_evaluator_defn, evaluator_defn
 from temporal_agent_kit.state.decl import StateDecl, state
+from temporal_agent_kit.scopes import (
+    ModelInteractionScopeOptions,
+    ToolScopeOptions,
+    model_interaction,
+    react_loop,
+)
 from temporal_agent_kit.subagent_toolset import (
     SubagentToolPolicy,
     subagent_toolset,
 )
 
 __all__ = [
-    "AgentToolContext",
     "AutoApprovalCriteria",
     "AutoApprovalCriteriaSet",
     "AutoApprovalVerdict",
@@ -138,9 +142,11 @@ __all__ = [
     "Injected",
     "MessageContext",
     "MidTurn",
+    "ModelInteractionScopeOptions",
     "AutoApprovalContext",
     "ToolApprovalDenied",
     "ToolApprovalPolicy",
+    "ToolScopeOptions",
     "WorkflowDefnOptions",
     "accepts",
     "activity_evaluator_defn",
@@ -160,6 +166,8 @@ __all__ = [
     "evaluator_defn",
     "eval_suite_defn",
     "init",
+    "model_interaction",
+    "react_loop",
     "StateDecl",
     "SubagentToolPolicy",
     "state",

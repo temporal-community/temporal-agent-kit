@@ -189,10 +189,10 @@ it("answers a weather question with a get_weather call and a streamed reply", as
   assert.deepStrictEqual(ofType("tool_requested"), [
     {
       type: "tool_requested",
-      model_interaction_id: mi,
       tool_id: CALL_ID,
       tool_name: "get_weather",
       tool_input: { city: "Paris" },
+      parent: { model_interaction_id: mi },
     },
   ]);
   assert.deepStrictEqual(ofType("tool_end"), [

@@ -10,7 +10,6 @@ ts_project(
     visibility = ["//visibility:public"],
     deps = [
         ":invoke-model-activity",
-        ":kit",
         ":mcp",
         ":temporal-openai-agents",
         "//typescript/packages/worker:node_modules/@temporalio/openai-agents",
@@ -31,7 +30,6 @@ ts_project(
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/openai",
         "//typescript/packages/worker:node_modules/zod",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
     ],
 )
 
@@ -45,8 +43,7 @@ ts_project(
         "//typescript/packages/worker:node_modules/@openai/agents-core",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
-        "//typescript/packages/worker/src:agent-workflow",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
+        "//typescript/packages/worker/src:publishers",
     ],
 )
 
@@ -70,13 +67,12 @@ ts_project(
     visibility = ["//visibility:public"],
     deps = [
         ":invoke-model-activity",
-        ":kit",
         ":mcp",
         "//typescript/packages/worker:node_modules/@openai/agents-core",
         "//typescript/packages/worker:node_modules/@openai/agents-openai",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/openai-agents",
         "//typescript/packages/worker:node_modules/@temporalio/worker",
         "//typescript/packages/worker:node_modules/openai",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
     ],
 )

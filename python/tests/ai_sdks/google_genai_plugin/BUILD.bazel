@@ -1,3 +1,4 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
 load("//bazel:pytest.bzl", "agent_kit_pytest_test")
 
 agent_kit_pytest_test(
@@ -62,7 +63,8 @@ agent_kit_pytest_test(
     srcs = ["test_stream_events.py"],
     imports = ["../../.."],
     deps = [
-        "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:publishers",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_gemini_activity",
@@ -73,5 +75,35 @@ agent_kit_pytest_test(
         "@pypi//google_genai",
         "@pypi//pytest",
         "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "lineage_workflow",
+    srcs = ["lineage_workflow.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit:scopes",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
+        "//python/tests/dice:workflow",
+        "@pypi//google_genai",
+        "@pypi//temporalio",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_lineage_workflow",
+    srcs = ["test_lineage_workflow.py"],
+    imports = ["../../.."],
+    deps = [
+        ":lineage_workflow",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:__init__",
+        "//python/temporal_agent_kit/ai_sdks/google_genai_plugin:_temporal_interactions",
+        "//python/tests:conftest",
+        "//python/tests/dice:harness",
+        "@pypi//google_genai",
     ],
 )

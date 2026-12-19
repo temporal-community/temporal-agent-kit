@@ -31,6 +31,7 @@ import { tool as harnessTool } from "../../agent.ts";
 import { validate, type TurnStreamContext } from "../../agent-protocol/index.ts";
 import { errorMessage } from "../../agent-workflow/errors.ts";
 import type { AgentWorkflowRunner } from "../../agent-workflow.ts";
+import { modelInteraction, reactLoop } from "../../scopes.ts";
 import type { AnyKitTool } from "../../agent-workflow/types.ts";
 import { TemporalAgent, type TemporalAgentOptions } from "./temporal-agent.ts";
 import { TemporalMCPClient } from "./temporal-mcp-client.ts";
@@ -67,10 +68,12 @@ export interface KitStreamToken {
 export function kitStreamRoute(
   runner: AgentWorkflowRunner,
 ): (model: string | undefined) => KitStreamToken | undefined {
-  return (model) => {
+  return modelInteraction((model: string | undefined) => {
     const context = runner.currentStreamContext;
-    return context === null ? undefined : { context, model: model ?? null };
-  };
+    if (context === null) return undefined;
+
+    return { context, model: model ?? null };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -186,7 +189,7 @@ function requireHarnessTool(tool: AnyKitTool): void {
     return;
   throw new TypeError(
     `${String(candidate?.name ?? candidate)} is not an Agent Kit tool; declare it with tool(...), ` +
-      "activityTool(...), callbackTool(...), or use subagentToolset(...).",
+    "activityTool(...), callbackTool(...), or use subagentToolset(...).",
   );
 }
 
@@ -227,37 +230,35 @@ class GovernedStrandsTool extends Tool {
   // eslint-disable-next-line require-yield
   override async *stream(toolContext: ToolContext): ToolStreamGenerator {
     const { toolUseId, input } = toolContext.toolUse;
-    let outcome: ToolResultBlock | undefined;
     const call = harnessTool({
       name: this.name,
       description: this.description,
       inputSchema: ANY_INPUT,
-      execute: async () => {
-        outcome = await resultOf(this.#tool.stream(toolContext));
-        const text = resultText(outcome);
-        if (outcome.status === "error") throw new Error(text);
-        return text;
+      execute: async () => resultOf(this.#tool.stream(toolContext)),
+      classifyResult: (result, error, end) => {
+        const text = resultText(result);
+        return result.status === "error" ? error(text) : end(text);
       },
     });
+
     let result: ToolResultBlock;
     try {
-      await this.#runner.runTool(toolUseId, call, input);
-      result = outcome!;
+      result = await this.#runner.runTool(toolUseId, call, input);
     } catch (e) {
       if (isCancellation(e)) throw e;
-      result =
-        outcome ??
-        new ToolResultBlock({
-          toolUseId,
-          status: "error",
-          content: [new TextBlock(`Tool '${this.name}' failed: ${errorMessage(e)}`)],
-        });
+
+      result = new ToolResultBlock({
+        toolUseId,
+        status: "error",
+        content: [new TextBlock(`Tool '${this.name}' failed: ${errorMessage(e)}`)],
+      });
     }
+
     const steering = this.#runner.claimSteering({ toolId: toolUseId });
     if (steering === undefined) return result;
+
     return new ToolResultBlock({
-      toolUseId,
-      status: result.status,
+      ...result,
       content: [...result.content, new TextBlock(steering.render())],
     });
   }
@@ -265,7 +266,7 @@ class GovernedStrandsTool extends Tool {
 
 /** Run a Strands tool's stream to its result. */
 async function resultOf(stream: ToolStreamGenerator): Promise<ToolResultBlock> {
-  for (;;) {
+  for (; ;) {
     const next = await stream.next();
     if (next.done) return next.value;
   }
@@ -288,6 +289,8 @@ function resultText(result: ToolResultBlock): string {
  * `ApplicationFailure`. `invoke` drains `stream`, so this covers both.
  */
 class KitStrandsAgent extends TemporalAgent {
+  override invoke = reactLoop(super.invoke.bind(this));
+
   override async *stream(
     args: InvokeArgs,
     options?: InvokeOptions,
@@ -337,8 +340,8 @@ export function kitStrandsAgent(
     if (!(tool instanceof HarnessStrandsTool || tool instanceof TemporalMCPClient))
       throw new TypeError(
         `${toolLabel(tool)} is not an Agent Kit tool; an Agent Kit Strands agent takes only tool, ` +
-          "activityTool and callbackTool tools adapted with asStrandsTool(runner, ...), and " +
-          "TemporalMCPClient handles.",
+        "activityTool and callbackTool tools adapted with asStrandsTool(runner, ...), and " +
+        "TemporalMCPClient handles.",
       );
   const agent = new KitStrandsAgent({
     ...options,
@@ -362,7 +365,7 @@ export function kitStrandsAgent(
   if (ungoverned.length > 0)
     throw new TypeError(
       `Tools ${ungoverned.map(toolLabel).join(", ")} were registered outside Agent Kit governance; ` +
-        "an Agent Kit Strands agent takes only Agent Kit tools and TemporalMCPClient tools.",
+      "an Agent Kit Strands agent takes only Agent Kit tools and TemporalMCPClient tools.",
     );
   return agent;
 }

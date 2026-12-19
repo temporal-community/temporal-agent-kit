@@ -14,6 +14,8 @@ import {
   codeModeTool,
   defineAgent,
   handler,
+  modelInteraction,
+  reactLoop,
   state,
   subagentToolset,
   tool,
@@ -125,17 +127,15 @@ export const ScriptedDemoAgent = defineAgent({
     const { scripted_model } = proxyActivities<ScriptedModelActivities>({
       startToCloseTimeout: "30 seconds",
     });
+    const callModel = modelInteraction((input: Omit<ScriptedModelInput, "streamContext">) =>
+      scripted_model({ ...input, streamContext: runner.currentStreamContext! }),
+    );
 
     return {
-      async ask({ text }) {
+      ask: reactLoop(async ({ text }: z.output<typeof TextMessage>) => {
         let results: { call: ToolCall; output: string }[] = [];
         for (let round = 0; round < MAX_ROUNDS; round++) {
-          const step = await scripted_model({
-            prompt: text,
-            round,
-            results,
-            streamContext: runner.currentStreamContext!,
-          });
+          const step = await callModel({ prompt: text, round, results });
           if (step.toolCalls.length === 0) {
             notes.mutate((d) => {
               d.notes.push(text);
@@ -154,7 +154,7 @@ export const ScriptedDemoAgent = defineAgent({
           );
         }
         return { text: "I ran out of steps." };
-      },
+      }),
     };
   },
 });

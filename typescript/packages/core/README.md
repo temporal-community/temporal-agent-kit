@@ -539,6 +539,30 @@ export const TravelAgent = defineAgent({
 This is a separate authoring example, not needed to run Hello. To serve it, export it from your
 workflow module, add a matching registry entry, and generate its schema using the worker CLI.
 
+## Concurrent model loops
+
+When a handler runs two manual model loops concurrently, wrap each whole loop with
+`reactLoop` from `@temporalio/agent-kit`. For example, `const play = reactLoop(takeTurn)`
+lets `Promise.all([play("Red"), play("Blue")])` keep each player's tool calls linked to
+the model interaction that requested them. A single loop can use the handler's own scope.
+
+Wrap the function that schedules one model activity with `modelInteraction`. Read
+`runner.currentStreamContext` inside that function and pass it to the activity. Each call
+gets a fresh interaction ID, and retries of the activity reuse that ID. For a standalone
+model call inside a tool, use `modelInteraction(callModel, { newScope: true })`.
+
+Use `runner.runTool(callId, tool, input, { injections })` to pass runtime values to a
+tool. The tool opens an isolated scope before approval. Injected values are
+not part of the model's argument schema or the tool input shown for approval.
+A model loop started inside a tool inherits the tool as its parent. Use the event's `parent` field to correlate
+calls, not the order in which events arrive.
+
+An inline `tool` normally publishes `tool_end` with its return value. If an SDK reports
+failure in a result instead of throwing, supply `classifyResult: (result, error, end) =>
+result.failed ? error(result.message) : end(result.value)`. The classifier chooses the
+event; `runTool` still returns the original result. Thrown errors automatically publish
+`tool_error` and propagate to the caller. Cancellation publishes `tool_cancelled` instead.
+
 ## Troubleshooting
 
 | Symptom | Check |

@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
-import type { CallToolResultContent, MCPServer, StreamEvent } from "@openai/agents-core";
+import type { CallToolResultContent, MCPServer } from "@openai/agents-core";
 import { Context } from "@temporalio/activity";
 import { Client, Connection } from "@temporalio/client";
-import { ApplicationFailure, type Duration } from "@temporalio/common";
+import { ApplicationFailure, defaultPayloadConverter } from "@temporalio/common";
 import {
   StatelessMCPServerProvider,
   OpenAIAgentsPlugin as TemporalOpenAIAgentsPlugin,
@@ -23,11 +23,7 @@ import {
   OpenAIAgentsPlugin,
   type InvokeModelStreamActivityInput,
 } from "../../../src/ai-sdks/openai-agents/index.ts";
-import type { ObserverFactory } from "../../../src/ai-sdks/integration-helpers/stream-observer.ts";
-import {
-  kitObserverFactory,
-  type KitStreamToken,
-} from "../../../src/ai-sdks/openai-agents/kit.ts";
+import { WorkflowStreamClient } from "@temporalio/workflow-streams/client";
 import { AgentKitPlugin, toolActivity } from "../../../src/index.ts";
 import { assertMatch } from "../../match.ts";
 import { collect, one, send, startServer, typesFor, type TemporalServer } from "../../support.ts";
@@ -60,8 +56,8 @@ const WORKFLOWS = fileURLToPath(new URL("./workflows.js", import.meta.url));
 const lookupServer = (): MCPServer => ({
   name: PROBE_MCP_SERVER,
   cacheToolsList: false,
-  async connect() {},
-  async close() {},
+  async connect() { },
+  async close() { },
   async listTools() {
     return [
       {
@@ -85,7 +81,7 @@ const lookupServer = (): MCPServer => ({
     Object.defineProperty(content, "isError", { value: true, enumerable: false });
     return content;
   },
-  async invalidateToolsCache() {},
+  async invalidateToolsCache() { },
 });
 
 type Activities = Record<string, (...args: never[]) => Promise<unknown>>;
@@ -116,7 +112,6 @@ describe("OpenAIAgentsPlugin", () => {
     const official = registeredBy(new TemporalOpenAIAgentsPlugin({ modelProvider }));
     assert.deepStrictEqual(Object.keys(ours).sort(), Object.keys(official).sort());
     assert.notEqual(ours[INVOKE_MODEL_STREAM_ACTIVITY], official[INVOKE_MODEL_STREAM_ACTIVITY]);
-    // Only the harness's activity reads streamingTopic as a turn route, and refuses a raw topic.
     await assert.rejects(
       new MockActivityEnvironment().run(
         ours[INVOKE_MODEL_STREAM_ACTIVITY] as (
@@ -153,7 +148,7 @@ describe("OpenAIAgentsPlugin", () => {
     );
   });
 
-  it("refuses a plugin-level streamingTopic, which would override each run's turn route", () => {
+  it("reserves streamingTopic for Agent Kit", () => {
     assert.throws(
       () => new OpenAIAgentsPlugin({ modelProvider, modelParams: { streamingTopic: "raw" } }),
       /streamingTopic must be unset/,
@@ -176,20 +171,7 @@ describe("an Agents SDK turn on a dev server", () => {
     [SCRIPTED_MCP_MODEL]: mcpScript,
     [SCRIPTED_MCP_ERROR_MODEL]: mcpErrorScript,
   });
-  const observed: {
-    token: KitStreamToken;
-    batchInterval: Duration | undefined;
-    startToCloseTimeoutMs: number | undefined;
-  }[] = [];
-  // Runs in the model activity, so it reads the options the activity was scheduled with.
-  const spyingFactory: ObserverFactory<KitStreamToken, StreamEvent> = (token, options) => {
-    observed.push({
-      token,
-      batchInterval: options.batchInterval,
-      startToCloseTimeoutMs: Context.current().info.startToCloseTimeoutMs,
-    });
-    return kitObserverFactory(token, options);
-  };
+  const modelTimeouts: (number | undefined)[] = [];
 
   before(async () => {
     server = await startServer();
@@ -201,8 +183,12 @@ describe("an Agents SDK turn on a dev server", () => {
       workflowsPath: WORKFLOWS,
       plugins: [
         new OpenAIAgentsPlugin({
-          modelProvider,
-          observerFactory: spyingFactory,
+          modelProvider: {
+            getModel(name) {
+              modelTimeouts.push(Context.current().info.startToCloseTimeoutMs);
+              return modelProvider.getModel(name);
+            },
+          },
           mcpServerProviders: [new StatelessMCPServerProvider(PROBE_MCP_SERVER, lookupServer)],
         }),
         new AgentKitPlugin({
@@ -234,9 +220,6 @@ describe("an Agents SDK turn on a dev server", () => {
     return handle;
   }
 
-  /** The start-to-close timeout of each model activity since `observed` was last cleared. */
-  const modelTimeouts = () => observed.map((o) => o.startToCloseTimeoutMs);
-
   const types = (events: AgentEvent[]) => events.map((e) => e.event.type);
 
   const MODEL_CALL_WITH_TOOL = [
@@ -254,8 +237,9 @@ describe("an Agents SDK turn on a dev server", () => {
   const TURN_OPEN = ["message_accepted", "turn_started", "message_handler_start"];
   const TURN_CLOSE = ["message_handler_end", "turn_end"];
 
-  it("streams both model calls and runs the tool under the model's call id", async () => {
-    observed.length = 0;
+  it("streams both model calls and runs the tool under the model's call id", async (t) => {
+    modelTimeouts.length = 0;
+    const open = t.mock.method(WorkflowStreamClient, "fromWithinActivity");
     const handle = await startAgent("OpenAIWeatherAgent");
     await send(handle, "ask", { text: "What's the weather in Paris?" });
     const events = await collect(client, handle.workflowId);
@@ -273,10 +257,10 @@ describe("an Agents SDK turn on a dev server", () => {
     assert.deepStrictEqual(byType("tool_requested"), [
       {
         type: "tool_requested",
-        model_interaction_id: toolCall!.model_interaction_id,
         tool_id: WEATHER_CALL_ID,
         tool_name: "get_weather",
         tool_input: { city: "Paris" },
+        parent: { model_interaction_id: toolCall!.model_interaction_id },
       },
     ]);
     assert.deepStrictEqual(byType("tool_end"), [
@@ -326,26 +310,19 @@ describe("an Agents SDK turn on a dev server", () => {
       },
     ]);
 
-    // Both model calls ran the harness's activity: its observer factory saw each, routed to
-    // this turn at Python's default batch interval, scheduled with the workflow's own
-    // defaultModelParams.
-    const turnId = events[0]!.turn_id;
-    assert.deepStrictEqual(
-      observed.map(({ token, batchInterval, startToCloseTimeoutMs }) => ({
-        turn: token.context.turn_id,
-        agent: token.context.agent_id,
-        model: token.model,
-        batchInterval,
-        startToCloseTimeoutMs,
-      })),
-      Array.from({ length: 2 }, () => ({
-        turn: turnId,
-        agent: events[0]!.agent_id,
-        model: SCRIPTED_MODEL,
-        batchInterval: "100 milliseconds",
-        startToCloseTimeoutMs: 37_000,
-      })),
-    );
+    for (const { event, turn_id, agent_id } of events) {
+      if (event.type !== "model_interaction_started") continue;
+
+      assert.equal(turn_id, events[0]!.turn_id);
+      assert.equal(agent_id, events[0]!.agent_id);
+      assert.equal(event.model, SCRIPTED_MODEL);
+    }
+
+    assert.deepStrictEqual(open.mock.calls.map(({ arguments: [options] }) => options?.batchInterval), [
+      "100 milliseconds",
+      "100 milliseconds",
+    ]);
+    assert.deepStrictEqual(modelTimeouts, [37_000, 37_000]);
   });
 
   it("runs an activity tool's body on the worker under the model's call id", async () => {
@@ -428,14 +405,18 @@ describe("an Agents SDK turn on a dev server", () => {
   });
 
   it("lets a starting client's plugin modelParams win over the workflow's own", async () => {
-    observed.length = 0;
+    modelTimeouts.length = 0;
     const pluginClient = new Client({
       connection,
       namespace: server.namespace,
       plugins: [
         new OpenAIAgentsPlugin({
           modelProvider,
-          modelParams: { startToCloseTimeout: "41 seconds" },
+          modelParams: {
+            startToCloseTimeout: "41 seconds",
+            summary: "Check the weather",
+            retry: { maximumAttempts: 1 },
+          },
         }),
       ],
     });
@@ -444,7 +425,21 @@ describe("an Agents SDK turn on a dev server", () => {
     const events = await collect(client, handle.workflowId);
 
     assert.equal(events.at(-2)?.event.type, "message_handler_end");
-    assert.deepStrictEqual(modelTimeouts(), [41_000, 41_000]);
+    assert.deepStrictEqual(modelTimeouts, [41_000, 41_000]);
+
+    const history = await handle.fetchHistory();
+    assert.ok(history.events);
+    const summaries: string[] = [];
+    for (const event of history.events) {
+      const activity = event.activityTaskScheduledEventAttributes;
+      if (activity?.activityType?.name !== INVOKE_MODEL_STREAM_ACTIVITY) continue;
+
+      const summary = event.userMetadata?.summary;
+      assert.ok(summary);
+      summaries.push(defaultPayloadConverter.fromPayload<string>(summary));
+    }
+
+    assert.deepStrictEqual(summaries, ["Check the weather", "Check the weather"]);
   });
 
   it(
@@ -470,7 +465,7 @@ describe("an Agents SDK turn on a dev server", () => {
         ...TURN_CLOSE,
       ]);
       const toolIds = events.flatMap((e) =>
-        "tool_id" in e.event ? [(e.event as { tool_id: string }).tool_id] : [],
+        e.event.type.startsWith("tool_") ? [(e.event as { tool_id: string }).tool_id] : [],
       );
       assert.deepStrictEqual(new Set(toolIds), new Set([WEATHER_CALL_ID]));
     },
@@ -500,11 +495,17 @@ describe("an Agents SDK turn on a dev server", () => {
       e.event.type === "tool_start" || e.event.type === "tool_end" ? [e.event] : [],
     );
     assert.deepStrictEqual(tool, [
-      { type: "tool_start", tool_id: MCP_CALL_ID, tool_name: "lookup", tool_input: { q: "cats" } },
+      {
+        type: "tool_start",
+        tool_id: MCP_CALL_ID,
+        tool_name: "lookup",
+        tool_input: { q: "cats" },
+        parent: one(events, "tool_requested").parent,
+      },
       { type: "tool_end", tool_id: MCP_CALL_ID, tool_name: "lookup", tool_output: "found cats" },
     ]);
     const toolIds = events.flatMap((e) =>
-      "tool_id" in e.event ? [(e.event as { tool_id: string }).tool_id] : [],
+      e.event.type.startsWith("tool_") ? [(e.event as { tool_id: string }).tool_id] : [],
     );
     assert.deepStrictEqual(new Set(toolIds), new Set([MCP_CALL_ID]));
     assert.equal(events.at(-2)?.event.type, "message_handler_end");

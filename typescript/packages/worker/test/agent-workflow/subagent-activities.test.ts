@@ -55,6 +55,7 @@ describe("run_subagent_turn reads only its own reply from a shared child turn", 
         message_id: null,
         agent_id: "aaaaaa",
         stream_model_deltas: true,
+        scope: { parent: null, current: null },
       },
     };
     const progress = {
@@ -156,6 +157,7 @@ describe("run_subagent_turn sends idempotently and stops on cancellation", () =>
       message_id: null,
       agent_id: "aaaaaa",
       stream_model_deltas: true,
+      scope: { parent: null, current: null },
     },
   };
   const childEvent = (event: AgentStreamItem, messageId: string | null): AgentEvent => ({

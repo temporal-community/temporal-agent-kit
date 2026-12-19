@@ -31,6 +31,7 @@ from temporal_agent_kit.subagent_activities import (
     SubagentActivities,
     _TurnProgress,
 )
+from temporal_agent_kit.scopes import ModelInteractionScope
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 
@@ -435,7 +436,10 @@ def _consume(items: list[_FakeItem], monkeypatch):
         handle="aaaaaa-bbbbbb",
         agent_key="sample",
         parent_stream_context=TurnStreamContext(
-            turn_id="parent-turn-1", turn_number=1, agent_id="aaaaaa"
+            turn_id="parent-turn-1",
+            turn_number=1,
+            agent_id="aaaaaa",
+            scope=ModelInteractionScope(),
         ),
     )
     progress = _TurnProgress(

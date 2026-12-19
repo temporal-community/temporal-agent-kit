@@ -74,7 +74,7 @@ with workflow.unsafe.imports_passed_through():
         SubagentStartStep,
         ToolCall,
     )
-    from tests.conformance.scripted_agent import ScriptedAgent
+    from tests.conformance.scripted_agent import ScriptedAgent, publish_model_call
     from tests.plugin.eval_suite_fixture import (
         BrevityAndErrorEvals,
         BrokenRuleEvals,
@@ -529,6 +529,7 @@ async def test_suite_scores_source_evaluators_when_subagent_unavailable(monkeypa
                 client,
                 task_queue="eval-source",
                 workflows=[ScriptedAgent],
+                activities=[publish_model_call],
                 workflow_runner=UnsandboxedWorkflowRunner(),
             ),
             Worker(client, task_queue="evals", workflows=[ScriptedAgentEvals]),
@@ -633,6 +634,7 @@ async def test_suite_uses_configured_storage_and_keeps_evaluator_outcomes_indepe
                 client,
                 task_queue="eval-source",
                 workflows=[ScriptedAgent],
+                activities=[publish_model_call],
                 workflow_runner=UnsandboxedWorkflowRunner(),
             ),
             Worker(

@@ -17,11 +17,38 @@ ts_project(
         "//typescript:node_modules/@strands-agents/sdk",
         "//typescript/packages/worker:node_modules/@strands-agents/sdk",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
-        "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/zod",
         "//typescript/packages/worker/src/ai-sdks/strands-agents:kit",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
-        "//typescript/packages/worker/src:agent-workflow",
+        "//typescript/packages/worker/test:stream-sink",
+    ],
+)
+
+ts_project(
+    name = "lineage-workflow",
+    testonly = True,
+    srcs = ["lineage-workflow.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        "//typescript/packages/worker:node_modules/@strands-agents/sdk",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker/test:dice-workflow",
+    ],
+)
+
+ts_project(
+    name = "lineage-workflow.test",
+    testonly = True,
+    srcs = ["lineage-workflow.test.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        ":lineage-workflow",
+        "//typescript:node_modules/@strands-agents/sdk",
+        "//typescript/packages/worker:node_modules/@strands-agents/sdk",
+        "//typescript/packages/worker:node_modules/openai",
+        "//typescript/packages/worker/src/ai-sdks/strands-agents:index",
+        "//typescript/packages/worker/test:lineage",
     ],
 )
 
@@ -42,7 +69,6 @@ ts_project(
         "//typescript/packages/worker:node_modules/@temporalio/client",
         "//typescript/packages/worker:node_modules/@temporalio/worker",
         "//typescript/packages/worker/src:index",
-        "//typescript/packages/worker/src/ai-sdks/strands-agents:kit",
         "//typescript/packages/worker/src/ai-sdks/openai-agents:index",
         "//typescript/packages/worker/src/ai-sdks/strands-agents:index",
         "//typescript/packages/worker/src:agent-client",
@@ -94,6 +120,12 @@ js_test(
     name = "kit_test",
     data = [":kit.test"],
     entry_point = "kit.test.js",
+)
+
+agent_kit_js_test(
+    name = "lineage-workflow_test",
+    data = [":lineage-workflow.test"],
+    entry_point = "lineage-workflow.test.js",
 )
 
 agent_kit_js_test(

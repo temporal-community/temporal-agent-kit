@@ -38,7 +38,7 @@ from tests.conformance.script import (
     SubagentStartStep,
     ToolCall,
 )
-from tests.conformance.scripted_agent import ScriptedAgent
+from tests.conformance.scripted_agent import ScriptedAgent, publish_model_call
 
 
 @workflow.defn
@@ -62,7 +62,7 @@ async def worker():
             env.client,
             task_queue="trajectory-tests",
             workflows=[ScriptedAgent, CaptureTrajectory],
-            activities=[trajectory.capture_trajectory, subagents.run_subagent_turn],
+            activities=[publish_model_call, trajectory.capture_trajectory, subagents.run_subagent_turn],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             yield env.client

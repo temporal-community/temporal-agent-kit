@@ -235,10 +235,10 @@ async def test_a_disaster_while_a_model_call_streams_cancels_it(
             WRITE,
             [
                 ToolRequested.model_construct(
-                    model_interaction_id=ANY,
                     tool_id="toolu_write_1",
                     tool_name="Write",
                     tool_input={"content": "written", "file_path": "out.txt"},
+                    parent=ANY,
                 ),
                 ToolApprovalRequested(
                     tool_id="toolu_write_1",
@@ -257,10 +257,10 @@ async def test_a_disaster_while_a_model_call_streams_cancels_it(
             GREET,
             [
                 ToolRequested.model_construct(
-                    model_interaction_id=ANY,
                     tool_id="toolu_greet_1",
                     tool_name="greet",
                     tool_input={"name": "Claude"},
+                    parent=ANY,
                 ),
                 ToolApprovalRequested(tool_id="toolu_greet_1", tool_name="greet", tool_input={"name": "Claude"}),
                 ToolCancellationRequested(
@@ -325,12 +325,12 @@ async def test_a_disaster_during_a_running_tool_cancels_it(
     assert reply_text(events) == "Recovered."
     assert [e.event for e in events if isinstance(e.event, ToolEvent)] == [
         ToolRequested.model_construct(
-            model_interaction_id=ANY,
             tool_id=tool_id,
             tool_name=tool_name,
             tool_input=running["input"],
+            parent=ANY,
         ),
-        ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=running["input"]),
+        ToolStartEvent.model_construct(tool_id=tool_id, tool_name=tool_name, tool_input=running["input"], parent=ANY),
         ToolCancellationRequested(tool_id=tool_id, tool_name=tool_name, reason="failover"),
         ToolCancelled(tool_id=tool_id, tool_name=tool_name),
     ]
@@ -359,10 +359,10 @@ async def test_a_disaster_while_built_in_tools_run_in_parallel_cancels_each(
     tool_events = [e.event for e in events if isinstance(e.event, ToolEvent)]
     by_tool = sorted(tool_events, key=lambda e: e.tool_id)
     assert by_tool == [
-        ToolRequested.model_construct(model_interaction_id=ANY, tool_id="toolu_doze_1", tool_name="Bash", tool_input=DOZE["input"]),
+        ToolRequested.model_construct(tool_id="toolu_doze_1", tool_name="Bash", tool_input=DOZE["input"], parent=ANY),
         ToolCancellationRequested(tool_id="toolu_doze_1", tool_name="Bash", reason="failover"),
         ToolCancelled(tool_id="toolu_doze_1", tool_name="Bash"),
-        ToolRequested.model_construct(model_interaction_id=ANY, tool_id="toolu_nap_1", tool_name="Bash", tool_input=NAP["input"]),
+        ToolRequested.model_construct(tool_id="toolu_nap_1", tool_name="Bash", tool_input=NAP["input"], parent=ANY),
         ToolCancellationRequested(tool_id="toolu_nap_1", tool_name="Bash", reason="failover"),
         ToolCancelled(tool_id="toolu_nap_1", tool_name="Bash"),
     ]
@@ -389,12 +389,12 @@ async def test_cancelling_the_workflow_during_a_running_tool_cancels_it_without_
 
     assert [e.event for e in events if isinstance(e.event, ToolEvent)] == [
         ToolRequested.model_construct(
-            model_interaction_id=ANY,
             tool_id=tool_id,
             tool_name=tool_name,
             tool_input=running["input"],
+            parent=ANY,
         ),
-        ToolStartEvent(tool_id=tool_id, tool_name=tool_name, tool_input=running["input"]),
+        ToolStartEvent.model_construct(tool_id=tool_id, tool_name=tool_name, tool_input=running["input"], parent=ANY),
         ToolCancelled(tool_id=tool_id, tool_name=tool_name),
     ]
     assert not (tmp_path / "slept.txt").exists()
@@ -422,22 +422,22 @@ async def test_steering_not_yet_claimed_survives_a_disaster(
 
     assert [e.event for e in events if isinstance(e.event, (ToolEvent, *STEERING_EVENTS))] == [
         ToolRequested.model_construct(
-            model_interaction_id=ANY,
             tool_id="toolu_wait_1",
             tool_name="wait_a_while",
             tool_input={},
+            parent=ANY,
         ),
-        ToolStartEvent(tool_id="toolu_wait_1", tool_name="wait_a_while", tool_input={}),
+        ToolStartEvent.model_construct(tool_id="toolu_wait_1", tool_name="wait_a_while", tool_input={}, parent=ANY),
         SteeringEnqueued.model_construct(steering_id=ANY, text=STEERING),
         ToolCancellationRequested(tool_id="toolu_wait_1", tool_name="wait_a_while", reason="failover"),
         ToolCancelled(tool_id="toolu_wait_1", tool_name="wait_a_while"),
         ToolRequested.model_construct(
-            model_interaction_id=ANY,
             tool_id="toolu_greet_2",
             tool_name="greet",
             tool_input={"name": "Claude"},
+            parent=ANY,
         ),
-        ToolStartEvent(tool_id="toolu_greet_2", tool_name="greet", tool_input={"name": "Claude"}),
+        ToolStartEvent.model_construct(tool_id="toolu_greet_2", tool_name="greet", tool_input={"name": "Claude"}, parent=ANY),
         ToolEndEvent(tool_id="toolu_greet_2", tool_name="greet", tool_output="Hello Claude"),
         SteeringClaimed.model_construct(steering_ids=[ANY], tool_id="toolu_greet_2"),
     ]
@@ -467,12 +467,12 @@ async def test_steering_already_claimed_is_not_claimed_again(
     assert [e.event for e in events if isinstance(e.event, (ToolEvent, *STEERING_EVENTS))] == [
         SteeringEnqueued.model_construct(steering_id=ANY, text=STEERING),
         ToolRequested.model_construct(
-            model_interaction_id=ANY,
             tool_id="toolu_greet_1",
             tool_name="greet",
             tool_input={"name": "Claude"},
+            parent=ANY,
         ),
-        ToolStartEvent(tool_id="toolu_greet_1", tool_name="greet", tool_input={"name": "Claude"}),
+        ToolStartEvent.model_construct(tool_id="toolu_greet_1", tool_name="greet", tool_input={"name": "Claude"}, parent=ANY),
         ToolEndEvent(tool_id="toolu_greet_1", tool_name="greet", tool_output="Hello Claude"),
         SteeringClaimed.model_construct(steering_ids=[ANY], tool_id="toolu_greet_1"),
     ]

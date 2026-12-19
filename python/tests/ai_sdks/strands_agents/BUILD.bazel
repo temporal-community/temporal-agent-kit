@@ -1,3 +1,4 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
 load("//bazel:pytest.bzl", "agent_kit_pytest_test")
 
 agent_kit_pytest_test(
@@ -25,11 +26,39 @@ agent_kit_pytest_test(
     imports = ["../../.."],
     deps = [
         "//python/temporal_agent_kit:agent_workflow",
+        "//python/temporal_agent_kit:scopes",
         "//python/temporal_agent_kit:stream_context",
         "//python/temporal_agent_kit/agent_protocol:__init__",
         "//python/temporal_agent_kit/ai_sdks/strands_agents:_kit",
         "//python/tests:conftest",
         "@pypi//pytest",
+        "@pypi//strands_agents",
+        "@pypi//temporalio",
+    ],
+)
+
+py_library(
+    name = "lineage_workflow",
+    srcs = ["lineage_workflow.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
+        "//python/tests/dice:workflow",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_lineage_workflow",
+    srcs = ["test_lineage_workflow.py"],
+    imports = ["../../.."],
+    deps = [
+        ":lineage_workflow",
+        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
+        "//python/tests:conftest",
+        "//python/tests/dice:harness",
+        "@pypi//openai",  # keep
         "@pypi//strands_agents",
     ],
 )

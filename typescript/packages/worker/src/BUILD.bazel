@@ -74,7 +74,19 @@ ts_project(
     tsconfig = "//typescript/packages/worker:tsconfig",
     visibility = ["//visibility:public"],
     deps = [
+        ":publishers",
         "//typescript/packages/worker:node_modules/@temporalio/activity",
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+    ],
+)
+
+ts_project(
+    name = "publishers",
+    srcs = ["publishers.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = [
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
         "//typescript/packages/worker:node_modules/@temporalio/workflow-streams",

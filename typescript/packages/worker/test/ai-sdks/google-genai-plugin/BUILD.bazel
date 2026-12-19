@@ -42,9 +42,8 @@ ts_project(
         ":script",
         "//typescript/packages/worker:node_modules/@google/genai",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
-        "//typescript/packages/worker/src:agent-workflow",
         "//typescript/packages/worker/src/ai-sdks/google-genai-plugin:index",
-        "//typescript/packages/worker/src/ai-sdks/integration-helpers:stream-observer",
+        "//typescript/packages/worker/test:stream-sink",
     ],
 )
 
@@ -58,6 +57,33 @@ ts_project(
         ":script",
         "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
         "//typescript/packages/worker:node_modules/@temporalio/common",
+    ],
+)
+
+ts_project(
+    name = "lineage-workflow",
+    testonly = True,
+    srcs = ["lineage-workflow.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        "//typescript/packages/worker:node_modules/@temporalio/agent-kit",
+        "//typescript/packages/worker/test:dice-workflow",
+    ],
+)
+
+ts_project(
+    name = "lineage-workflow.test",
+    testonly = True,
+    srcs = ["lineage-workflow.test.ts"],
+    declaration = True,
+    tsconfig = "//typescript/packages/worker:tsconfig",
+    deps = [
+        ":lineage-workflow",
+        ":script",
+        "//typescript/packages/worker:node_modules/@google/genai",
+        "//typescript/packages/worker/src/ai-sdks/google-genai-plugin:index",
+        "//typescript/packages/worker/test:lineage",
     ],
 )
 
@@ -112,6 +138,12 @@ agent_kit_js_test(
     size = "small",
     data = [":interactions-conversation.test"],
     entry_point = "interactions-conversation.test.js",
+)
+
+agent_kit_js_test(
+    name = "lineage-workflow_test",
+    data = [":lineage-workflow.test"],
+    entry_point = "lineage-workflow.test.js",
 )
 
 agent_kit_js_test(

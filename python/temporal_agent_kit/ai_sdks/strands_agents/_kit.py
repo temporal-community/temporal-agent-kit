@@ -21,7 +21,7 @@ and build the agent in workflow code with :func:`kit_strands_agent`, passing the
 runner, harness tools, ``TemporalMCPClient`` handles, and optionally a ``TemporalSandbox``. Its model
 calls then stream ``reply_delta`` / ``thought_summary`` / ``tool_requested`` and
 ``model_interaction_started`` / ``…_ended`` onto the turn stream live, and every tool call runs
-through ``runner.run_tool`` with the agent's approval policy, ``tool_start`` / ``tool_end`` /
+with the agent's approval policy, ``tool_start`` / ``tool_end`` /
 ``tool_error`` and steering.
 
 .. warning::
@@ -30,16 +30,14 @@ through ``runner.run_tool`` with the agent's approval policy, ``tool_start`` / `
 
 from __future__ import annotations
 
-import inspect
 import json
-import keyword
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from datetime import timedelta
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 from pydantic import BaseModel
+from strands.agent.agent_result import AgentResult
 from strands.hooks import BeforeToolCallEvent
 from strands.tools.decorator import FunctionToolMetadata
 from strands.tools.mcp import MCPAgentTool
@@ -62,19 +60,10 @@ from temporal_agent_kit.ai_sdks.integration_helpers import StreamObserver
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_agent import TemporalAgent
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_mcp_client import TemporalMCPClient
 from temporal_agent_kit.ai_sdks.strands_agents._temporal_sandbox import TemporalSandbox
-from temporal_agent_kit.agent_protocol import (
-    ModelInteractionEnded,
-    ModelInteractionStarted,
-    ReplyDelta,
-    ThoughtSummaryDelta,
-    TokenUsage,
-    ToolRequested,
-)
-from temporal_agent_kit.agent_workflow import (
-    AgentWorkflowRunner,
-    TurnEventPublisher,
-    tool_defn,
-)
+from temporal_agent_kit.agent_protocol import TokenUsage, ToolEndEvent, ToolErrorEvent
+from temporal_agent_kit.publishers import ModelInteractionPublisher
+from temporal_agent_kit.agent_workflow import AgentWorkflowRunner, tool_defn
+from temporal_agent_kit.scopes import model_interaction, react_loop
 from temporal_agent_kit.stream_context import TurnStreamContext
 
 __all__ = [
@@ -106,9 +95,9 @@ _INTERRUPT_REFUSAL = (
 class _KitStreamToken(BaseModel):
     """The routing token the harness hands the streaming model activity.
 
-    The in-flight turn's :class:`TurnStreamContext` and the model id, so the observer can
-    open the model-interaction bracket, naming the model, at dispatch. It rides the activity
-    input as an untyped field and arrives in the activity as a plain dict.
+    The in-flight turn's :class:`TurnStreamContext`, whose scope names the model interaction the
+    call streams into, and the model id. It rides the activity input as an untyped field and
+    arrives in the activity as a plain dict.
     """
 
     context: TurnStreamContext
@@ -120,14 +109,17 @@ def kit_stream_route(
 ) -> Callable[[str | None], _KitStreamToken | None]:
     """The ``stream_route`` that sends an agent's model calls to ``runner``'s current turn.
 
-    ``TemporalModel`` calls the route in workflow code before each model call. It returns
-    ``None`` outside a turn, and the call then runs without live streaming.
+    ``TemporalModel`` calls the route in workflow code before each model call. It starts the
+    model interaction and returns its token, or ``None`` outside a turn, and the call then runs
+    without live streaming.
     """
 
+    @model_interaction()
     def route(model: str | None) -> _KitStreamToken | None:
         context = runner.current_stream_context
         if context is None:
             return None
+
         return _KitStreamToken(context=context, model=model)
 
     return route
@@ -151,16 +143,16 @@ def kit_observer_factory(
 class StrandsStreamObserver:
     """Translate one streamed Strands model call into harness turn events, live.
 
-    One instance per call, so its per-call state (the open tool-use block, captured usage)
-    never mixes across concurrent calls on a shared worker. ``__aenter__`` opens a
-    :class:`TurnEventPublisher` for the turn and publishes ``model_interaction_started`` at
-    dispatch, before the first event; ``__aexit__`` always publishes ``…_ended`` with the
-    usage from the stream's ``metadata`` event.
+    One instance per call, so its per-call state (the open tool-use block) never mixes across
+    concurrent calls on a shared worker. ``__aenter__`` opens
+    :class:`ModelInteractionPublisher` for the interaction the workflow
+    started (:func:`kit_stream_route`), and ``__aexit__`` closes it, with the usage from the
+    stream's ``metadata`` event.
 
     A tool call streams as ``contentBlockStart`` (with ``toolUseId`` and name), input
     fragments in ``contentBlockDelta.delta.toolUse.input``, and ``contentBlockStop``; it is
     published as one ``tool_requested`` keyed by ``toolUseId``, the id the tool wrappers
-    hand to ``run_tool``, so ``tool_requested`` and ``tool_start`` share a ``tool_id``.
+    use so ``tool_requested`` and ``tool_start`` share a ``tool_id``.
     """
 
     def __init__(
@@ -172,42 +164,27 @@ class StrandsStreamObserver:
     ) -> None:
         self._context = context
         self._model = model
-        self._model_interaction_id = str(uuid.uuid4())
         self._batch_interval = batch_interval
         self._stack: AsyncExitStack | None = None
-        self._publisher: TurnEventPublisher | None = None
+        self._publisher: ModelInteractionPublisher | None = None
         # The open tool-use block: (toolUseId, name, accumulated input fragments).
         self._tool_use: tuple[str, str, str] | None = None
-        self._usage: TokenUsage | None = None
 
     async def __aenter__(self) -> Self:
         self._stack = AsyncExitStack()
         self._publisher = await self._stack.enter_async_context(
-            AgentWorkflowRunner.publisher_from_activity(
-                self._context, batch_interval=self._batch_interval
-            )
-        )
-        self._publisher.publish(
-            ModelInteractionStarted(
-                model_interaction_id=self._model_interaction_id, model=self._model
+            ModelInteractionPublisher(
+                self._context, model=self._model, batch_interval=self._batch_interval
             )
         )
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool | None:
         try:
-            if self._publisher is not None:
-                self._publisher.publish(
-                    ModelInteractionEnded(
-                        model_interaction_id=self._model_interaction_id,
-                        model=self._model,
-                        usage=self._usage,
-                    )
-                )
-        finally:
             if self._stack is not None:
-                await self._stack.aclose()
+                await self._stack.__aexit__(exc_type, exc, tb)
                 self._stack = None
+        finally:
             self._publisher = None
         return False
 
@@ -216,6 +193,7 @@ class StrandsStreamObserver:
         pub = self._publisher
         if pub is None:
             return
+
         if "contentBlockStart" in event:
             tool_use = event["contentBlockStart"].get("start", {}).get("toolUse")
             if tool_use is not None:
@@ -223,12 +201,7 @@ class StrandsStreamObserver:
         elif "contentBlockDelta" in event:
             delta = event["contentBlockDelta"].get("delta", {})
             if text := delta.get("text"):
-                pub.publish(
-                    ReplyDelta(
-                        model_interaction_id=self._model_interaction_id,
-                        text=text,
-                    )
-                )
+                pub.reply_delta(text)
             if (reasoning := delta.get("reasoningContent")) is not None:
                 thought = {
                     key: value
@@ -236,12 +209,7 @@ class StrandsStreamObserver:
                     if key in ("text", "signature") and value
                 }
                 if thought:
-                    pub.publish(
-                        ThoughtSummaryDelta(
-                            model_interaction_id=self._model_interaction_id,
-                            delta=thought,
-                        )
-                    )
+                    pub.thought_summary_delta(thought)
             if (tool_input := delta.get("toolUse")) is not None and self._tool_use:
                 tool_id, name, buffered = self._tool_use
                 self._tool_use = (tool_id, name, buffered + tool_input.get("input", ""))
@@ -249,22 +217,17 @@ class StrandsStreamObserver:
             if self._tool_use is not None:
                 tool_id, name, buffered = self._tool_use
                 self._tool_use = None
-                pub.publish(
-                    ToolRequested(
-                        model_interaction_id=self._model_interaction_id,
-                        tool_id=tool_id,
-                        tool_name=name,
-                        tool_input=_parse_tool_input(buffered),
-                    )
-                )
+                pub.request_tool(tool_id, name, _parse_tool_input(buffered))
         elif "metadata" in event:
             usage = event["metadata"].get("usage")
             if usage is not None:
-                self._usage = TokenUsage(
-                    input_tokens=usage.get("inputTokens"),
-                    output_tokens=usage.get("outputTokens"),
-                    total_tokens=usage.get("totalTokens"),
-                    cached_tokens=usage.get("cacheReadInputTokens"),
+                pub.set_usage(
+                    TokenUsage(
+                        input_tokens=usage.get("inputTokens"),
+                        output_tokens=usage.get("outputTokens"),
+                        total_tokens=usage.get("totalTokens"),
+                        cached_tokens=usage.get("cacheReadInputTokens"),
+                    )
                 )
 
 
@@ -388,10 +351,9 @@ def _require_harness_tool(tool_callable: Callable[..., Any]) -> None:
 
 
 class _GovernedStrandsTool(AgentTool):
-    """An MCP or sandbox Strands tool whose every call runs as an ``@agent.tool_defn`` tool.
+    """An MCP or sandbox Strands tool whose every call runs through ``runner.run_tool``.
 
-    Each call wraps the inner tool in a ``tool_defn`` named and described as it is, and runs
-    that through ``runner.run_tool`` under the call's ``toolUseId``. ``tool_defn`` applies the
+    Under the call's ``toolUseId``, the harness applies the
     approval policy and publishes ``tool_start`` and ``tool_end`` or ``tool_error``, exactly
     as for a harness tool. The model gets the inner tool's own result, images included, with
     any steering appended; a denied or failed call reaches it as an error result.
@@ -424,12 +386,9 @@ class _GovernedStrandsTool(AgentTool):
         tool_id = tool_use["toolUseId"]
         raw_input = tool_use.get("input")
         tool_input = dict(raw_input) if isinstance(raw_input, Mapping) else {}
-        outcome: list[ToolResult] = []
         interrupts: list[ToolInterruptEvent] = []
 
-        async def call(**_arguments: Any) -> str:
-            # The inner tool reads its arguments from tool_use; the keyword arguments only
-            # give tool_defn the call's input for the approval gate and tool_start.
+        async def call(**_arguments: Any) -> ToolResult:
             result: ToolResult | None = None
             async for event in self._tool.stream(tool_use, invocation_state, **kwargs):
                 if isinstance(event, ToolInterruptEvent):
@@ -437,29 +396,26 @@ class _GovernedStrandsTool(AgentTool):
                     raise RuntimeError(_INTERRUPT_REFUSAL)
                 if isinstance(event, ToolResultEvent):
                     result = event.tool_result
+
             if result is None:
                 raise RuntimeError("The tool returned no result.")
-            outcome.append(result)
-            text = _result_text(result)
-            if result["status"] == "error":
-                raise RuntimeError(text)
-            return text
+
+            return result
 
         call.__name__ = call.__qualname__ = self.tool_name
         call.__doc__ = self.tool_spec.get("description")
-        call.__signature__ = _input_signature(tool_input)  # type: ignore[attr-defined]
-        harness_tool = tool_defn()(call)
+        harness_tool = tool_defn(classify_result=_classify_result)(call)
 
         try:
-            await self._runner.run_tool(tool_id, harness_tool, **tool_input)
+            result = await self._runner.run_tool(tool_id, harness_tool, tool_input)
         except Exception as exc:  # noqa: BLE001 - a model-visible tool failure
             if interrupts:
                 # Passed on, the interrupt ends the run, where _KitStrandsAgent refuses it.
                 yield interrupts[0]
                 return
-            result = _failure_result(tool_id, self.tool_name, exc, outcome)
-        else:
-            result = outcome[0]
+
+            result = _failure_result(tool_id, self.tool_name, exc)
+
         steering = self._runner.claim_steering(tool_id=tool_id)
         if steering is not None:
             result = ToolResult(
@@ -470,29 +426,27 @@ class _GovernedStrandsTool(AgentTool):
         yield ToolResultEvent(result)
 
 
-def _input_signature(tool_input: Mapping[str, Any]) -> inspect.Signature:
-    """A signature whose parameters are the call's argument names, so ``tool_defn`` reports
-    the input as the model sent it. Names that are not Python identifiers fall back to one
-    ``arguments`` parameter holding them all."""
-    if all(name.isidentifier() and not keyword.iskeyword(name) for name in tool_input):
-        return inspect.Signature(
-            [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY) for name in tool_input]
-        )
-    return inspect.Signature([inspect.Parameter("arguments", inspect.Parameter.VAR_KEYWORD)])
+def _classify_result(
+    result: ToolResult,
+    error: Callable[[str], ToolErrorEvent],
+    end: Callable[[object], ToolEndEvent],
+) -> ToolEndEvent | ToolErrorEvent:
+    text = _result_text(result)
+    if result["status"] == "error":
+        return error(text)
+
+    return end(text)
 
 
-def _failure_result(
-    tool_id: str, name: str, exc: Exception, outcome: list[ToolResult]
-) -> ToolResult:
-    """The inner tool's own error result, or one describing why the call did not run."""
-    if outcome:
-        return outcome[0]
+def _failure_result(tool_id: str, name: str, exc: Exception) -> ToolResult:
     return _tool_result(tool_id, "error", f"Tool {name!r} failed: {exc}")
 
 
 # ---------------------------------------------------------------------------
 # The agent
 # ---------------------------------------------------------------------------
+
+_T = TypeVar("_T", bound=BaseModel)
 
 
 class _KitStrandsAgent(TemporalAgent):
@@ -502,7 +456,21 @@ class _KitStrandsAgent(TemporalAgent):
     to be resumed with answers. Under the harness, callback tools and the approval policy
     take that role, so such a run fails with a non-retryable ``ApplicationError``.
     ``invoke_async`` drains ``stream_async``, so this covers both.
+
+    ``invoke_async`` and ``structured_output_async`` each run in their own scope
+    (:func:`react_loop`), so the model calls they make never become the
+    caller's call in progress.
     """
+
+    @react_loop()
+    async def invoke_async(self, prompt: AgentInput = None, **kwargs: Any) -> AgentResult:
+        return await super().invoke_async(prompt, **kwargs)
+
+    @react_loop()
+    async def structured_output_async(
+        self, output_model: type[_T], prompt: AgentInput = None
+    ) -> _T:
+        return await super().structured_output_async(output_model, prompt)
 
     async def stream_async(
         self, prompt: AgentInput = None, **kwargs: Any

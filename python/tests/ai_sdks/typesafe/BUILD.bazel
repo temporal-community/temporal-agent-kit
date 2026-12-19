@@ -1,3 +1,4 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
 load("//bazel:pytest.bzl", "agent_kit_pytest_test")
 
 agent_kit_pytest_test(
@@ -13,6 +14,37 @@ agent_kit_pytest_test(
         "@pypi//httpx2",
         "@pypi//pytest",
         "@pypi//temporalio",
+        "@pypi//temporalio_typesafe",
+        "@pypi//typesafe_sdk",
+    ],
+)
+
+py_library(
+    name = "lineage_workflow",
+    srcs = ["lineage_workflow.py"],
+    imports = ["../../.."],
+    visibility = ["//python:__subpackages__"],
+    deps = [
+        "//python/temporal_agent_kit:__init__",
+        "//python/temporal_agent_kit:agent",
+        "//python/temporal_agent_kit/ai_sdks:typesafe",
+        "//python/tests/dice:workflow",
+        "@pypi//temporalio",
+        "@pypi//typesafe_sdk",
+    ],
+)
+
+agent_kit_pytest_test(
+    name = "test_lineage_workflow",
+    srcs = ["test_lineage_workflow.py"],
+    imports = ["../../.."],
+    deps = [
+        ":lineage_workflow",
+        "//python/temporal_agent_kit/agent_protocol:__init__",
+        "//python/tests:conftest",
+        "//python/tests/ai_sdks/integration_helpers:lineage",
+        "//python/tests/dice:harness",
+        "@pypi//httpx2",
         "@pypi//temporalio_typesafe",
         "@pypi//typesafe_sdk",
     ],

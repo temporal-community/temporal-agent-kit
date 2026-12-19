@@ -208,7 +208,7 @@ class ApprovalProbeAgent(_BaseProbe):
     @agent.accepts
     async def cancel_during_approval(self, message: CancelMessage) -> TextReply:
         """Cancel a gated call while it waits for a human, saying why unless told not to."""
-        call = asyncio.ensure_future(self._runner.run_tool("g1", gated_activity_tool, "S"))
+        call = self._runner.run_tool("g1", gated_activity_tool, "S")
         await workflow.sleep(1)
 
         if message.requested:
@@ -315,7 +315,7 @@ class SlowEvaluatorProbeAgent(_BaseProbe):
     @agent.accepts
     async def cancel_during_evaluation(self, message: CancelMessage) -> TextReply:
         """Cancel a gated call while its evaluator is still running, saying why unless told not to."""
-        call = asyncio.ensure_future(self._runner.run_tool("g1", gated_activity_tool, "S"))
+        call = self._runner.run_tool("g1", gated_activity_tool, "S")
         await workflow.wait_condition(lambda: self._evaluating)
 
         if message.requested:

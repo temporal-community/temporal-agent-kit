@@ -13,7 +13,6 @@ import type { BaseModelConfig, Message, ModelStreamEvent } from "@strands-agents
 import type { AgentEvent } from "@temporalio/agent-kit/agent-protocol";
 import { AgentKitPlugin, toolActivity } from "@temporalio/agent-kit-worker";
 import { StrandsPlugin } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
-import { kitObserverFactory } from "@temporalio/agent-kit-worker/ai-sdks/strands-agents";
 import { AgentClient } from "@temporalio/agent-kit-worker/agent-client";
 import { Client } from "@temporalio/client";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -82,7 +81,6 @@ before(async () => {
     plugins: [
       new StrandsPlugin({
         models: { [MODEL]: () => new AskThenEchoModel() },
-        observerFactory: kitObserverFactory,
       }),
       new AgentKitPlugin({
         largePayloadOffload: null,

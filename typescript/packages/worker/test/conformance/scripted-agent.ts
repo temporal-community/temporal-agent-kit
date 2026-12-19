@@ -4,7 +4,7 @@
 // states them, and leaves everything else to the harness core, through the public authoring API
 // only. A worker bundles this module as its workflows; worker.ts registers the `add` activity.
 
-import { condition, workflowInfo } from "@temporalio/workflow";
+import { condition, proxyActivities, workflowInfo } from "@temporalio/workflow";
 import { z } from "zod";
 import {
   AutoApprovalCriteria,
@@ -13,13 +13,17 @@ import {
   activityTool,
   defineAgent,
   handler,
+  injected,
+  reactLoop,
   state,
   tool,
-  type AgentWorkflowRunner,
+  AgentWorkflowRunner,
+  type TurnStreamContext,
   type AnyKitTool,
   type AutoApprovalDecision,
 } from "@temporalio/agent-kit";
-import { Script, ScriptReply, TOOL_NAMES } from "./script.ts";
+import { prepareModelInteraction } from "@temporalio/agent-kit/agent-workflow";
+import { Script, ScriptReply, TOOL_NAMES, type ModelCall, type ToolCall } from "./script.ts";
 
 export const SCRIPTED_AGENT = "ScriptedAgent";
 
@@ -85,6 +89,37 @@ const askClient = tool({
   outputSchema: z.string(),
 });
 
+const { publishModelCall } = proxyActivities<{
+  publishModelCall(context: TurnStreamContext, call: ModelCall): Promise<void>;
+}>({ startToCloseTimeout: "30 seconds" });
+
+const simulateModelCall = reactLoop(async (runner: AgentWorkflowRunner, call: ModelCall) => {
+  prepareModelInteraction(call.id);
+  await publishModelCall(runner.currentStreamContext!, call);
+
+  for (const request of call.tool_calls) {
+    await runTool(runner, request);
+    runner.claimSteering({ toolId: request.id });
+  }
+
+  return call.reply.join("");
+});
+
+const callModel = tool({
+  name: "call_model",
+  description: "Run the scripted model calls and return their replies.",
+  inputSchema: z.object({}),
+  outputSchema: z.string(),
+  injected: { model_calls: injected<ModelCall[]>() },
+  execute: async (_, { model_calls }) => {
+    const runner = AgentWorkflowRunner.get();
+    let reply = "";
+    for (const call of model_calls) reply += await simulateModelCall(runner, call);
+
+    return reply;
+  },
+});
+
 const TOOLS: Record<(typeof TOOL_NAMES)[number], AnyKitTool> = {
   add,
   lookup,
@@ -93,6 +128,7 @@ const TOOLS: Record<(typeof TOOL_NAMES)[number], AnyKitTool> = {
   fail,
   gated,
   ask_client: askClient,
+  call_model: callModel,
 };
 
 const CRITERIA = AutoApprovalCriteria.parse({
@@ -118,12 +154,11 @@ const Entries = z.object({ values: z.record(z.string(), z.string()).default({}) 
 const play = (description: string, midTurn: MidTurn) =>
   handler({ description, input: Script, output: ScriptReply, midTurn });
 
-async function runTool(
-  runner: AgentWorkflowRunner,
-  call: { id: string; name: keyof typeof TOOLS; args: Record<string, unknown> },
-): Promise<void> {
+async function runTool(runner: AgentWorkflowRunner, call: ToolCall): Promise<void> {
+  const injections = call.name === "call_model" ? { model_calls: call.model_calls } : {};
+
   // A failed call is the model's next input.
-  await runner.runTool(call.id, TOOLS[call.name], call.args).catch(() => undefined);
+  await runner.runTool(call.id, TOOLS[call.name], call.args, { injections }).catch(() => undefined);
 }
 
 async function playScript(
@@ -136,32 +171,7 @@ async function playScript(
   for (const step of script.steps) {
     switch (step.step) {
       case "model":
-        runner.publish({
-          type: "model_interaction_started",
-          model_interaction_id: step.id,
-          model: step.model,
-        });
-        for (const chunk of step.reply)
-          runner.publish({ type: "reply_delta", model_interaction_id: step.id, text: chunk });
-        reply.push(...step.reply);
-        for (const call of step.tool_calls)
-          runner.publish({
-            type: "tool_requested",
-            model_interaction_id: step.id,
-            tool_id: call.id,
-            tool_name: call.name,
-            tool_input: call.args,
-          });
-        runner.publish({
-          type: "model_interaction_ended",
-          model_interaction_id: step.id,
-          model: step.model,
-          usage: step.usage,
-        });
-        for (const call of step.tool_calls) {
-          await runTool(runner, call);
-          runner.claimSteering({ toolId: call.id });
-        }
+        reply.push(await simulateModelCall(runner, step));
         break;
       case "standalone_tool_call":
         await runTool(runner, step);
@@ -217,6 +227,7 @@ export const ScriptedAgent = defineAgent({
     "noop",
     "fail",
     "ask_client",
+    "call_model",
   ]),
   autoApprovalCriteriaDefault: CRITERIA,
   autoModeEvaluator: evaluateUntilCancelled,

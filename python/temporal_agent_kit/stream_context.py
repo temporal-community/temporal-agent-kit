@@ -1,14 +1,16 @@
 # ABOUTME: Internal harness models for activity-side stream publishing. These are NOT protocol
 # wire types (not events, not signal/update/query payloads) — they're plumbing the harness uses
-# to let an activity publish stream events back to its workflow's turn. Kept in their own leaf
-# module (stdlib + pydantic only, importing nothing else from ``harness``) so BOTH the workflow-
-# side runner (``harness/agent_workflow.py``) AND the sandbox-safe activity contracts in
+# to let an activity publish stream events back to its workflow's turn. Kept in their own module
+# (pydantic and the protocol's event models only) so BOTH the workflow-side runner
+# (``harness/agent_workflow.py``) AND the sandbox-safe activity contracts in
 # ``harness/agent_protocol`` (e.g. ``RunSubagentTurnInput``) can embed them without a circular
 # import — and without leaking internal machinery into the public ``agent_protocol`` surface.
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
+
+from temporal_agent_kit.scopes import Scope
 
 
 class TurnStreamContext(BaseModel):
@@ -31,6 +33,9 @@ class TurnStreamContext(BaseModel):
         "carrier is built (``AgentWorkflowRunner.current_stream_context``), so an activity "
         "threads it without knowing it exists. ``None`` when the work belongs to no single "
         "message.",
+    )
+    scope: Scope | None = Field(
+        description="The scope the carrier was built in, read workflow-side.",
     )
     agent_id: str = Field(
         description="The short id of the agent that owns this turn — stamped onto every event the "

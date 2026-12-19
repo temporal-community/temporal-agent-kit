@@ -31,9 +31,12 @@ import {
   handler,
   injected,
   jevEvaluator,
+  modelInteraction,
+  reactLoop,
   state,
   subagentToolset,
   type AgentWorkflowRunner,
+  type KitTool,
   type AutoApprovalContext,
   type AutoApprovalDecision,
   type AutoModeEvaluator,
@@ -125,11 +128,11 @@ function approvalProbe(runner: AgentWorkflowRunner) {
           runner,
           text === "cancel"
             ? {
-                type: "tool_cancellation_requested",
-                tool_id: "g1",
-                tool_name: "gated_activity_tool",
-                reason: "failover",
-              }
+              type: "tool_cancellation_requested",
+              tool_id: "g1",
+              tool_name: "gated_activity_tool",
+              reason: "failover",
+            }
             : null,
           () => call("g1", gatedActivityTool, "S"),
         );
@@ -372,7 +375,7 @@ export const CallbackProbeAgent = defineAgent({
     setHandler(lastReplyQuery, () => lastReply);
     const run = async (
       id: string,
-      tool: { invoke(input: { text: string }): Promise<string | { value: string }> },
+      tool: KitTool<{ text: string }, string | { value: string }>,
       text: string,
     ) => {
       const result = await runner.runTool(id, tool, { text });
@@ -581,7 +584,7 @@ export const StateProbeAgent = defineAgent({
         d.steps[0]!.done = true;
         d.scratch.note = "research finished";
       });
-      plan.mutate(() => {});
+      plan.mutate(() => { });
       plan.mutate((d) => {
         d.steps.splice(0, 1);
       });
@@ -646,6 +649,7 @@ export const SteeringProbeAgent = defineAgent({
       output: TextReply,
       midTurn: MidTurn.ENQUEUE,
     }),
+    outer_loop: act,
     run_code: handler({
       description: "Run a Code Mode script.",
       input: TextMessage,
@@ -663,8 +667,27 @@ export const SteeringProbeAgent = defineAgent({
       inherentlySafe: true,
       execute: async () => {
         await condition(() => steered);
-        return runner.claimSteering() === undefined ? "inside: nothing to claim" : "inside: claimed";
+        try {
+          runner.claimSteering();
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes("inside a tool scope")) throw error;
+
+          return "inside: nothing to claim";
+        }
+
+        return "inside: claimed";
       },
+    });
+    const innerLoop = tool({
+      name: "inner_loop",
+      description: "Try to claim steering after the inner tool returns.",
+      inputSchema: z.object({}),
+      outputSchema: z.string(),
+      execute: reactLoop(async () => {
+        await runner.runTool("wait_for_steering", waitForSteering, {});
+        const claimed = runner.claimSteering({ toolId: "wait_for_steering" });
+        return claimed ? "inner claimed" : "inner skipped";
+      }),
     });
     const codeTool = codeModeTool([waitForSteering], { name: "run_code" });
     return {
@@ -679,6 +702,11 @@ export const SteeringProbeAgent = defineAgent({
         if (text !== "claim") return { text: "held" };
         return { text: runner.claimSteering()?.appendTo("model input") ?? "nothing" };
       },
+      outer_loop: reactLoop(async () => {
+        await runner.runTool("inner_loop", innerLoop, {});
+        const claimed = runner.claimSteering({ toolId: "inner_loop" });
+        return { text: claimed ? "outer claimed" : "outer skipped" };
+      }),
       async run_code({ text }) {
         const output = await runner.runTool("code-1", codeTool, { script: text });
         return { text: runner.claimSteering({ toolId: "code-1" })?.appendTo(output) ?? output };
@@ -741,7 +769,11 @@ function deltaProbeAgent<N extends string>(name: N, streamModelDeltasDefault?: b
       const { stream_model_call } = proxyActivities<{
         stream_model_call(context: TurnStreamContext): Promise<string>;
       }>({ startToCloseTimeout: "30 seconds" });
-      return { ask: async () => ({ text: await stream_model_call(runner.currentStreamContext!) }) };
+      const callModel = modelInteraction(() => stream_model_call(runner.currentStreamContext!), {
+        newScope: true,
+      });
+
+      return { ask: async () => ({ text: await callModel() }) };
     },
   });
 }
@@ -1125,11 +1157,23 @@ const recordNothing = tool({
   execute: async () => undefined,
 });
 
+const folder = tool({
+  name: "folder",
+  description: "Return the parent folder.",
+  inputSchema: z.object({ parent: z.string() }),
+  outputSchema: z.string(),
+  inherentlySafe: true,
+  execute: async ({ parent }) => parent,
+});
+
 export const ToolOutputAgent = defineAgent({
   name: "ToolOutputAgent",
   approvalPolicyDefault: ToolApprovalPolicy.allowInherentlySafe(),
-  handlers: { act },
+  handlers: { act, lookup: act },
   create: ({ runner }) => ({
+    async lookup({ text }) {
+      return { text: await runner.runTool("lookup", folder, { parent: text }) };
+    },
     async act({ text }) {
       await runner.runTool("receipt", issueReceipt, { text });
       await runner.runTool("nothing", recordNothing, { text });
@@ -1236,11 +1280,11 @@ export const ToolCancelProbeAgent = defineAgent({
         const request = text.endsWith("-without-request")
           ? null
           : {
-              type: "tool_cancellation_requested" as const,
-              tool_id: toolId,
-              tool_name: tool.name,
-              reason: "failover" as const,
-            };
+            type: "tool_cancellation_requested" as const,
+            tool_id: toolId,
+            tool_name: tool.name,
+            reason: "failover" as const,
+          };
 
         return {
           text: await cancelWhileRunning(runner, request, () =>

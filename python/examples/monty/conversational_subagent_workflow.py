@@ -169,6 +169,7 @@ class MontyChatSubagentWorkflow:
 
     # ------------------------------------------------------------------ chat loop
 
+    @agent.react_loop()
     async def _handle_chat_turn(self, gemini: AsyncClient, user_text: str) -> str:
         """Run one conversational turn: stream the model, dispatch any subagent tool calls,
         feed results back, and loop until the model replies with no further calls.

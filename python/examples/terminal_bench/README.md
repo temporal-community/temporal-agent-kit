@@ -1,10 +1,10 @@
 # Terminal-Bench dataset experiment
 
-Run Cargo Flight Dispatch from a pinned Terminal-Bench commit with two Claude
-model variants. The worker loads the original task through `GitHubDatasetLoader`.
-`ExperimentBuilder.from_dataset` maps its `instruction.md` into the coding
-agent's typed input. `CargoFlightDispatchEvals` registers for the task's Harbor
-name.
+Run the `CodingAgent` on Cargo Flight Dispatch from a pinned Terminal-Bench
+commit with two Claude model variants. The worker loads the original task through
+`GitHubDatasetLoader`. `ExperimentBuilder.from_dataset` maps its `instruction.md`
+into the agent's typed input. `CargoFlightDispatchEvals` registers for the task's
+Harbor name.
 
 The agent creates a named Modal sandbox from `AgentConfig.task_setup`. Pydantic
 AI runs on the worker and its shell tool executes in that sandbox. The model

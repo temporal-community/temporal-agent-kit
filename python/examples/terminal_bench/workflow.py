@@ -78,7 +78,7 @@ async def run_command(ctx: RunContext[CodingDeps], command: str) -> str:
 
 CODING_AGENT = Agent(
     "anthropic:claude-sonnet-5-5",
-    name="terminal-bench-coding",
+    name="coding-agent",
     deps_type=CodingDeps,
     instructions="Complete the user's task in the provided workspace. Use the shell tool to make and verify changes.",
     toolsets=[_WORKSPACE_TOOLS],
@@ -135,7 +135,7 @@ class CodingAgent:
 
     @agent.accepts
     async def solve(self, request: CodingTask) -> TextReply:
-        """Fix the benchmark task in the workspace created during setup."""
+        """Complete the coding task in the workspace created during setup."""
         setup = self.task_setup
         assert setup is not None
         timeout = setup.agent.timeout
